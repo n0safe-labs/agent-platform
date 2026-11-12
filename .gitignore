@@ -1,0 +1,18 @@
+# dependencies
+node_modules/
+
+# builds / artifacts
+dist/
+coverage/
+*.log
+
+# environment (never commit real secrets)
+.env
+.env.*
+!.env.example
+
+# agent workspaces / artifacts
+.deployer-agent-workspaces/
+
+# vendored copies of the org packages (created by scripts/product.ts), monorepo-only
+vendor/

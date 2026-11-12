@@ -1,0 +1,39 @@
+{
+    "name": "agent-platform",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Self-hosted coding-agent orchestration: GitHub issues -> durable jobs -> Docker-isolated AHP agent workers -> API + tests.",
+    "packageManager": "bun@1.4.3",
+    "workspaces": [
+        "apps/*",
+        "packages/*",
+        "vendor/**",
+        "!**/node_modules/**",
+        "!**/dist",
+        "!**/dist/**"
+    ],
+    "scripts": {
+        "dev": "cd apps/api && bun run dev",
+        "start": "cd apps/api && bun run start",
+        "build": "cd apps/api && bun run build && cd ../web && bun run build",
+        "typecheck": "cd packages/plugin-sdk && bun run typecheck && cd ../api-contracts && bun run typecheck && cd ../../apps/api && bun run typecheck && cd ../web && bun run typecheck",
+        "test": "cd apps/api && bun run test",
+        "test:watch": "cd apps/api && bun run test:watch",
+        "db:generate": "cd apps/api && bun run db:generate",
+        "db:migrate": "cd apps/api && bun run db:migrate",
+        "build:api": "cd apps/api && bun run build",
+        "build:web": "cd apps/web && bun run build",
+        "dev:web": "cd apps/web && bun run dev",
+        "test:e2e": "cd apps/api && bun run test:e2e",
+        "e2e:mock": "bash scripts/e2e-mock.sh",
+        "check:self-contained": "check-product"
+    },
+    "devDependencies": {
+        "@n0safe-labs/check-product": "^0.1.0",
+        "typescript": "^5.9.3",
+        "vitest": "^3.2.4"
+    },
+    "engines": {
+        "bun": ">=1.4.4"
+    }
+}

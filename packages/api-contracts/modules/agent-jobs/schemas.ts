@@ -1,0 +1,200 @@
+import { z } from 'zod';
+
+export const agentRoleSchema = z.enum(['issue_solver', 'code_reviewer', 'issue_triage']);
+export const agentTargetTypeSchema = z.enum(['issue', 'pull_request']);
+
+export const agentLinkedRefSchema = z.object({
+    repositoryFullName: z.string().min(3),
+    number: z.number().int().positive(),
+    type: agentTargetTypeSchema,
+});
+
+export const agentJobStateSchema = z.enum([
+    'QUEUED',
+    'SCHEDULING',
+    'PROVISIONING',
+    'STARTING',
+    'RUNNING',
+    'WAITING_FOR_INPUT',
+    'VALIDATING',
+    'PUBLISHING',
+    'SUCCEEDED',
+    'FAILED',
+    'CANCELLED',
+    'TIMED_OUT',
+    'CLEANING_UP',
+]);
+
+export const agentJobTriggerSchema = z.enum([
+    'issue_label',
+    'assigned',
+    'issue_opened',
+    'issue_comment',
+    'manual',
+    'retry',
+    'mention',
+    'pull_request',
+    'sub_agent',
+]);
+
+export const agentJobEventLevelSchema = z.enum(['debug', 'info', 'warn', 'error']);
+
+export const agentJobCleanupStateSchema = z.enum(['pending', 'in_progress', 'done', 'failed']);
+
+export const agentJobEventSchema = z.object({
+    id: z.string(),
+    seq: z.number(),
+    type: z.string(),
+    level: agentJobEventLevelSchema,
+    /** Already sanitized: never carries provider tokens or secrets. */
+    message: z.string().nullable(),
+    payload: z.record(z.string(), z.unknown()).nullable(),
+    createdAt: z.string(),
+});
+
+export const agentJobSummarySchema = z.object({
+    id: z.string(),
+    state: agentJobStateSchema,
+    trigger: agentJobTriggerSchema,
+    triggerActor: z.string().nullable(),
+    role: agentRoleSchema,
+    targetType: agentTargetTypeSchema,
+    parentJobId: z.string().nullable(),
+    /** The CODE repository (where the checkout, branch and pull request are). */
+    repositoryFullName: z.string(),
+    /** Platform the request came from, and the repository/project on it. */
+    sourcePlugin: z.string(),
+    sourceScope: z.string(),
+    /** The item as people write it on its platform: `PROJ-12`, `owner/name#7`. */
+    sourceRef: z.string(),
+    /** Platform that hosts the code. */
+    codePlugin: z.string(),
+    issueNumber: z.number(),
+    issueTitle: z.string().nullable(),
+    issueUrl: z.string().nullable(),
+    baseRef: z.string().nullable(),
+    agentProvider: z.string().nullable(),
+    agentModel: z.string().nullable(),
+    workerId: z.string().nullable(),
+    attempts: z.number(),
+    maxAttempts: z.number(),
+    branchName: z.string().nullable(),
+    pullRequestUrl: z.string().nullable(),
+    failureKind: z.string().nullable(),
+    failureMessage: z.string().nullable(),
+    createdAt: z.string(),
+    startedAt: z.string().nullable(),
+    finishedAt: z.string().nullable(),
+    durationMs: z.number().nullable(),
+    /** Why a job in WAITING_FOR_INPUT waits: a person's answer, or an administrator's decision on repository access. Null otherwise. */
+    waitingFor: z.enum(['answer', 'access']).nullable(),
+});
+
+export const agentJobDetailSchema = agentJobSummarySchema.extend({
+    projectId: z.string().nullable(),
+    baseSha: z.string().nullable(),
+    workerRuntime: z.string().nullable(),
+    agentHostUrl: z.string().nullable(),
+    sessionUri: z.string().nullable(),
+    chatUri: z.string().nullable(),
+    lastHeartbeatAt: z.string().nullable(),
+    nextAttemptAt: z.string().nullable(),
+    timeoutSeconds: z.number(),
+    validation: z.record(z.string(), z.unknown()).nullable(),
+    artifactPath: z.string().nullable(),
+    resultSummary: z.string().nullable(),
+    cleanupState: agentJobCleanupStateSchema,
+    cleanupAttempts: z.number(),
+    prompt: z.string().nullable(),
+    linkedRefs: z.array(agentLinkedRefSchema),
+    mentionedHandles: z.array(z.string()),
+});
+
+export const agentSimilarIssueSchema = z.object({
+    number: z.number(),
+    title: z.string(),
+    repositoryFullName: z.string(),
+    state: z.string().optional(),
+    score: z.number(),
+});
+
+export const agentRepositoryConfigSchema = z.object({
+    id: z.string(),
+    /** Platform whose work scope this policy governs. */
+    sourcePlugin: z.string(),
+    /** The work scope: a repository or a project. */
+    repositoryFullName: z.string(),
+    projectId: z.string().nullable(),
+    enabled: z.boolean(),
+    baseBranch: z.string(),
+    triggerLabel: z.string(),
+    triggerOnIssueOpened: z.boolean(),
+    commentCommand: z.string(),
+    allowedActors: z.array(z.string()),
+    mentionHandles: z.array(z.string()),
+    roles: z.array(agentRoleSchema),
+    scopeRepositories: z.array(z.string()),
+    useInstallationId: z.number().nullable(),
+    autoReviewPullRequests: z.boolean(),
+    reviewLabel: z.string().nullable(),
+    createIssues: z.boolean(),
+    createSubAgents: z.boolean(),
+    maxSubAgents: z.number(),
+    agentProvider: z.string(),
+    agentImage: z.string().nullable(),
+    networkName: z.string().nullable(),
+    workerCpus: z.string(),
+    workerMemoryMb: z.number(),
+    workerPidsLimit: z.number(),
+    jobTimeoutSeconds: z.number(),
+    maxConcurrentJobs: z.number(),
+    publishDraftPr: z.boolean(),
+    agentModel: z.string().nullable(),
+    allowMention: z.boolean(),
+    allowLabel: z.boolean(),
+    allowAssignment: z.boolean(),
+    targetKinds: z.array(z.enum(['issue', 'pull_request'])),
+    requireLabels: z.array(z.string()),
+    blockLabels: z.array(z.string()),
+    followUp: z.enum(['off', 'status', 'detailed']),
+    dailyJobLimit: z.number(),
+    monthlyJobLimit: z.number(),
+    allowedProviders: z.array(z.string()),
+    allowedModels: z.array(z.string()),
+    allowedPaths: z.array(z.string()),
+    blockedPaths: z.array(z.string()),
+    followReplies: z.boolean(),
+    /** Operator guidance given to the agent: how the project works, where code goes. */
+    instructions: z.string(),
+    /** Harness plugin id for this project's jobs; null = the default harness. */
+    harness: z.string().nullable(),
+    /** The agent may ask for more repositories; an admin decides. */
+    allowAccessRequests: z.boolean(),
+    /** interactive: the agent may ask people; autonomous: it decides alone and never waits. */
+    autonomy: z.enum(['interactive', 'autonomous']),
+    /** The most model calls one run may use. */
+    maxSteps: z.number(),
+    /** How much of the agent's toolbox it gets: everything, no shell, or only looking. */
+    toolPreset: z.enum(['full', 'no-shell', 'read-only']),
+    /** How much care a run gets: auto assesses each task; quick does it, standard adds a verifier, thorough adds an advisor first. */
+    effort: z.enum(['auto', 'quick', 'standard', 'thorough']),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+});
+
+export const agentRuntimeHealthSchema = z.object({
+    workerRuntime: z.object({
+        name: z.string(),
+        ok: z.boolean(),
+        detail: z.string().optional(),
+    }),
+    ahpProtocolVersion: z.string(),
+    providers: z.array(
+        z.object({
+            id: z.string(),
+            name: z.string(),
+            available: z.boolean(),
+        }),
+    ),
+});
+

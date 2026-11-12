@@ -1,0 +1,229 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css"; /* the data-* variants (data-horizontal, data-active, data-open...) the components rely on */
+
+/* Shared UI library (vendored org package, vendor/packages/ui): scan its sources so the utilities its components use are generated.
+   Theme tokens below stay product-owned (neutral palette); only the components are shared. */
+@source "../../../vendor/packages/ui/src";
+
+/* Dark mode follows the `dark` class on <html> (set before paint by the script in __root.tsx). */
+@custom-variant dark (&:is(.dark *));
+
+:root {
+    --radius: 0.625rem;
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.145 0 0);
+    --card: oklch(1 0 0);
+    --card-foreground: oklch(0.145 0 0);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.145 0 0);
+    --primary: oklch(0.205 0 0);
+    --primary-foreground: oklch(0.985 0 0);
+    --secondary: oklch(0.97 0 0);
+    --secondary-foreground: oklch(0.205 0 0);
+    --muted: oklch(0.97 0 0);
+    --muted-foreground: oklch(0.5 0 0);
+    --accent: oklch(0.97 0 0);
+    --accent-foreground: oklch(0.205 0 0);
+    --destructive: oklch(0.577 0.245 27.325);
+    --border: oklch(0.922 0 0);
+    --input: oklch(0.922 0 0);
+    --ring: oklch(0.708 0 0);
+    --success: oklch(0.527 0.154 150);
+    --warning: oklch(0.666 0.179 58);
+    --info: oklch(0.546 0.245 262);
+    --chart-1: oklch(0.646 0.222 41.116);
+    --chart-2: oklch(0.6 0.118 184.704);
+    --chart-3: oklch(0.398 0.07 227.392);
+    --chart-4: oklch(0.828 0.189 84.429);
+    --chart-5: oklch(0.769 0.188 70.08);
+    --sidebar: oklch(0.985 0 0);
+    --sidebar-foreground: oklch(0.145 0 0);
+    --sidebar-primary: oklch(0.205 0 0);
+    --sidebar-primary-foreground: oklch(0.985 0 0);
+    --sidebar-accent: oklch(0.97 0 0);
+    --sidebar-accent-foreground: oklch(0.205 0 0);
+    --sidebar-border: oklch(0.922 0 0);
+    --sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+    --background: oklch(0.145 0 0);
+    --foreground: oklch(0.985 0 0);
+    --card: oklch(0.205 0 0);
+    --card-foreground: oklch(0.985 0 0);
+    --popover: oklch(0.205 0 0);
+    --popover-foreground: oklch(0.985 0 0);
+    --primary: oklch(0.922 0 0);
+    --primary-foreground: oklch(0.205 0 0);
+    --secondary: oklch(0.269 0 0);
+    --secondary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.269 0 0);
+    --muted-foreground: oklch(0.708 0 0);
+    --accent: oklch(0.269 0 0);
+    --accent-foreground: oklch(0.985 0 0);
+    --destructive: oklch(0.704 0.191 22.216);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.556 0 0);
+    --success: oklch(0.723 0.19 150);
+    --warning: oklch(0.795 0.16 80);
+    --info: oklch(0.707 0.165 254);
+    --chart-1: oklch(0.488 0.243 264.376);
+    --chart-2: oklch(0.696 0.17 162.48);
+    --chart-3: oklch(0.769 0.188 70.08);
+    --chart-4: oklch(0.627 0.265 303.9);
+    --chart-5: oklch(0.645 0.246 16.439);
+    --sidebar: oklch(0.205 0 0);
+    --sidebar-foreground: oklch(0.985 0 0);
+    --sidebar-primary: oklch(0.488 0.243 264.376);
+    --sidebar-primary-foreground: oklch(0.985 0 0);
+    --sidebar-accent: oklch(0.269 0 0);
+    --sidebar-accent-foreground: oklch(0.985 0 0);
+    --sidebar-border: oklch(1 0 0 / 10%);
+    --sidebar-ring: oklch(0.556 0 0);
+}
+
+@theme inline {
+    --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --color-background: var(--background);
+    --color-foreground: var(--foreground);
+    --color-card: var(--card);
+    --color-card-foreground: var(--card-foreground);
+    --color-popover: var(--popover);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-secondary: var(--secondary);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-muted: var(--muted);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-accent: var(--accent);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-destructive: var(--destructive);
+    --color-success: var(--success);
+    --color-warning: var(--warning);
+    --color-info: var(--info);
+    --color-border: var(--border);
+    --color-input: var(--input);
+    --color-ring: var(--ring);
+    --color-chart-1: var(--chart-1);
+    --color-chart-2: var(--chart-2);
+    --color-chart-3: var(--chart-3);
+    --color-chart-4: var(--chart-4);
+    --color-chart-5: var(--chart-5);
+    --color-sidebar: var(--sidebar);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-ring: var(--sidebar-ring);
+    --radius-sm: calc(var(--radius) - 4px);
+    --radius-md: calc(var(--radius) - 2px);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+    * {
+        @apply border-border outline-ring/50;
+    }
+    html {
+        color-scheme: light;
+    }
+    html.dark {
+        color-scheme: dark;
+    }
+    body {
+        @apply bg-background text-foreground antialiased;
+    }
+    code,
+    kbd,
+    samp {
+        font-family: var(--font-mono);
+    }
+}
+
+@layer utilities {
+    /* Expects a pulse while a step runs (the session viewer's Trace applies .shimmer to the running title). */
+    .shimmer {
+        background: linear-gradient(90deg, var(--muted-foreground) 25%, var(--foreground) 50%, var(--muted-foreground) 75%);
+        background-size: 200% 100%;
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        animation: ai-shimmer 1.6s linear infinite;
+    }
+    .scrollbar-thin { scrollbar-width: thin; }
+    .scrollbar-none { scrollbar-width: none; }
+    .scrollbar-none::-webkit-scrollbar { display: none; }
+    .scrollbar-gutter-stable { scrollbar-gutter: stable; }
+    .scroll-fade-b {
+        -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+        mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent);
+    }
+}
+
+@keyframes ai-shimmer {
+    to { background-position: -200% 0; }
+}
+@keyframes live-dot {
+    0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--success) 55%, transparent); }
+    100% { box-shadow: 0 0 0 8px transparent; }
+}
+
+/* Rendered agent answers (markdown, diagrams, small apps): the only prose styling in the app. */
+@layer components {
+    .rich-text { @apply min-w-0 max-w-full text-sm leading-relaxed break-words; overflow-wrap: anywhere; }
+    .rich-text > :first-child { margin-top: 0; }
+    .rich-text > :last-child { margin-bottom: 0; }
+    .rich-text h1, .rich-text h2, .rich-text h3, .rich-text h4 { @apply mt-5 mb-2 font-semibold leading-snug tracking-tight; }
+    .rich-text h1 { @apply text-xl; } .rich-text h2 { @apply text-lg; } .rich-text h3 { @apply text-base; } .rich-text h4 { @apply text-sm; }
+    .rich-text p { @apply mb-2.5; }
+    .rich-text ul { @apply mb-2.5 list-disc pl-5; }
+    .rich-text ol { @apply mb-2.5 list-decimal pl-5; }
+    .rich-text li { @apply my-1; }
+    .rich-text li > input[type='checkbox'] { @apply mr-1.5; }
+    .rich-text a { @apply text-primary underline underline-offset-4; }
+    .rich-text :not(pre) > code { @apply rounded bg-muted px-1 py-0.5 text-[0.85em]; }
+    .rich-text blockquote { @apply my-2.5 rounded-r-md border-l-4 bg-muted/50 px-3 py-1.5 text-muted-foreground; }
+    .rich-text hr { @apply my-4; }
+    /* A wide table scrolls inside itself instead of stretching the chat sideways. */
+    .rich-text table { @apply my-2.5 block w-full max-w-full overflow-x-auto border-collapse text-[13px]; }
+    .rich-text th, .rich-text td { @apply border-b px-2.5 py-1.5 text-left align-top; }
+    .rich-text th { @apply text-xs font-medium uppercase tracking-wide text-muted-foreground; }
+    .rich-text img { @apply h-auto max-w-full rounded-lg; }
+    .rich-code { @apply my-2.5 overflow-hidden rounded-lg border bg-muted/40; }
+    .rich-code-lang { @apply border-b bg-muted px-2.5 py-1 text-[11px] uppercase tracking-wide text-muted-foreground; }
+    .rich-code pre { @apply m-0 max-w-full overflow-auto px-3.5 py-3; overflow-wrap: normal; }
+    .rich-code code { @apply bg-transparent p-0 text-[12.5px] leading-relaxed; }
+    .rich-diagram { @apply my-3 overflow-auto rounded-lg border bg-muted/40 p-3.5; }
+    .rich-diagram svg { @apply mx-auto block h-auto max-w-full; }
+    .rich-app { @apply my-3 overflow-hidden rounded-lg border bg-muted/40; }
+    .rich-app-bar { @apply flex items-center justify-between border-b bg-muted px-2.5 py-1.5 text-xs text-muted-foreground; }
+    .rich-app-bar button { @apply inline-flex items-center gap-1 font-medium text-primary hover:underline; }
+    .rich-app iframe { @apply block h-80 w-full border-0 bg-white; }
+    .rich-note { @apply my-2.5 rounded-lg border bg-muted/40 px-3 py-2 text-sm text-muted-foreground; }
+    /* Capped both ways: a long line wraps (a long token breaks), a long output scrolls inside its own box. */
+    .session-code { @apply m-0 max-h-64 max-w-full overflow-auto whitespace-pre-wrap rounded-md border bg-muted/40 px-2.5 py-2 font-mono text-xs leading-normal; overflow-wrap: anywhere; }
+    .terminal { @apply max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border bg-zinc-950 px-4 py-3.5 font-mono text-[12.5px] leading-relaxed text-zinc-200; }
+}
+
+/*
+ * The shared Card puts a header's action in a second column at every width, which squeezes the title to a sliver on a
+ * phone. Below 640px the action stacks under the title instead.
+ */
+@media (max-width: 639px) {
+    [data-slot="card-header"]:has([data-slot="card-action"]) {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    [data-slot="card-action"] {
+        grid-column: 1;
+        grid-row: auto;
+        justify-self: start;
+        margin-top: 0.5rem;
+    }
+}

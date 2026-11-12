@@ -1,0 +1,9 @@
+{
+  "name": "agent-platform-native-agent",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "description": "Built-in agent host for OpenAI-compatible providers (9router, LiteLLM, vLLM, Ollama...)",
+  "scripts": { "test": "node --test" },
+  "dependencies": { "ws": "8.18.0" }
+}

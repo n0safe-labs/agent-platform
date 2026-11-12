@@ -1,0 +1,245 @@
+// The platform's own agent host: speaks the same Agent Host Protocol (AHP, JSON-RPC over WebSocket) the controller uses
+// for the VS Code host, but the "agent" is a plain tool loop against an OpenAI-compatible API (see agent-loop.mjs).
+// Runs inside the hardened worker container, next to the checkout. No model key is ever in the environment: the
+// controller hands it over with the AHP `authenticate` request and it lives only in this process' memory.
+import { WebSocketServer } from 'ws';
+import { createTools } from './tools.mjs';
+import { parseToolList, styleTools } from './tool-styles.mjs';
+import { chooseReflection, readModelSettings, runAgent } from './agent-loop.mjs';
+import { ADVISOR_SYSTEM, ADVISOR_TOOLS, VERIFIER_SYSTEM, parsePhases, runPhases } from './phases.mjs';
+import { connectMcpServers, mergeTools, parseMcpServers } from './mcp.mjs';
+
+const MODEL_API_RESOURCE = 'urn:agent-platform:model-api';
+const WORKSPACE = process.env.AGENT_WORKSPACE || '/workspace';
+
+const token = process.env.AHP_TOKEN;
+const port = Number(process.env.AHP_PORT || 8790);
+const model = process.env.AGENT_MODEL;
+const baseUrl = process.env.AGENT_MODEL_BASE_URL;
+const reflectionSetting = process.env.AGENT_REFLECTION || 'auto';
+// What the operator set on the provider: request timeout, retries, temperature, token cap, reasoning effort.
+const modelSettings = readModelSettings(process.env);
+// Extra phases around the run, chosen by the controller from how hard the task is (advisor, verifier).
+const phases = parsePhases(process.env.AGENT_PHASES);
+// The connection token must not be inherited by anything the agent runs.
+delete process.env.AHP_TOKEN;
+
+if (!token) fatal('AHP_TOKEN is required');
+if (!model || !baseUrl) fatal('AGENT_MODEL and AGENT_MODEL_BASE_URL are required');
+
+function fatal(message) {
+    console.error(`native agent: ${message}`);
+    process.exit(1);
+}
+
+let modelKey = '';
+// The harness decides the tool vocabulary (AGENT_TOOL_STYLE) and may narrow the set (AGENT_TOOLS); a review or a triage
+// (AGENT_READ_ONLY) gets no file-changing tools at all, whatever the prompt says.
+let tools = styleTools(
+    createTools({ root: WORKSPACE, readOnly: process.env.AGENT_READ_ONLY === '1', enabled: parseToolList(process.env.AGENT_TOOLS) }),
+    process.env.AGENT_TOOL_STYLE,
+);
+
+// MCP is optional context: connect once at startup and never let a dead server stop the agent.
+const mcpServers = parseMcpServers(process.env.AGENT_MCP_SERVERS);
+if (mcpServers.length) {
+    const mcp = await connectMcpServers(mcpServers).catch((error) => {
+        console.warn(`native agent: MCP setup failed, continuing without it: ${error?.message ?? error}`);
+        return null;
+    });
+    tools = mergeTools(tools, mcp);
+    console.log(`native agent: MCP ${mcpServers.length} server(s), ${mcp?.definitions.length ?? 0} tool(s)`);
+}
+
+const wss = new WebSocketServer({
+    host: '0.0.0.0',
+    port,
+    verifyClient: (info, done) => {
+        const supplied = new URL(info.req.url ?? '/', 'ws://x').searchParams.get('tkn');
+        done(supplied === token, 403, 'Forbidden');
+    },
+});
+console.log(`native agent listening on :${port} (model ${model}; token redacted)`);
+
+wss.on('connection', (socket) => {
+    let serverSeq = 0;
+    const send = (message) => socket.readyState === socket.OPEN && socket.send(JSON.stringify(message));
+    const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
+    const fail = (id, message) => send({ jsonrpc: '2.0', id, error: { code: -32000, message } });
+    const push = (channel, action) => send({ method: 'action', params: { channel, action, serverSeq: ++serverSeq } });
+    const sessions = new Map();
+    let running = null;
+
+    socket.on('close', () => running?.abort());
+
+    socket.on('message', (raw) => {
+        let message;
+        try {
+            message = JSON.parse(String(raw));
+        } catch {
+            return;
+        }
+        const { id, method, params } = message;
+
+        if (method === 'initialize') return reply(id, { protocolVersion: '1.0.0', serverSeq, snapshots: [] });
+
+        if (method === 'authenticate') {
+            if (params?.resource === MODEL_API_RESOURCE && typeof params.token === 'string') modelKey = params.token;
+            return reply(id, null);
+        }
+
+        if (method === 'subscribe') {
+            const channel = params.channel;
+            if (channel === 'ahp-root://') {
+                const state = {
+                    agents: [{ provider: 'native', displayName: 'Native agent', protectedResources: [{ resource: MODEL_API_RESOURCE, resource_name: 'Model API', required: false }] }],
+                };
+                return reply(id, { snapshot: { resource: channel, state, fromSeq: serverSeq } });
+            }
+            if (channel.startsWith('ahp-session')) {
+                const chatUri = sessions.get(channel) ?? `ahp-chat:/${channel.split('/').pop()}`;
+                reply(id, { snapshot: { resource: channel, state: { lifecycle: 'creating', defaultChat: chatUri, chats: [{ resource: chatUri }] }, fromSeq: serverSeq } });
+                setTimeout(() => push(channel, { type: 'session/ready', state: { defaultChat: chatUri, chats: [{ resource: chatUri }] } }), 20);
+                return;
+            }
+            return reply(id, { snapshot: { resource: channel, state: {}, fromSeq: serverSeq } });
+        }
+
+        if (method === 'createSession') {
+            if (params?.provider !== 'native') return fail(id, `Unknown provider "${params?.provider}"`);
+            sessions.set(params.channel, `ahp-chat:/${params.channel.split('/').pop()}`);
+            return reply(id, null);
+        }
+
+        if (method === 'dispatchAction' && params?.action?.type === 'chat/turnStarted') {
+            if (running) return; // one turn at a time
+            const { channel, action } = params;
+            // Every emitted string is scrubbed of the model key here, whatever produced it.
+            const redact = (value) => {
+                const text = String(value ?? '');
+                return modelKey ? text.split(modelKey).join('[redacted]') : text;
+            };
+            const emit = (type, extra = {}) => push(channel, {
+                type,
+                turnId: action.turnId,
+                ...Object.fromEntries(Object.entries(extra).map(([key, value]) => [key, typeof value === 'string' ? redact(value) : value])),
+            });
+            running = new AbortController();
+            const controller = running;
+            const prompt = String(action.message?.text ?? '');
+            (async () => {
+                const reflection = reflectionSetting === 'off' || reflectionSetting === 'brief' || reflectionSetting === 'full'
+                    ? reflectionSetting
+                    : reflectionSetting === 'auto'
+                        ? await chooseReflection({ prompt, model, baseUrl, apiKey: modelKey || undefined })
+                        : 'brief';
+                emit('chat/reflectionMode', { mode: reflection });
+                const zero = () => ({ prompt: 0, completion: 0, total: 0, requests: 0 });
+                const add = (x, y) => ({ prompt: x.prompt + y.prompt, completion: x.completion + y.completion, total: x.total + y.total, requests: x.requests + y.requests });
+                // Every loop reports tokens cumulatively for itself; the session shows one running total across all of them.
+                let spent = zero();
+                const usageOf = () => {
+                    let last = zero();
+                    return {
+                        report: (usage) => { last = usage; emit('chat/usage', { promptTokens: spent.prompt + usage.prompt, completionTokens: spent.completion + usage.completion, totalTokens: spent.total + usage.total, requests: spent.requests + usage.requests }); },
+                        done: () => { spent = add(spent, last); last = zero(); },
+                    };
+                };
+                const common = {
+                    model,
+                    baseUrl,
+                    apiKey: modelKey || undefined,
+                    signal: controller.signal,
+                    // The provider's own settings; absent ones keep the loop's defaults.
+                    ...(modelSettings.requestTimeoutMs ? { requestTimeoutMs: modelSettings.requestTimeoutMs } : {}),
+                    ...(modelSettings.maxRetries !== undefined ? { maxRetries: modelSettings.maxRetries } : {}),
+                    generation: modelSettings.generation,
+                };
+                const runMain = async (text, { hold = false } = {}) => {
+                    const meter = usageOf();
+                    try {
+                        return await runAgent({
+                            ...common,
+                            prompt: text,
+                            tools,
+                            reflection,
+                            // Set by the controller only for projects that let the agent ask for repositories.
+                            canRequestAccess: process.env.AGENT_ACCESS_REQUESTS === '1',
+                            // Set by the controller for every run: it fetches the context and runs the task again.
+                            canRequestContext: process.env.AGENT_CONTEXT_REQUESTS === '1',
+                            // Extra comments on the ticket, and the memory / coordination tools: both set by the controller.
+                            canComment: process.env.AGENT_COMMENTS === '1',
+                            canShare: process.env.AGENT_SHARED === '1',
+                            // The most model calls the run may use (the controller sets it per project); the last one is a wrap-up.
+                            maxSteps: Math.min(500, Math.max(5, Number.parseInt(process.env.AGENT_MAX_STEPS ?? '', 10) || 60)),
+                            // Fully autonomous jobs are never offered the question tool.
+                            autonomous: process.env.AGENT_AUTONOMY === 'autonomous',
+                            emit: {
+                                // With phases the final text is shown once, after the verifier has had its say.
+                                delta: (content) => { if (!hold) emit('chat/delta', { content }); },
+                                reasoning: (content) => emit('chat/reasoning', { content }),
+                                toolStart: (toolCallId, toolName, input) => {
+                                    emit('chat/toolCallStart', { toolCallId, toolName, input });
+                                    emit('chat/toolCallReady', { toolCallId, toolName });
+                                },
+                                toolEnd: (toolCallId, ok, output) => emit('chat/toolCallComplete', { toolCallId, isError: !ok, output }),
+                                present: (card) => emit('chat/present', { card }),
+                                comment: (comment) => emit('chat/comment', { comment }),
+                                remember: (note) => emit('chat/remember', { note }),
+                                claim: (claim) => emit('chat/claim', { claim }),
+                                message: (message) => emit('chat/message', { message }),
+                                questions: (questions, form) => emit('chat/questions', { questions, ...(form ? { form } : {}) }),
+                                usage: meter.report,
+                            },
+                        });
+                    } finally {
+                        meter.done();
+                    }
+                };
+                if (!phases.size) {
+                    await runMain(prompt);
+                } else {
+                    // A read-only toolbox is a fact about the tools, not a request in a prompt.
+                    const lookingTools = styleTools(createTools({ root: WORKSPACE, readOnly: true, enabled: ADVISOR_TOOLS }), process.env.AGENT_TOOL_STYLE);
+                    const runReadOnly = async (system, text, maxSteps) => {
+                        const meter = usageOf();
+                        try {
+                            const result = await runAgent({
+                                ...common,
+                                system,
+                                prompt: text,
+                                tools: lookingTools,
+                                reflection: 'off',
+                                autonomous: true,
+                                maxSteps,
+                                emit: { delta() {}, toolStart() {}, toolEnd() {}, usage: meter.report },
+                            });
+                            return result.summary;
+                        } finally {
+                            meter.done();
+                        }
+                    };
+                    const outcome = await runPhases({
+                        task: prompt,
+                        phases,
+                        runMain: (text) => runMain(text, { hold: true }),
+                        runAdvisor: (text) => runReadOnly(ADVISOR_SYSTEM, text, 25),
+                        runVerifier: (text) => runReadOnly(VERIFIER_SYSTEM, text, 30),
+                        card: (card) => emit('chat/present', { card }),
+                        onProblem: (name, error) => emit('chat/present', { card: { title: `${name === 'advisor' ? 'Advisor' : 'Verifier'} could not run`, tone: 'warning', body: `The run goes on without it. ${String(error?.message ?? error).slice(0, 300)}` } }),
+                    });
+                    if (String(outcome.summary ?? '').trim() && !outcome.questions?.length) emit('chat/delta', { content: outcome.summary });
+                }
+                // A question turn has no final text: the controller shows the questions it just received.
+                emit('chat/turnComplete');
+            })()
+                .catch((error) => emit('chat/turnFailed', { error: String(error?.message ?? error).slice(0, 1000) }))
+                .finally(() => {
+                    running = null;
+                });
+        }
+        // `chat/toolCallConfirmed` and everything else is ignored: tools never wait for a confirmation (the container is the sandbox).
+    });
+});
+
+process.on('SIGTERM', () => process.exit(0));

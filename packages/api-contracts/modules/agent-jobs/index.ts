@@ -1,0 +1,59 @@
+import { oc } from '@orpc/contract';
+import { agentJobListContract } from './list';
+import { agentJobChildrenContract, agentJobGetContract } from './get';
+import { agentJobCreateContract } from './create';
+import { agentJobCancelContract, agentJobRetryContract, agentJobAnswerContract } from './actions';
+import { agentJobEventsContract } from './events';
+import { agentJobSpawnContract } from './subagents';
+import { agentSimilarIssuesContract } from './similar';
+import { assignItemsContract, assignOptionsContract } from './assign';
+import {
+    agentRepositoryConfigListContract,
+    agentRepositoryConfigUpsertContract,
+    agentRuntimeHealthContract,
+    agentPricingContract,
+} from './platform';
+
+/**
+ * Agent Jobs Contract - Self-hosted coding-agent orchestration.
+ *
+ * Live updates are delivered over SSE (`/agent-jobs/events/stream` and
+ * `/agent-events/stream`), not through this contract.
+ *
+ * Routes: /agent-jobs/*
+ */
+export const agentJobsContract = oc.tag('Agent Jobs').prefix('/agent-jobs').router({
+    list: agentJobListContract,
+    get: agentJobGetContract,
+    children: agentJobChildrenContract,
+    create: agentJobCreateContract,
+    cancel: agentJobCancelContract,
+    retry: agentJobRetryContract,
+    answer: agentJobAnswerContract,
+    events: agentJobEventsContract,
+    spawn: agentJobSpawnContract,
+    similar: agentSimilarIssuesContract,
+    assignOptions: assignOptionsContract,
+    assignItems: assignItemsContract,
+    runtimeHealth: agentRuntimeHealthContract,
+    pricing: agentPricingContract,
+    listRepositories: agentRepositoryConfigListContract,
+    upsertRepository: agentRepositoryConfigUpsertContract,
+});
+
+export type AgentJobsContract = typeof agentJobsContract;
+
+export * from './schemas';
+export * from './list';
+export * from './get';
+export * from './create';
+export * from './actions';
+export * from './events';
+export * from './subagents';
+export * from './similar';
+export * from './assign';
+export * from './platform';
+export * from './questions';
+export * from './present';
+export * from './pricing';
+export * from './side-channel';

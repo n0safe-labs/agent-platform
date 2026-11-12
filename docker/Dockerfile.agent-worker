@@ -1,0 +1,62 @@
+# =============================================================================
+# Agent worker image.
+#
+# Runs the standalone agent host (`code agent host`, headless - no graphical
+# editor) next to the repository checkout. It listens on $AHP_PORT and is
+# protected by a per-worker connection token ($AHP_TOKEN, supplied at run time
+# by the controller, never baked into the image).
+#
+# The checkout is injected by the controller through the Docker API (no host
+# binds); workers receive NO GitHub write credentials.
+#
+# Licensing: the VS Code CLI is distributed under Microsoft's license terms.
+# Review them before operating it as a service.
+#
+# Build: docker build -f docker/Dockerfile.agent-worker -t agent-platform-worker:local .
+# =============================================================================
+FROM node:22-bookworm-slim
+
+# The standalone agent host ships in the Insiders channel CLI. Override to pin.
+ARG VSCODE_CLI_URL="https://code.visualstudio.com/sha/download?build=insider&os=cli-alpine-x64"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates curl tar gzip ripgrep \
+    && rm -rf /var/lib/apt/lists/*
+
+# Unprivileged user. The provisioner additionally drops capabilities, sets
+# no-new-privileges, memory/CPU/PID limits and a private network.
+RUN useradd --create-home --uid 10001 agent \
+    && mkdir -p /workspace /home/agent/.agent-host \
+    && chown -R agent:agent /workspace /home/agent
+
+RUN mkdir -p /opt/vscode-cli \
+    && curl -fsSL "$VSCODE_CLI_URL" -o /tmp/code-cli.tar.gz \
+    && tar -xzf /tmp/code-cli.tar.gz -C /opt/vscode-cli \
+    && rm /tmp/code-cli.tar.gz \
+    && ln -s /opt/vscode-cli/code-insiders /usr/local/bin/code \
+    && git config --system user.name "agent-platform" \
+    && git config --system user.email "agent-platform@localhost" \
+    && git config --system --add safe.directory /workspace
+
+COPY docker/agent-worker-entrypoint.sh /usr/local/bin/agent-worker-entrypoint
+RUN chmod 0755 /usr/local/bin/agent-worker-entrypoint
+
+USER agent
+
+# Pre-fetch the agent host server payload (~640MB) at build time so workers start
+# quickly and do not need to download it at run time. The throwaway token below
+# only protects this short-lived build-time process.
+RUN code agent host --foreground --new-instance --port 0 --connection-token build-warmup \
+        --server-data-dir /home/agent/.agent-host/server --user-data-dir /home/agent/.agent-host/user \
+        > /tmp/warm.log 2>&1 & \
+    pid=$!; \
+    for i in $(seq 1 240); do grep -q "ready in" /tmp/warm.log && break; sleep 1; done; \
+    grep -q "ready in" /tmp/warm.log || { cat /tmp/warm.log; exit 1; }; \
+    kill $pid; code agent kill >/dev/null 2>&1 || true; rm -f /tmp/warm.log
+
+WORKDIR /workspace
+ENV AHP_PORT=8790 HOME=/home/agent
+# Documented only: the port is never published to the host.
+EXPOSE 8790
+
+ENTRYPOINT ["/usr/local/bin/agent-worker-entrypoint"]

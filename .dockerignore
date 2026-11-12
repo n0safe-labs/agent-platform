@@ -1,0 +1,22 @@
+# Build context hygiene: never ship host dependencies, build output or secrets.
+
+**/node_modules
+**/dist
+**/.output
+**/.tanstack
+**/.vinxi
+**/coverage
+**/*.log
+
+# Never bake secrets; docker compose injects them via env_file at runtime.
+.env
+.env.*
+!.env.example
+
+.git
+.gitignore
+.gitattributes
+README.md
+docs
+
+**/.DS_Store

@@ -1,0 +1,355 @@
+import type { PluginContext } from './context';
+import type {
+    BotIdentity,
+    HostEvent,
+    HostIdentity,
+    HostStatus,
+    NameCheck,
+    Person,
+    ProjectRef,
+    RegistrationStart,
+    SyncResult,
+    TargetType,
+    WorkItem,
+    WorkScopeInfo,
+} from './events';
+import type { PluginHttpRequest, PluginHttpResponse } from './http';
+import type { ConfigField, PluginManifest } from './manifest';
+
+/** Platform-specific hint for picking credentials (a GitHub installation id). Opaque to the core. */
+export type ScopeHint = string | number | null | undefined;
+
+export interface RepoAccess {
+    cloneUrl: string;
+    /** Environment for git (auth header config). Contains secrets: never log. */
+    gitEnv: Record<string, string>;
+    /** Values to redact from any error text. */
+    secrets: string[];
+    defaultBranch?: string | null;
+}
+
+export interface PullRequestRef {
+    number: number;
+    url: string;
+}
+
+/** A repository on a code host. */
+export interface CodeRepository {
+    fullName: string;
+    private: boolean;
+    defaultBranch: string | null;
+}
+
+/** How serious a review finding is, worst first. */
+export const REVIEW_SEVERITIES = ['critical', 'major', 'minor', 'info'] as const;
+export type ReviewSeverity = (typeof REVIEW_SEVERITIES)[number];
+
+/** One actionable problem found in the change under review. */
+export interface ReviewFinding {
+    severity: ReviewSeverity;
+    title: string;
+    /** What is wrong, and why it matters. Markdown. */
+    body: string;
+    /** Repository-relative path the finding is about. */
+    file: string;
+    /** Line in the NEW file; without it the finding only appears in the summary. */
+    line?: number;
+    /** A concrete edit the author can apply. */
+    suggestion?: string;
+}
+
+/** What a review run reports. `failure` means at least one finding blocks the change. */
+export interface ReviewReport {
+    summary: string;
+    findings: ReviewFinding[];
+    conclusion: ReviewConclusion;
+}
+
+export type ReviewConclusion = 'success' | 'neutral' | 'failure';
+
+/** How a code host shows a review: a summary with inline annotations, plus a check other tools can require. */
+export interface ReviewPublisher {
+    /** The change under review, as a unified diff, with both ends pinned to commits. */
+    diff?(
+        repositoryFullName: string,
+        number: number,
+        hint?: ScopeHint,
+    ): Promise<{ baseSha: string | null; headSha: string | null; patch: string; truncated: boolean }>;
+    /** Post the review on the change. Never throws for a finding that cannot be attached to a line. */
+    publishReview(
+        repositoryFullName: string,
+        input: { number: number; commitSha?: string | null; report: ReviewReport },
+        hint?: ScopeHint,
+    ): Promise<{ url: string | null; inline: number }>;
+    /** Create or update the review's status check. Best effort: a host without checks skips it. */
+    setCheck?(
+        repositoryFullName: string,
+        input: {
+            name: string;
+            commitSha: string;
+            status: 'queued' | 'in_progress' | 'completed';
+            conclusion?: ReviewConclusion | 'cancelled' | null;
+            summary: string;
+            detailsUrl?: string | null;
+            /** Update this check instead of creating another one. */
+            id?: number | null;
+        },
+        hint?: ScopeHint,
+    ): Promise<number | null>;
+}
+
+/** The code half: where the bot clones from, pushes to and opens pull requests. */
+export interface CodeGateway {
+    /** The ref holding a change's head commit, for fetching it (default GitHub's `refs/pull/<n>/head`; GitLab `refs/merge-requests/<n>/head`). */
+    changeRef?(number: number): string;
+    /** Credentials for cloning (`read`) or pushing (`write`) one repository. */
+    access(repositoryFullName: string, mode: 'read' | 'write', hint?: ScopeHint): Promise<RepoAccess>;
+    findOpenPullRequest(repositoryFullName: string, head: string, hint?: ScopeHint): Promise<PullRequestRef | null>;
+    createPullRequest(
+        repositoryFullName: string,
+        input: { title: string; head: string; base: string; body: string; draft: boolean; reviewers?: string[]; labels?: string[] },
+        hint?: ScopeHint,
+    ): Promise<PullRequestRef>;
+    /** Present when reviews can be published where they belong, instead of only as a comment. */
+    review?: ReviewPublisher;
+}
+
+/**
+ * The conversation half: where people ask for work and where the bot answers. `scope` is a repository or a project.
+ * `kind` says whether `number` is an issue or a pull/merge request: hosts that number them separately (GitLab) need it;
+ * it is absent when the caller does not know (treat as an issue).
+ */
+export interface WorkGateway {
+    /** Create or update the single comment carrying `marker` (idempotent across retries). Returns its id. */
+    upsertComment(scope: string, number: number, marker: string, body: string, hint?: ScopeHint, kind?: TargetType): Promise<number | null>;
+    /** React to the item or to a comment (👀 on a request means "seen"). Best effort; platforms without reactions do nothing. */
+    react(
+        scope: string,
+        target: { issueNumber: number; commentId?: number },
+        reaction: 'eyes' | 'rocket' | '+1' | 'confused' | 'hooray',
+        hint?: ScopeHint,
+        kind?: TargetType,
+    ): Promise<void>;
+    createIssue(scope: string, input: { title: string; body: string }, hint?: ScopeHint): Promise<{ number: number; url: string }>;
+    getIssue(scope: string, number: number, hint?: ScopeHint, kind?: TargetType): Promise<{
+        title: string;
+        body: string;
+        labels?: string[];
+        /** The epic this item belongs to (its key), when the platform has epics. */
+        epic?: string | null;
+        /** The parent item (an epic, a story), when there is one. */
+        parent?: string | null;
+        /** Boards the item's project is shown on (names), for settings scoped to a board. */
+        boards?: string[];
+        /**
+         * Everything the item belongs to, by dimension id (see {@link WorkDimension}): `{ project: ['PORTAL'], epic: ['PORTAL-12'],
+         * component: ['Checkout'] }`. Settings scoped to a dimension match against these values.
+         */
+        context?: Record<string, string[]>;
+    } | null>;
+    /** How people write a reference to an item: GitHub `owner/name#7`, Jira `PROJ-7`. */
+    formatRef(scope: string, number: number): string;
+}
+
+/** Both halves, for platforms (and tests) that provide both from one object. */
+export type RepositoryGateway = CodeGateway & WorkGateway;
+
+export interface WebhookDelivery {
+    headers: Record<string, string | undefined>;
+    rawBody: string;
+    /** Query string of the delivery URL (some platforms authenticate with a token in it). */
+    query?: Record<string, string>;
+}
+
+export class WebhookAuthError extends Error {
+    constructor(message = 'invalid signature') {
+        super(message);
+        this.name = 'WebhookAuthError';
+    }
+}
+
+export class WebhookFormatError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'WebhookFormatError';
+    }
+}
+
+/** A step of a connect form: a titled group of its fields, so a long form reads as a short path. */
+export interface FieldGroup {
+    title: string;
+    /** What this step is for and, above all, what has to be done on the platform itself. */
+    description?: string;
+    /** Keys of `fields` shown in this step. */
+    keys: string[];
+    /** Collapsed by default: nothing here is needed to get started. */
+    optional?: boolean;
+}
+
+/**
+ * Use a bot account that already exists on the platform (a GitHub App someone created, a Jira service account)
+ * instead of registering a new one. The dashboard renders `fields` as a form and shows `instructions` first: what to
+ * set on the existing account so it works with this platform.
+ */
+export interface ExistingBotConnector {
+    fields: ConfigField[];
+    /** The form as numbered steps. Fields in no group are shown after the last step. */
+    groups?: FieldGroup[];
+    /** Plain steps for the operator, computed from the platform's URLs. */
+    instructions(ctx: PluginContext): Promise<string[]> | string[];
+    /** Verify the credentials with the platform BEFORE storing them. Throws a user-readable error when they are wrong. */
+    submit(ctx: PluginContext, values: Record<string, string>): Promise<{ bot: BotIdentity; warnings: string[] }>;
+    /**
+     * Optional: find an existing account from what the operator knows (a name, a link) and say what to pre-fill, so
+     * nobody has to hunt for an id. Only public information may be used here: nothing is stored.
+     */
+    lookup?(ctx: PluginContext, ref: string): Promise<AccountLookup>;
+    /** Optional standing links for the form (for example the platform's own list of the operator's accounts). */
+    links?(ctx: PluginContext): Array<{ label: string; url: string }>;
+}
+
+/** What `lookup` found. */
+export interface AccountLookup {
+    /** Form values to pre-fill, keyed like `ExistingBotConnector.fields`. */
+    values: Record<string, string>;
+    /** One plain sentence: what was found. */
+    summary: string;
+    /** Where the operator does the part only they can do on the platform (generate a key...). */
+    links: Array<{ label: string; url: string }>;
+}
+
+/**
+ * Replace the credentials of the bot that is ALREADY connected (a lost or leaked private key). The dashboard renders
+ * `fields` (typically one file upload) after showing `instructions` and `links`.
+ */
+export interface CredentialRotation {
+    fields: ConfigField[];
+    instructions(ctx: PluginContext): Promise<string[]> | string[];
+    /** Links to where the new credential is generated on the platform (they depend on the connected account). */
+    links(ctx: PluginContext): Promise<Array<{ label: string; url: string }>>;
+    /** Verify the new credentials with the platform BEFORE replacing the old ones; the old ones stay if this throws. */
+    submit(ctx: PluginContext, values: Record<string, string>): Promise<{ bot: BotIdentity; warnings: string[] }>;
+}
+
+/**
+ * One way a platform lets work be grouped, as that platform calls it. Jira has projects, boards, epics, sprints,
+ * components and issue types; GitHub has organizations, repositories, Projects boards and milestones; GitLab has groups,
+ * projects and milestones. Settings can be scoped to any of them, so the dashboard offers exactly what the platform has,
+ * in its own words, and never a "board" for a platform that has none.
+ *
+ * `id` is a shared vocabulary (organization, group, project, board, milestone, epic, sprint, component, issue-type,
+ * label) so the same word means the same thing everywhere; `rank` orders them from broad to specific, and the most
+ * specific setting wins when several apply to one item.
+ */
+export interface WorkDimension {
+    id: string;
+    /** What the platform calls it: "Jira project", "Repository", "Projects board". */
+    label: string;
+    /** One sentence for the person choosing it. */
+    hint: string;
+    /** A typical value, shown as a placeholder. */
+    example: string;
+    /** Broad to specific: lower is broader. */
+    rank: number;
+}
+
+/** The ranks of the shared vocabulary, for platforms and for ids a platform did not rank itself. */
+export const DIMENSION_RANKS: Readonly<Record<string, number>> = {
+    organization: 10,
+    group: 10,
+    project: 20,
+    repository: 25,
+    board: 30,
+    milestone: 40,
+    epic: 50,
+    sprint: 55,
+    component: 60,
+    'issue-type': 65,
+    label: 70,
+};
+
+export const dimensionRank = (id: string): number => DIMENSION_RANKS[id] ?? 100;
+
+/**
+ * Work source facet: where work comes from. Tickets/issues/PRs, the people who can ask for work, the labels and
+ * projects that policies filter on, and the webhooks that announce new requests.
+ */
+export interface WorkSourceFacet {
+    gateway: WorkGateway;
+    /** The ways this platform groups work (see {@link WorkDimension}). Absent: just `project`, the work scope itself. */
+    dimensions?: readonly WorkDimension[];
+    /**
+     * Values worth offering for a dimension, for pickers. `scope` narrows to one project or repository when the platform
+     * needs it (a Jira project's epics). Best effort: an empty list means "type it".
+     */
+    dimensionValues?(ctx: PluginContext, dimension: string, scope?: string): Promise<Array<{ value: string; label?: string }>>;
+    /** Verify the delivery (throw WebhookAuthError) and translate it into platform events. */
+    handleWebhook(ctx: PluginContext, delivery: WebhookDelivery): Promise<HostEvent[]>;
+    /** Places work can come from (repositories, projects) that the bot can currently see. */
+    listScopes(ctx: PluginContext): Promise<WorkScopeInfo[]>;
+    listPeople(ctx: PluginContext): Promise<Person[]>;
+    verifyPerson?(ctx: PluginContext, id: number | string): Promise<Person>;
+    listWorkItems(ctx: PluginContext, scope: string, kind: TargetType): Promise<WorkItem[]>;
+    listLabels(ctx: PluginContext, scope: string): Promise<string[]>;
+    /** Create the labels the bot reacts to, where the platform has them. */
+    ensureLabels?(ctx: PluginContext, scope: string): Promise<{ created: string[]; existing: string[] }>;
+    /** Boards/projects of the platform (policies can be defined per project). */
+    listProjects?(ctx: PluginContext): Promise<ProjectRef[]>;
+    /** Projects an item belongs to. */
+    projectsOfItem?(ctx: PluginContext, scope: string, number: number, kind: TargetType): Promise<ProjectRef[]>;
+}
+
+/** Code host facet: repositories the bot can clone, push to and open pull requests on. */
+export interface CodeHostFacet {
+    gateway: CodeGateway;
+    listRepositories(ctx: PluginContext): Promise<CodeRepository[]>;
+    listBranches(ctx: PluginContext, repositoryFullName: string): Promise<string[]>;
+}
+
+/**
+ * A platform the bot has an account on (GitHub, Jira, GitLab...). It owns the account: onboarding, identity, the
+ * browser routes the platform redirects to, sign-in. What it can be used for is declared in its manifest
+ * (`provides`) and implemented by the matching facet.
+ */
+export interface PlatformPlugin {
+    readonly manifest: PluginManifest;
+
+    /** Called after the platform boots and whenever the plugin's configuration changes. */
+    init?(ctx: PluginContext): Promise<void>;
+
+    // ---- the bot and onboarding
+    /** Cheap: the bot's identity (or null before it exists). Called on every webhook. */
+    getBot(ctx: PluginContext): Promise<BotIdentity | null>;
+    status(ctx: PluginContext): Promise<HostStatus>;
+    /** Re-read installations, repositories and projects. Normally driven by webhooks, not by a button. */
+    sync(ctx: PluginContext): Promise<SyncResult>;
+    checkBotName?(ctx: PluginContext, name: string): Promise<NameCheck>;
+    /** `features` are optional capabilities the operator opted into (GitHub: `projects`). */
+    startRegistration?(ctx: PluginContext, input: { botName: string; features?: string[] }): Promise<RegistrationStart>;
+    /** Optional: connect a bot that already exists instead of creating one. */
+    connect?: ExistingBotConnector;
+    /** Optional: replace the credentials of the connected bot (a lost private key). */
+    rotate?: CredentialRotation;
+    /** Link (or clear) the real account whose assignment hands work to the bot. */
+    setAssignee?(ctx: PluginContext, personId: number | null): Promise<BotIdentity>;
+
+    // ---- HTTP the platform calls or redirects the browser to: `/plugins/<id>/<path>` and `/webhooks/<id>`
+    handleHttp(ctx: PluginContext, request: PluginHttpRequest): Promise<PluginHttpResponse>;
+
+    // ---- signing in to the dashboard with this platform
+    signIn?: {
+        authorizeUrl(ctx: PluginContext, input: { state: string; redirectUri: string }): Promise<string | null>;
+        identityFromCode(ctx: PluginContext, input: { code: string; redirectUri: string }): Promise<HostIdentity>;
+    };
+
+    // ---- optional: let a real account speak as the bot (comments, mentions, assignments)
+    speakingAccount?: {
+        authorizeUrl(ctx: PluginContext, input: { state: string; redirectUri: string }): Promise<string | null>;
+        connect(ctx: PluginContext, input: { code: string; redirectUri: string }): Promise<{ login: string; id: number }>;
+        disconnect(ctx: PluginContext): Promise<void>;
+    };
+
+    // ---- facets: present exactly when the manifest's `provides` lists them
+    workSource?: WorkSourceFacet;
+    codeHost?: CodeHostFacet;
+}

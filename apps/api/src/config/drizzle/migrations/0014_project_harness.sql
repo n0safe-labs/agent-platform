@@ -1,0 +1,1 @@
+ALTER TABLE "agent_repository_configs" ADD COLUMN "harness" text;

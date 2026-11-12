@@ -1,0 +1,176 @@
+# Self-hosted Agent Platform - controller + Postgres.
+# Workers are created dynamically by the controller on $AGENT_WORKER_NETWORK.
+#
+# Published (host) ports, all in the 9000 range so they stay clear of common dev servers:
+#   web  http://localhost:${WEB_PORT:-9000}   api  http://localhost:${API_PORT:-9005}   db  127.0.0.1:${DB_PORT:-9432} (loopback only)
+# Inside the containers the services keep their own fixed ports (api 3005, web 3000, db 5432); only the
+# published side changes, so containers reach each other the same way whatever you choose here.
+name: agent-platform
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: agent_platform
+    ports:
+      # Loopback only: with host access given to containers, a port published on all interfaces would also be open to the agent
+      # workers, and this database has a default password. Tools on this machine still connect to localhost:${DB_PORT:-9432}.
+      - "${DB_BIND:-127.0.0.1}:${DB_PORT:-9432}:5432"
+    volumes:
+      - agent_db_data:/var/lib/postgresql/data
+    networks:
+      - controller
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/agent_platform
+      # The port the API listens on INSIDE the container. `.env` is loaded whole into it and its API_PORT is the
+      # PUBLISHED port (below), so it must not leak in as the listening port.
+      API_PORT: "3005"
+      # Browser-facing addresses (OAuth / manifest redirects, CORS): the published ports, not the container ones.
+      AUTH_BASE_URL: ${AUTH_BASE_URL:-http://localhost:${API_PORT:-9005}}
+      WEB_URL: ${WEB_URL:-http://localhost:${WEB_PORT:-9000}}
+      # The API reaches workers by name on this private network.
+      AGENT_WORKER_NETWORK: ${AGENT_WORKER_NETWORK:-agent-platform-workers}
+      # Where GitHub reaches this API: an explicit PUBLIC_API_URL (scripts/dev-up.sh sets it for a quick tunnel),
+      # else https://$PUBLIC_HOSTNAME when a named tunnel (profile "domain") serves your own domain.
+      PUBLIC_API_URL: ${PUBLIC_API_URL:-${PUBLIC_HOSTNAME:+https://${PUBLIC_HOSTNAME}}}
+      # .env is loaded whole into this container; the tunnel token is for cloudflared only.
+      CLOUDFLARE_TUNNEL_TOKEN: ""
+
+    # `host.docker.internal` is the machine running Docker (a 9router, an Ollama... listening on it). Workers get the same mapping
+    # (AGENT_WORKER_EXTRA_HOSTS). The service must listen on 0.0.0.0: on 127.0.0.1 only, no container can reach it.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${API_PORT:-9005}:3005"
+    volumes:
+      # The controller is the ONLY service that talks to the Docker Engine API.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - agent_workspaces:/tmp/agent-platform-workspaces
+    networks:
+      - controller
+      - workers
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3005/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.web
+      args:
+        # Compiled into the browser bundle: the API as seen from the operator's browser.
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:${API_PORT:-9005}}
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-9000}:3000"
+    networks:
+      - controller
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # ---- Optional public webhook path: profile "tunnel" (quick tunnel) or "domain" (your own hostname) ----
+  # nginx exposes ONLY POST /webhooks/<plugin>; every tunnel only reaches nginx, never the API itself.
+  ingress:
+    profiles: ["tunnel", "domain"]
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    volumes:
+      - ./docker/ingress/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - controller
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ingress-health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+
+  # Cloudflare quick tunnel (no account needed). The *.trycloudflare.com hostname changes on every start;
+  # the API re-registers it on the GitHub App automatically at boot.
+  tunnel:
+    profiles: ["tunnel"]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://ingress:8080
+    depends_on:
+      ingress:
+        condition: service_healthy
+    networks:
+      - controller
+
+  # Cloudflare named tunnel on your own domain (e.g. agent.sebille.dev): a stable address, so the GitHub App's
+  # webhook never has to be re-registered. Remotely managed: create the tunnel in Cloudflare Zero Trust, add a public
+  # hostname whose service is http://ingress:8080, and put its token in .env (see .env.example).
+  #   docker compose --profile domain up -d        (or: bash scripts/dev-up.sh, which picks this when a token is set)
+  domain-tunnel:
+    profiles: ["domain"]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      # Read from the environment (not the command line) so the token never shows up in `ps` or `docker inspect` args.
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      ingress:
+        condition: service_healthy
+    networks:
+      - controller
+
+  # ---- Worker images. Jobs run in throwaway containers made from these; they must exist on this machine. ----
+  # `docker compose up` builds both images below if they are missing. The services only exist to build their image and exit at once.
+  # This one is the worker for 9router and any OpenAI-compatible API (small, no downloads at run time).
+  worker-image-native:
+    build:
+      context: docker/native-agent
+    image: ${AGENT_WORKER_IMAGE_NATIVE:-agent-platform-worker:native}
+    entrypoint: ["true"]
+    network_mode: none
+    restart: "no"
+
+  # The VS Code agent host worker (GitHub Copilot, Claude, Codex). The first build downloads ~640 MB and uses Microsoft's CLI
+  # under its own licence terms; after that it is cached.
+  worker-image:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.agent-worker
+    image: ${AGENT_WORKER_IMAGE:-agent-platform-worker:local}
+    entrypoint: ["true"]
+    network_mode: none
+    restart: "no"
+
+volumes:
+  agent_db_data:
+  agent_workspaces:
+
+networks:
+  # Controller-only network: the API and the database. Workers are NOT here.
+  controller:
+  # Private network shared with job workers. The AHP port is never published.
+  workers:
+    name: ${AGENT_WORKER_NETWORK:-agent-platform-workers}

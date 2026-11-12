@@ -1,0 +1,24 @@
+# agent-platform CI: self-containment check and type-check. It never deploys or publishes.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    uses: n0safe-labs/.github/.github/workflows/bun-ci.yml@main
+    with:
+      scripts: |
+        check:self-contained
+        typecheck
+    secrets: inherit

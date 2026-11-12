@@ -1,0 +1,694 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { randomBytes } from 'crypto';
+import { EnvService } from '@/config/env/env.module';
+import { AgentSessionService } from '@/core/agent-runtime/services/agent-session.service';
+import { WORKER_RUNTIME, type WorkerRuntime } from '@/core/agent-runtime/worker/worker-runtime.interface';
+import { redactSecrets, sanitizeError } from '@/core/agent-runtime/utils/redaction';
+import { AgentJobsRepository, type AgentJob } from '../repositories/agent-jobs.repository';
+import { AgentRepositoryConfigsRepository } from '../repositories/agent-repository-configs.repository';
+import { AgentJobEventsService } from './agent-job-events.service';
+import { AgentJobsService } from './agent-jobs.service';
+import { AgentPublicationService } from './agent-publication.service';
+import { AgentSpawnService } from './agent-spawn.service';
+import { McpService } from '@/modules/mcp/services/mcp.service';
+import { AgentWorkspaceService } from './agent-workspace.service';
+import { FollowUpService } from './follow-up.service';
+import { stripSpawnBlocks } from '../utils/spawn-requests';
+import { REVIEW_CHECK_NAME } from '../utils/review-findings';
+import { buildAgentPrompt } from './agent-prompt.service';
+import { CodeGateways, WorkGateways } from './repository-gateway';
+import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
+import { applySnapshot } from '../policy/policy';
+import { narrowTools, presetTools, toolPresetOf } from '../utils/tool-presets';
+import { effortSettingOf, resolveEffort } from '../utils/task-effort';
+import { renderSharedContext } from '../utils/shared-context';
+import { SharedMemoryService } from './shared-memory.service';
+import { ActivityService } from './activity.service';
+import { AgentSideEffectsService } from './agent-side-effects.service';
+import { applyOverrides, autonomyOf, subjectOf, type AutonomyMode, type SettingsOverrides } from '../utils/scoped-settings';
+import { ScopedSettingsService } from './scoped-settings.service';
+import { parseExtraHosts } from '@/core/agent-runtime/worker/extra-hosts';
+import { ProjectAccessService } from './project-access.service';
+import { PlatformLinksService } from './platform-links.service';
+import { mergeGrants, parseAccessRequests, stripAccessBlocks } from '../utils/access-requests';
+import { parseContextRequests, stripContextBlocks } from '../utils/context-requests';
+import { ContextRequestsService } from './context-requests.service';
+
+/** How many runs a job may have before link-approved access stops re-running it on its own. */
+const MAX_AUTO_ATTEMPTS = 4;
+
+/** Runs the full provision -> session -> validate -> publish -> cleanup pipeline. */
+@Injectable()
+export class AgentWorkerService {
+    private readonly logger = new Logger(AgentWorkerService.name);
+
+    constructor(
+        private readonly env: EnvService,
+        private readonly jobsRepository: AgentJobsRepository,
+        private readonly configsRepository: AgentRepositoryConfigsRepository,
+        private readonly jobs: AgentJobsService,
+        private readonly events: AgentJobEventsService,
+        private readonly sessions: AgentSessionService,
+        private readonly publication: AgentPublicationService,
+        private readonly workspace: AgentWorkspaceService,
+        private readonly spawner: AgentSpawnService,
+        private readonly work: WorkGateways,
+        private readonly code: CodeGateways,
+        private readonly followUp: FollowUpService,
+        @Inject(WORKER_RUNTIME) private readonly runtime: WorkerRuntime,
+        private readonly registry: PluginRegistry,
+        private readonly mcp: McpService,
+        private readonly scoped: ScopedSettingsService,
+        private readonly contextRequests: ContextRequestsService,
+        private readonly access: ProjectAccessService,
+        private readonly links: PlatformLinksService,
+        private readonly memory: SharedMemoryService,
+        private readonly activity: ActivityService,
+        private readonly sideEffects: AgentSideEffectsService,
+    ) {}
+
+    /** Operator-defined env vars forwarded to workers (model-access credentials only). */
+    private passthroughEnv(): Record<string, string> {
+        const names = this.env
+            .get('AGENT_WORKER_ENV_ALLOWLIST')
+            .split(',')
+            .map((name) => name.trim())
+            .filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
+        const out: Record<string, string> = {};
+        for (const name of names) {
+            const value = process.env[name];
+            if (value) out[name] = value;
+        }
+        return out;
+    }
+
+    /** The ticket, and the configuration for it once the scoped settings (project, repository, board, epic) are layered on. */
+    private async loadContext<T extends Parameters<typeof applyOverrides>[0]>(
+        job: AgentJob,
+        jobScope: string,
+        base: T,
+    ): Promise<{ issue: Awaited<ReturnType<ReturnType<WorkGateways['for']>['getIssue']>>; config: T; overrides: SettingsOverrides; applied: { id: string; name: string; dimension: string }[] }> {
+        let issue: Awaited<ReturnType<ReturnType<WorkGateways['for']>['getIssue']>> = null;
+        try {
+            issue = await this.work.for(job.sourcePlugin).getIssue(jobScope, job.issueNumber, (base as { useInstallationId?: number | null } | null)?.useInstallationId ?? undefined, job.targetType as 'issue' | 'pull_request');
+        } catch {
+            // Without the ticket the job still runs, on the repository's own settings.
+        }
+        // What the item belongs to, by dimension: what the platform reports, plus the older plain fields every platform fills.
+        const context: Record<string, string[]> = { ...(issue?.context ?? {}) };
+        const add = (dimension: string, values: ReadonlyArray<string | null | undefined> | undefined) => {
+            const list = (values ?? []).filter((value): value is string => Boolean(value));
+            if (list.length) context[dimension] = [...new Set([...(context[dimension] ?? []), ...list])];
+        };
+        add('board', issue?.boards);
+        add('epic', [issue?.epic]);
+        add('label', issue?.labels);
+        const resolved = await this.scoped.resolve(subjectOf({ sourcePlugin: job.sourcePlugin, codePlugin: job.codePlugin, project: jobScope, repository: job.repositoryFullName, context }));
+        return { issue, config: applyOverrides(base, resolved.overrides) as T, overrides: resolved.overrides, applied: resolved.applied };
+    }
+
+    async run(job: AgentJob): Promise<void> {
+        // The job runs under the policy that allowed it (project overlays included), not the repository's current one.
+        const jobScope = job.sourceScope ?? job.repositoryFullName;
+        const baseConfig = applySnapshot(await this.configsRepository.findByScope(job.sourcePlugin, jobScope), job.policySnapshot);
+        // What the ticket belongs to (its epic, its boards) decides which scoped settings apply, so it is read before anything uses the settings.
+        const context = await this.loadContext(job, jobScope, baseConfig);
+        const config = context.config;
+        // A one-off choice made when the job was retried wins over the scopes, which win over the project.
+        const forced = job.policySnapshot?.autonomy;
+        const autonomy: AutonomyMode = forced === 'autonomous' || forced === 'interactive' ? forced : (context.overrides.autonomy ?? autonomyOf(baseConfig));
+        const autonomous = autonomy === 'autonomous';
+        // What the rest of the platform knows that this ticket does not say. Best effort: it never stops a run from starting.
+        const memories = await this.memory.retrieve(job, [job.issueTitle, context.issue?.body, job.triggerRequest].filter(Boolean).join('\n'), 5).catch(() => []);
+        const others = await this.activity.othersFor(job).catch(() => []);
+        const heard = await this.activity.messagesFor(job, new Date(Date.now() - 6 * 3_600_000)).catch(() => []);
+        const shared = renderSharedContext({ memories: memories.map((row) => ({ kind: row.kind, title: row.title, body: row.body, scope: row.scope, pinned: row.pinned })), others, messages: heard });
+        const sharing = { comments: true, memory: true, coordination: true };
+        // How much care this task deserves: a pinned level, or an assessment of the ticket. It decides the advisor and verifier phases.
+        const effort = resolveEffort(effortSettingOf(config), {
+            title: job.issueTitle ?? context.issue?.title,
+            body: context.issue?.body,
+            request: job.triggerRequest,
+            labels: context.issue?.labels,
+            role: job.role,
+            writeRepositories: 1 + (await this.access.grantsFor(job, config ?? null).catch(() => [])).filter((grant) => grant.access === 'write').length,
+            underEpic: Boolean(context.issue?.epic ?? context.issue?.parent),
+            relatedActive: others.filter((other) => other.sameRepository).length,
+        });
+        // The installation hint belongs to the platform the config was made for: pass it only to that platform's code.
+        const codeHint = job.codePlugin === job.sourcePlugin ? config?.useInstallationId : undefined;
+        const provider = job.agentProvider ?? config?.agentProvider ?? this.env.get('AGENT_PROVIDER');
+        const network = config?.networkName ?? this.env.get('AGENT_WORKER_NETWORK');
+        const hostPort = this.env.get('AGENT_HOST_PORT');
+        const containerName = `agent-platform-${job.id.replace(/-/g, '').slice(0, 12)}`;
+        // Unique per-worker credential; never logged or persisted in plain text.
+        const hostToken = this.env.get('AGENT_HOST_TOKEN') || randomBytes(32).toString('hex');
+        const hostUrl = `ws://${containerName}:${hostPort}`;
+        const protocolVersions = this.env
+            .get('AGENT_AHP_PROTOCOL_VERSIONS')
+            .split(',')
+            .map((value) => value.trim())
+            .filter(Boolean);
+
+        try {
+            // The provider plugin says which runtime drives the job and how to reach the model.
+            const providerId = this.registry.resolveProviderId(provider);
+            let launch;
+            try {
+                const entry = await this.registry.agentProvider(providerId);
+                launch = await entry.plugin.prepare(entry.ctx, { jobId: job.id, repositoryFullName: job.repositoryFullName, model: job.agentModel });
+            } catch (error) {
+                await this.fail(job.id, 'provider_unavailable', `AI provider "${provider}": ${sanitizeError(error)}`);
+                return;
+            }
+            const image =
+                config?.agentImage ?? (launch.runtime === 'native-agent' ? this.env.get('AGENT_WORKER_IMAGE_NATIVE') : this.env.get('AGENT_WORKER_IMAGE'));
+
+            // The harness is the system prompt; MCP servers add tools. Both only apply to the platform's own runtime.
+            const native = launch.runtime === 'native-agent';
+            let harnessPrompt = '';
+            // How the run's tools are named and which it gets: the harness decides, the role can only narrow it.
+            const toolEnv: Record<string, string> = {};
+            // A review or a triage looks and reports: it is never given tools that change files, whatever the prompt says.
+            if (job.role === 'code_reviewer' || job.role === 'issue_triage') toolEnv.AGENT_READ_ONLY = '1';
+            if (native) {
+                try {
+                    const harness = await this.registry.agentHarness(config?.harness);
+                    if (harness) {
+                        const harnessInput = {
+                            jobId: job.id,
+                            repositoryFullName: job.repositoryFullName,
+                            codePlugin: job.codePlugin,
+                            sourcePlugin: job.sourcePlugin,
+                            sourceScope: job.sourceScope,
+                            targetType: job.targetType as 'issue' | 'pull_request',
+                            role: job.role,
+                            provider: providerId,
+                            model: launch.model ?? null,
+                            projectInstructions: config?.instructions,
+                            repositories: (await this.access.grantsFor(job, config ?? null)).map((grant) => ({ repository: grant.repository, access: grant.access })),
+                        };
+                        const prompt = await harness.plugin.systemPrompt(harness.ctx, harnessInput);
+                        harnessPrompt = prompt.trim().slice(0, 20_000);
+                        const profile = await harness.plugin.profile?.(harness.ctx, harnessInput);
+                        if (profile?.toolStyle && profile.toolStyle !== 'native') toolEnv.AGENT_TOOL_STYLE = profile.toolStyle;
+                        if (profile?.reflection) toolEnv.AGENT_REFLECTION = profile.reflection;
+                        if (profile?.tools?.length) toolEnv.AGENT_TOOLS = profile.tools.filter((name) => /^[a-z][a-z0-9_]*$/.test(name)).join(',');
+                    }
+                } catch (error) {
+                    // Visible on the job: the agent then runs under the worker's own prompt, which people should know.
+                    this.logger.warn(`Could not build the harness prompt: ${sanitizeError(error)}`);
+                    await this.events.record(job.id, 'agent.harness_failed', { level: 'warn', message: `The harness failed (${sanitizeError(error)}); the agent runs under its built-in prompt` });
+                }
+            }
+            // The project's toolbox preset narrows what the harness asked for (the stricter side wins); it applies to every provider that reads these variables.
+            const preset = presetTools(toolPresetOf(config));
+            if (preset.readOnly) toolEnv.AGENT_READ_ONLY = '1';
+            const allowedTools = narrowTools(toolEnv.AGENT_TOOLS ? toolEnv.AGENT_TOOLS.split(',') : null, preset.tools);
+            if (allowedTools) toolEnv.AGENT_TOOLS = allowedTools.join(',');
+            const mcpServers = native ? await this.mcp.enabledForWorkers().catch(() => []) : [];
+
+            await this.jobs.transition(
+                job.id,
+                ['SCHEDULING'],
+                'PROVISIONING',
+                {
+                    attempts: job.attempts + 1,
+                    startedAt: new Date(),
+                    lastHeartbeatAt: new Date(),
+                    workerRuntime: this.runtime.name,
+                    agentProvider: provider,
+                    agentHostUrl: hostUrl,
+                },
+                { message: `Provisioning ${this.runtime.name} worker` },
+            );
+
+            // A review is visible while it runs: the check exists as in_progress, so the PR never looks untouched.
+            if (job.role === 'code_reviewer' && job.targetType === 'pull_request' && job.baseSha) {
+                await this.code
+                    .for(job.codePlugin)
+                    .review?.setCheck?.(
+                        job.repositoryFullName,
+                        { name: REVIEW_CHECK_NAME, commitSha: job.baseSha, status: 'in_progress', summary: 'The agent is reviewing this change.' },
+                        codeHint ?? null,
+                    )
+                    .catch(() => null);
+            }
+
+            const handle = await this.runtime.createWorker({
+                jobId: job.id,
+                name: containerName,
+                image,
+                networkName: network ?? undefined,
+                extraHosts: parseExtraHosts(this.env.get('AGENT_WORKER_EXTRA_HOSTS')),
+                cpus: config?.workerCpus,
+                memoryMb: config?.workerMemoryMb,
+                pidsLimit: config?.workerPidsLimit,
+                env: {
+                    ...this.passthroughEnv(),
+                    ...launch.env,
+                    AGENT_PROVIDER: launch.hostProvider,
+                    AHP_PORT: String(hostPort),
+                    AHP_TOKEN: hostToken,
+                    ...(harnessPrompt ? { AGENT_SYSTEM_PROMPT: harnessPrompt } : {}),
+                    ...toolEnv,
+                    ...((config?.allowAccessRequests ?? true) ? { AGENT_ACCESS_REQUESTS: '1' } : {}),
+                    AGENT_AUTONOMY: autonomy,
+                    ...(effort.phases.length ? { AGENT_PHASES: effort.phases.join(',') } : {}),
+                    AGENT_MAX_STEPS: String(Math.min(500, Math.max(5, config?.maxSteps ?? 60))),
+                    AGENT_CONTEXT_REQUESTS: '1',
+                    // The sharing tools: every run may remember and coordinate; comments follow the project's follow-up level.
+                    AGENT_SHARED: '1',
+                    ...(this.followUp.levelOf(job) !== 'off' ? { AGENT_COMMENTS: '1' } : {}),
+                    ...(mcpServers.length ? { AGENT_MCP_SERVERS: JSON.stringify(mcpServers.map((server) => ({ name: server.name, url: server.url, ...(server.token ? { token: server.token } : {}) }))) } : {}),
+                },
+                labels: { 'agent-platform.repository': job.repositoryFullName },
+            });
+            await this.runtime.startWorker(handle.workerId);
+            await this.events.record(job.id, 'agent.provider', {
+                message: `Provider ${providerId} (${launch.runtime})${launch.model ? `, model ${launch.model}` : ''}`,
+                payload: { provider: providerId, runtime: launch.runtime, model: launch.model ?? null },
+            });
+
+            await this.jobs.transition(
+                job.id,
+                ['PROVISIONING'],
+                'STARTING',
+                { workerId: handle.workerId, lastHeartbeatAt: new Date() },
+                { message: `Worker ${handle.name} started`, payload: { workerId: handle.workerId } },
+            );
+
+            // The ticket first: what it names decides what the agent starts with (a portal ticket that is really about
+            // `admin-api` gets that repository up front when a platform link already allows it, instead of a round trip).
+            const workGateway = this.work.for(job.sourcePlugin);
+            const issue = context.issue;
+            await this.events.record(job.id, 'effort.assessed', {
+                message: `Care: ${effort.tier}${effort.phases.length ? ` (${effort.phases.join(' + ')})` : ''}${effort.pinned ? ', set for the project' : ''}`,
+                payload: { tier: effort.tier, phases: effort.phases, pinned: effort.pinned, reasons: effort.reasons },
+            });
+            if (context.applied.length || autonomous) {
+                await this.events.record(job.id, 'settings.resolved', {
+                    message: [
+                        context.applied.length ? `Scoped settings applied: ${context.applied.map((entry) => entry.name || entry.dimension).join(', ')}` : '',
+                        autonomous ? 'Fully autonomous: the agent decides alone and never waits for a person' : '',
+                    ].filter(Boolean).join('. '),
+                    payload: { applied: context.applied, autonomy },
+                });
+            }
+            const ticketText = [job.issueTitle ?? issue?.title, issue?.body, job.triggerRequest].filter(Boolean).join('\n');
+            const projectGrants = await this.access.grantsFor(job, config ?? null);
+            const named = await this.access.mentionedGrants(job, ticketText).catch(() => []);
+            // Seed the checkout through the engine API: the worker never gets git credentials.
+            const grants = mergeGrants({ codePlugin: job.codePlugin, repository: job.repositoryFullName }, [...projectGrants, ...named]);
+            // Autonomous jobs can only ask for what a link approves on the spot: an administrator is never waited for.
+            const requestable = (config?.allowAccessRequests ?? true)
+                ? (await this.access.requestable(job, ticketText, grants).catch(() => [])).filter((entry) => !autonomous || entry.preApproved)
+                : [];
+            const seed = await this.workspace.seed(handle.workerId, {
+                jobId: job.id,
+                codePlugin: job.codePlugin,
+                repositoryFullName: job.repositoryFullName,
+                targetType: job.targetType,
+                issueNumber: job.issueNumber,
+                baseRef: job.baseRef,
+                baseBranchDefault: config?.baseBranch,
+                grants,
+                installationId: codeHint,
+            });
+            await this.jobsRepository.patch(job.id, { baseSha: seed.baseSha, baseRef: seed.baseRef });
+            await this.events.record(job.id, 'workspace.seeded', {
+                message: `Checkout ${seed.baseRef} @ ${seed.baseSha.slice(0, 12)} seeded`,
+                payload: {
+                    baseSha: seed.baseSha,
+                    scopeCheckouts: seed.scopeCheckouts,
+                    repositories: seed.checkouts.map((c) => ({ codePlugin: c.grant.codePlugin, repository: c.grant.repository, access: c.grant.access, via: c.grant.via })),
+                },
+            });
+
+            if (named.length) {
+                await this.events.record(job.id, 'access.auto_granted', {
+                    message: `The ticket names ${named.map((grant) => `${grant.repository} (${grant.access})`).join(', ')}; a platform link allows it`,
+                    payload: { repositories: named.map((grant) => ({ codePlugin: grant.codePlugin, repository: grant.repository, access: grant.access })) },
+                });
+            }
+            // A reviewer needs the change itself: the checkout is the head commit only, so ask the code host for the diff.
+            const change =
+                job.role === 'code_reviewer'
+                    ? await this.code
+                          .for(job.codePlugin)
+                          .review?.diff?.(job.repositoryFullName, job.issueNumber, codeHint ?? null)
+                          .catch((error) => {
+                              this.logger.warn(`Could not read the diff of ${job.repositoryFullName}#${job.issueNumber}: ${sanitizeError(error)}`);
+                              return null;
+                          })
+                    : null;
+            const prompt =
+                job.prompt ??
+                buildAgentPrompt({
+                    repositoryFullName: job.repositoryFullName,
+                    workRef: workGateway.formatRef(jobScope, job.issueNumber),
+                    sourcePlugin: job.sourcePlugin === job.codePlugin ? null : job.sourcePlugin,
+                    issueNumber: job.issueNumber,
+                    issueTitle: job.issueTitle ?? issue?.title,
+                    issueBody: issue?.body,
+                    baseRef: seed.baseRef,
+                    baseSha: seed.baseSha,
+                    role: job.role,
+                    extraInstruction: job.triggerRequest,
+                    scopeCheckouts: seed.scopeCheckouts,
+                    projectInstructions: config?.instructions,
+                    repositories: seed.checkouts.map((c) => ({
+                        repository: c.grant.repository,
+                        platform: c.grant.codePlugin === job.codePlugin ? '' : c.grant.codePlugin,
+                        access: c.grant.access,
+                        purpose: c.grant.purpose,
+                        dir: c.dir,
+                    })),
+                    accessRequests: (config?.allowAccessRequests ?? true) && (!autonomous || requestable.length > 0),
+                    autonomy,
+                    effort: effort.tier,
+                    shared,
+                    sharing: { ...sharing, comments: sharing.comments && this.followUp.levelOf(job) !== 'off' },
+                    toolPreset: toolPresetOf(config),
+                    ticket: issue ? { epic: issue.epic, parent: issue.parent, boards: issue.boards, labels: issue.labels } : null,
+                    requestable,
+                    change: change ? { patch: change.patch, baseSha: change.baseSha, headSha: change.headSha, truncated: change.truncated } : null,
+                    spawn:
+                        config?.createSubAgents && config.createIssues
+                            ? {
+                                  max: config.maxSubAgents,
+                                  repositories: [jobScope, ...(config.scopeRepositories ?? []), ...grants.filter((g) => g.codePlugin === job.codePlugin).map((g) => g.repository)],
+                                  linked: (await this.links.reachable({ sourcePlugin: job.sourcePlugin, scope: jobScope, role: job.role, kind: job.targetType }, 'sub-issues').catch(() => []))
+                                      .filter((target) => target.platform !== job.sourcePlugin)
+                                      .slice(0, 30)
+                                      .map((target) => ({ platform: target.platform, scope: target.scope })),
+                              }
+                            : null,
+                });
+
+            // The task is part of the session: store the exact instructions the agent received.
+            await this.events.record(job.id, 'agent.prompt', {
+                message: 'Instructions sent to the agent',
+                payload: { prompt: prompt.slice(0, 20_000) },
+            });
+
+            const result = await this.sessions.runSession({
+                hostUrl,
+                token: hostToken,
+                provider: launch.hostProvider,
+                prompt,
+                protocolVersions,
+                credentials: launch.credentials,
+                readyTimeoutMs: Math.min(job.timeoutSeconds * 1000, 180_000),
+                timeoutMs: job.timeoutSeconds * 1000,
+                handlers: {
+                    onEvent: async (event) => {
+                        if (event.type === 'session.ready') {
+                            await this.safeTransition(job.id, ['STARTING'], 'RUNNING', {
+                                lastHeartbeatAt: new Date(),
+                                sessionUri: String(event.payload?.sessionUri ?? ''),
+                                chatUri: String(event.payload?.chatUri ?? ''),
+                            });
+                        }
+                        // What the agent asked the platform to do for it (comment, remember, claim, message).
+                        if (['comment', 'remember', 'claim', 'message'].includes(event.type)) await this.sideEffects.handle(job, event.type, event.payload);
+                        await this.events.record(job.id, `agent.${event.type}`, {
+                            level: event.type.includes('fail') ? 'error' : 'info',
+                            message: event.message,
+                            payload: event.payload,
+                        });
+                    },
+                    // Never auto-approve sensitive tool calls. Operator approval is required.
+                    onApprovalRequired: async (request) => {
+                        await this.events.record(job.id, 'agent.approval_denied', {
+                            level: 'warn',
+                            message: `Denied tool call ${request.toolName ?? request.toolCallId} (no interactive approver)`,
+                            payload: { toolCallId: request.toolCallId },
+                        });
+                        return false;
+                    },
+                },
+            });
+
+            if (result.status === 'cancelled') {
+                await this.safeTransition(job.id, ['STARTING', 'RUNNING', 'WAITING_FOR_INPUT'], 'CANCELLED', {
+                    finishedAt: new Date(),
+                    failureKind: 'cancelled',
+                });
+                return;
+            }
+
+            if (result.status === 'failed') {
+                const unreachable = /Failed to connect to agent host|Timed out connecting/i.test(result.error ?? '');
+                await this.fail(
+                    job.id,
+                    unreachable ? 'agent_host_unreachable' : 'agent_failure',
+                    result.error ?? 'agent session failed',
+                );
+                await this.publication.notifyFailure(
+                    (await this.jobsRepository.findById(job.id)) ?? job,
+                    config?.useInstallationId ?? null,
+                    result.error ?? 'agent session failed',
+                );
+                return;
+            }
+
+            if (result.status === 'needs_input') {
+                // The agent asked questions: park the job (not a failure) with no failure kind or message.
+                await this.safeTransition(job.id, ['STARTING', 'RUNNING', 'WAITING_FOR_INPUT'], 'WAITING_FOR_INPUT', {
+                    lastHeartbeatAt: new Date(),
+                });
+                // Autonomous: nobody answers, so the platform does ("decide, and say what you assumed"), a bounded number of times.
+                if (autonomous && job.attempts < MAX_AUTO_ATTEMPTS) {
+                    const note = ['The requester is not available and will not answer.', 'Decide each open question yourself with the most reasonable, least risky assumption, continue, and list every assumption in your final summary.'].join('\n');
+                    if (await this.jobs.requeueWithNote(job, ['STARTING', 'RUNNING', 'WAITING_FOR_INPUT'], note, 'Autonomous mode: the agent decides its own open questions')) return;
+                }
+                await this.followUp.needsInput(job, result.questions ?? [], Boolean(result.form));
+                return;
+            }
+
+            // The agent asked for repositories it does not have: park the job until an admin decides (nothing is published).
+            if (config?.allowAccessRequests ?? true) {
+                const asked = parseAccessRequests(result.summary, job.codePlugin);
+                if (asked.problems.length) {
+                    await this.events.record(job.id, 'agent.access_problems', { level: 'warn', message: asked.problems.join('; ') });
+                }
+                if (asked.requests.length) {
+                    // Past the bound, links stop deciding: a loop of ever-new requests becomes a person's decision.
+                    const { pending, approved, declined, problems } = await this.access.request(job, grants, asked.requests, { auto: job.attempts < MAX_AUTO_ATTEMPTS, decline: autonomous });
+                    if (problems.length) await this.events.record(job.id, 'agent.access_problems', { level: 'warn', message: problems.join('; ') });
+                    // Autonomous: what no link allows is declined, and the agent carries on with what it has.
+                    if (autonomous && declined.length && job.attempts < MAX_AUTO_ATTEMPTS) {
+                        const note = [
+                            ...approved.map((r) => `Access granted: ${r.repository} (${r.access})`),
+                            ...declined.map((r) => `Access NOT granted: ${r.repository} (${r.access}); nobody can approve it during this run`),
+                            'Continue with the repositories you have. Do the part of the task you can, and say in your summary what is left and where it belongs.',
+                        ].join('\n');
+                        if (await this.jobs.requeueWithNote(job, ['STARTING', 'RUNNING'], note, 'Autonomous mode: continuing without the repositories no link allows')) return;
+                    }
+                    // Links approved everything asked: run again with the new checkouts.
+                    if (!pending.length && approved.length) {
+                        await this.access.requeueApproved(job, approved);
+                        return;
+                    }
+                    if (pending.length) {
+                        await this.safeTransition(job.id, ['STARTING', 'RUNNING'], 'WAITING_FOR_INPUT', {
+                            lastHeartbeatAt: new Date(),
+                            resultSummary: stripContextBlocks(stripAccessBlocks(stripSpawnBlocks(result.summary ?? ''))) || null,
+                        });
+                        return;
+                    }
+                }
+            }
+
+            // The agent asked for more context (another ticket, the epic, similar tickets): fetch what it may see and run again, a bounded number of times.
+            const askedContext = parseContextRequests(result.summary);
+            if (askedContext.problems.length) await this.events.record(job.id, 'agent.context_problems', { level: 'warn', message: askedContext.problems.join('; ') });
+            if (askedContext.requests.length && job.attempts < MAX_AUTO_ATTEMPTS) {
+                const fetched = await this.contextRequests.fulfil(job, config, askedContext.requests, context.issue);
+                await this.events.record(job.id, 'agent.context_provided', {
+                    message: fetched.found.length ? `Context provided: ${fetched.found.join(', ')}` : 'No context could be provided',
+                    payload: { found: fetched.found, refused: fetched.refused },
+                });
+                if (await this.jobs.requeueWithNote(job, ['STARTING', 'RUNNING'], fetched.note, 'The platform fetched the context the agent asked for; the job runs again')) return;
+            }
+
+            const from = ['STARTING', 'RUNNING', 'WAITING_FOR_INPUT'] as const;
+            // Directives (spawn, access) are instructions for the controller, never part of the answer people read.
+            const resultSummary = result.summary ? stripContextBlocks(stripAccessBlocks(stripSpawnBlocks(result.summary))) || null : null;
+            await this.jobs.transition(
+                job.id,
+                [...from],
+                'VALIDATING',
+                { resultSummary, validation: { agent: 'completed' } },
+                { message: 'Agent finished; validating result' },
+            );
+
+            const fresh = (await this.jobsRepository.findById(job.id)) ?? job;
+            const publication = await this.publication.publish({
+                job: fresh,
+                config: config ?? null,
+                workerId: handle.workerId,
+                resultSummary,
+                checkouts: seed.checkouts,
+            });
+
+            // What the agent changed, file by file: shown in the session (the diff itself is never stored in events).
+            if (publication.files?.length || publication.extra?.some((entry) => entry.files?.length)) {
+                await this.events.record(job.id, 'publication.changes', {
+                    message: `${publication.filesTotal ?? publication.files?.length ?? 0} file(s) changed in ${job.repositoryFullName}`,
+                    payload: {
+                        repository: job.repositoryFullName,
+                        files: publication.files ?? [],
+                        total: publication.filesTotal ?? publication.files?.length ?? 0,
+                        others: (publication.extra ?? []).filter((entry) => entry.files?.length).map((entry) => ({ repository: entry.repository, codePlugin: entry.codePlugin, files: entry.files })),
+                    },
+                });
+            }
+
+            // The agent can only ASK for issues/sub-agents; the controller validates and performs them.
+            const spawn = await this.spawner.process(fresh, config ?? null, result.summary ?? null);
+            if (publication.error) {
+                await this.fail(job.id, publication.errorKind ?? 'publication_failure', publication.error);
+                await this.publication.notifyFailure(fresh, config?.useInstallationId ?? null, publication.error);
+                return;
+            }
+
+            const validation = {
+                agent: 'completed',
+                publication: publication.published ? 'published' : 'skipped',
+                publicationReason: publication.skippedReason ?? null,
+                spawn: spawn.requested ? { ...spawn } : null,
+                changedFiles: publication.changedFiles ?? null,
+                commitSha: publication.commitSha ?? null,
+                extraPublications: publication.extra?.length ? publication.extra : null,
+            };
+
+            if (publication.published) {
+                await this.jobs.transition(
+                    job.id,
+                    ['VALIDATING'],
+                    'PUBLISHING',
+                    { branchName: publication.branchName, pullRequestUrl: publication.pullRequestUrl },
+                    { message: 'Publishing branch' },
+                );
+                await this.jobs.transition(
+                    job.id,
+                    ['PUBLISHING'],
+                    'SUCCEEDED',
+                    { validation, finishedAt: new Date() },
+                    { message: 'Job succeeded', payload: { branchName: publication.branchName } },
+                );
+            } else {
+                await this.jobs.transition(
+                    job.id,
+                    ['VALIDATING'],
+                    'SUCCEEDED',
+                    { validation, finishedAt: new Date() },
+                    { message: `Job succeeded (publication ${publication.skippedReason ?? 'skipped'})` },
+                );
+            }
+        } catch (error) {
+            await this.fail(job.id, classifyError(error), sanitizeError(error));
+        } finally {
+            await this.sideEffects.finished(job).catch(() => undefined);
+            await this.cleanup(job.id);
+        }
+    }
+
+    /** Stop and remove the worker; tracked separately so cleanup survives failures. */
+    async cleanup(jobId: string): Promise<void> {
+        const job = await this.jobsRepository.findById(jobId);
+        if (!job?.workerId) {
+            await this.jobsRepository.patch(jobId, { cleanupState: 'done' });
+            return;
+        }
+        await this.jobsRepository.patch(jobId, { cleanupState: 'in_progress' });
+        try {
+            await this.runtime.stopWorker(job.workerId);
+            await this.runtime.removeWorker(job.workerId);
+            await this.jobsRepository.patch(jobId, { cleanupState: 'done', cleanupAttempts: job.cleanupAttempts + 1 });
+            await this.events.record(jobId, 'job.cleaned', { message: 'Worker removed' });
+        } catch (error) {
+            await this.jobsRepository.patch(jobId, {
+                cleanupState: 'failed',
+                cleanupAttempts: job.cleanupAttempts + 1,
+            });
+            await this.events.record(jobId, 'job.cleanup_failed', {
+                level: 'warn',
+                message: `Cleanup failed: ${sanitizeError(error)}`,
+            });
+        }
+    }
+
+    private async fail(jobId: string, kind: string, message: string): Promise<void> {
+        const from = [
+            'SCHEDULING',
+            'PROVISIONING',
+            'STARTING',
+            'RUNNING',
+            'WAITING_FOR_INPUT',
+            'VALIDATING',
+            'PUBLISHING',
+        ] as const;
+        await this.safeTransition(jobId, [...from], 'FAILED', {
+            failureKind: kind,
+            failureMessage: redactSecrets(message).slice(0, 2000),
+            finishedAt: new Date(),
+        });
+        await this.closeReviewCheck(jobId, sanitizeError(message));
+    }
+
+    /**
+     * A review that failed must not leave `in_progress` behind: as a required status that would block the pull request
+     * forever. Best effort, like every other check call.
+     */
+    private async closeReviewCheck(jobId: string, reason: string): Promise<void> {
+        const job = await this.jobsRepository.findById(jobId).catch(() => null);
+        if (!job || job.role !== 'code_reviewer' || !job.baseSha) return;
+        await this.code
+            .for(job.codePlugin)
+            .review?.setCheck?.(
+                job.repositoryFullName,
+                {
+                    name: REVIEW_CHECK_NAME,
+                    commitSha: job.baseSha,
+                    status: 'completed',
+                    conclusion: 'cancelled',
+                    summary: `The review did not finish: ${reason.slice(0, 500)}`,
+                },
+                null,
+            )
+            .catch(() => null);
+    }
+
+    private async safeTransition(
+        jobId: string,
+        from: readonly (
+            | 'SCHEDULING'
+            | 'PROVISIONING'
+            | 'STARTING'
+            | 'RUNNING'
+            | 'WAITING_FOR_INPUT'
+            | 'VALIDATING'
+            | 'PUBLISHING'
+        )[],
+        to: 'RUNNING' | 'CANCELLED' | 'FAILED' | 'WAITING_FOR_INPUT',
+        patch: Record<string, unknown>,
+    ): Promise<void> {
+        try {
+            await this.jobs.transition(jobId, from, to, patch as never);
+        } catch (error) {
+            // A lost compare-and-set means another actor already moved the job; that is fine.
+            this.logger.debug(`Transition to ${to} skipped: ${sanitizeError(error)}`);
+        }
+    }
+}
+
+function classifyError(error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/timed out|timeout/i.test(message)) return 'timeout';
+    if (/connect|connection|websocket|ECONNREFUSED/i.test(message)) return 'agent_host_unreachable';
+    if (/docker|container|image/i.test(message)) return 'provisioning_failure';
+    return 'infrastructure_failure';
+}

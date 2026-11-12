@@ -1,0 +1,24 @@
+# =============================================================================
+# Agent Platform API (controller) image.
+# =============================================================================
+FROM oven/bun:1.4.4-alpine AS base
+WORKDIR /app
+
+# git + tar: the controller clones, seeds worker checkouts and applies results.
+RUN apk add --no-cache git tar
+
+# Manifests first (better layer caching). Every workspace package.json must be
+# present or `bun install` in the workspace will fail.
+COPY package.json bun.lock* tsconfig.base.json ./
+COPY packages/api-contracts/package.json ./packages/api-contracts/
+COPY packages/plugin-sdk/package.json ./packages/plugin-sdk/
+COPY apps/api/package.json ./apps/api/
+COPY apps/web/package.json ./apps/web/
+RUN bun install --frozen-lockfile || bun install
+
+# Application sources (.dockerignore keeps node_modules/dist/.env out).
+COPY . .
+
+EXPOSE 3005
+# Apply migrations, then start the API. DATABASE_URL comes from the environment.
+CMD ["sh", "-lc", "bun run --cwd apps/api db:migrate && bun run --cwd apps/api start"]

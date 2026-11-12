@@ -1,0 +1,109 @@
+import { Module } from '@nestjs/common';
+import { AgentRuntimeModule } from '@/core/agent-runtime/agent-runtime.module';
+import { McpModule } from '@/modules/mcp/mcp.module';
+import { AgentJobsController } from './controllers/agent-jobs.controller';
+import { CodeHostController } from './controllers/code-host.controller';
+import { PluginRoutesController } from './controllers/plugin-routes.controller';
+import { BindingsController } from './controllers/bindings.controller';
+import { RoutingController } from './controllers/routing.controller';
+import { AgentEventsController, AgentJobsEventsController } from './controllers/agent-events.controller';
+import { AgentJobsRepository } from './repositories/agent-jobs.repository';
+import { AgentJobEventsRepository } from './repositories/agent-job-events.repository';
+import { AgentRepositoryConfigsRepository } from './repositories/agent-repository-configs.repository';
+import { AgentProjectPoliciesRepository } from './repositories/agent-project-policies.repository';
+import { AgentBindingsRepository } from './repositories/agent-bindings.repository';
+import { AgentProviderRulesRepository } from './repositories/agent-provider-rules.repository';
+import { BindingService } from './services/binding.service';
+import { PlatformEventsController } from './controllers/platform-events.controller';
+import { PoliciesController } from './controllers/policies.controller';
+import { FollowUpService } from './services/follow-up.service';
+import { PolicyService } from './policy/policy.service';
+import { AgentWebhookDeliveriesRepository } from './repositories/agent-webhook-deliveries.repository';
+import { AgentJobEventsService } from './services/agent-job-events.service';
+import { AgentJobsService } from './services/agent-jobs.service';
+import { AgentTriggerService } from './services/agent-trigger.service';
+import { AgentWorkerService } from './services/agent-worker.service';
+import { AgentPublicationService } from './services/agent-publication.service';
+import { AgentSpawnService } from './services/agent-spawn.service';
+import { AgentWorkspaceService } from './services/agent-workspace.service';
+import { AgentSchedulerService } from './services/agent-scheduler.service';
+import { SimilarIssuesService } from './services/similar-issues.service';
+import { ProjectsController } from './controllers/projects.controller';
+import { AgentProjectAccessRepository } from './repositories/agent-project-access.repository';
+import { ProjectAccessService } from './services/project-access.service';
+import { LinksController } from './controllers/links.controller';
+import { ScopesController } from './controllers/scopes.controller';
+import { AgentScopedSettingsRepository } from './repositories/agent-scoped-settings.repository';
+import { ScopedSettingsService } from './services/scoped-settings.service';
+import { ContextRequestsService } from './services/context-requests.service';
+import { AgentPlatformLinksRepository } from './repositories/agent-platform-links.repository';
+import { PlatformLinksService } from './services/platform-links.service';
+import { AgentMemoriesRepository } from './repositories/agent-memories.repository';
+import { AgentCoordinationRepository } from './repositories/agent-coordination.repository';
+import { SharedMemoryService } from './services/shared-memory.service';
+import { ActivityService } from './services/activity.service';
+import { AgentSideEffectsService } from './services/agent-side-effects.service';
+import { OrchestratorService } from './services/orchestrator.service';
+import { OrchestratorController } from './controllers/orchestrator.controller';
+
+/**
+ * Agent Jobs (FEATURE)
+ *
+ * Ticket/issue/PR-driven, Docker-isolated coding-agent jobs: durable state, mentions
+ * and roles, bindings from a source of work to a code repository, AI routing rules,
+ * cross-repo scoping, sub-agents, SSE streaming.
+ */
+@Module({
+    imports: [AgentRuntimeModule, McpModule],
+    controllers: [
+        AgentJobsController,
+        CodeHostController,
+        PoliciesController,
+        PluginRoutesController,
+        BindingsController,
+        RoutingController,
+        AgentJobsEventsController,
+        AgentEventsController,
+        PlatformEventsController,
+        ProjectsController,
+        LinksController,
+        ScopesController,
+        OrchestratorController,
+    ],
+    providers: [
+        AgentJobsRepository,
+        AgentJobEventsRepository,
+        AgentRepositoryConfigsRepository,
+        AgentProjectPoliciesRepository,
+        AgentBindingsRepository,
+        AgentProviderRulesRepository,
+        BindingService,
+        PolicyService,
+        FollowUpService,
+        AgentWebhookDeliveriesRepository,
+        AgentJobEventsService,
+        AgentJobsService,
+        AgentTriggerService,
+        AgentPublicationService,
+        AgentWorkspaceService,
+        AgentSpawnService,
+        AgentWorkerService,
+        AgentSchedulerService,
+        SimilarIssuesService,
+        AgentProjectAccessRepository,
+        ProjectAccessService,
+        AgentPlatformLinksRepository,
+        PlatformLinksService,
+        AgentScopedSettingsRepository,
+        ScopedSettingsService,
+        ContextRequestsService,
+        AgentMemoriesRepository,
+        AgentCoordinationRepository,
+        SharedMemoryService,
+        ActivityService,
+        AgentSideEffectsService,
+        OrchestratorService,
+    ],
+    exports: [AgentJobsService],
+})
+export class AgentJobsModule {}

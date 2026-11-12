@@ -1,0 +1,119 @@
+import { oc } from '@orpc/contract';
+import { z } from 'zod';
+
+/**
+ * Installed plugins and their configuration. Settings come from each plugin's manifest, so this contract
+ * is the same for every plugin, present and future.
+ * Routes: /plugins/*  (administrators)
+ */
+const fieldBase = { key: z.string(), label: z.string(), help: z.string().optional(), group: z.string().optional() };
+const optionSchema = z.object({ value: z.string(), label: z.string(), hint: z.string().optional() });
+
+export const configFieldSchema = z.discriminatedUnion('type', [
+    z.object({ ...fieldBase, type: z.literal('secret'), required: z.boolean().optional(), multiline: z.boolean().optional(), generate: z.boolean().optional() }),
+    z.object({ ...fieldBase, type: z.literal('url'), required: z.boolean().optional(), default: z.string().optional(), httpsOnly: z.boolean().optional() }),
+    z.object({
+        ...fieldBase,
+        type: z.literal('text'),
+        required: z.boolean().optional(),
+        default: z.string().optional(),
+        multiline: z.boolean().optional(),
+        minLength: z.number().optional(),
+        maxLength: z.number().optional(),
+        pattern: z.string().optional(),
+        patternHint: z.string().optional(),
+    }),
+    z.object({ ...fieldBase, type: z.literal('select'), required: z.boolean().optional(), default: z.string().optional(), options: z.array(optionSchema) }),
+    z.object({ ...fieldBase, type: z.literal('multiselect'), required: z.boolean().optional(), default: z.array(z.string()).optional(), options: z.array(optionSchema), minItems: z.number().optional(), maxItems: z.number().optional() }),
+    z.object({ ...fieldBase, type: z.literal('toggle'), default: z.boolean().optional() }),
+    z.object({ ...fieldBase, type: z.literal('number'), required: z.boolean().optional(), default: z.number().optional(), min: z.number(), max: z.number(), step: z.number().optional(), integer: z.boolean().optional(), unit: z.string().optional() }),
+    z.object({
+        ...fieldBase,
+        type: z.literal('list'),
+        required: z.boolean().optional(),
+        default: z.array(z.string()).optional(),
+        maxItems: z.number().optional(),
+        itemPattern: z.string().optional(),
+        itemHint: z.string().optional(),
+        itemMaxLength: z.number().optional(),
+        suggestions: z.array(z.string()).optional(),
+    }),
+]);
+
+/** What one setting can hold: text, a number, on/off, or a list of strings. */
+export const configValueSchema = z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]);
+
+export const modelInfoSchema = z.object({ id: z.string(), label: z.string() });
+
+export const pluginSchema = z.object({
+    id: z.string(),
+    kind: z.enum(['platform', 'agent-provider', 'notifier', 'harness']),
+    /** Platforms: what they can be used for (a source of work, a place code lives). */
+    provides: z.array(z.enum(['work-source', 'code-host'])),
+    /** Source-of-work platforms: the ways they group work (project, board, epic…), in their own words. */
+    dimensions: z.array(z.object({ id: z.string(), label: z.string(), hint: z.string(), example: z.string(), rank: z.number() })),
+    /** Agent providers: the ids old settings may still hold (the plugin's own names or a rename). */
+    aliases: z.array(z.string()),
+    name: z.string(),
+    description: z.string(),
+    version: z.string(),
+    homepage: z.string().nullable(),
+    source: z.enum(['builtin', 'external']),
+    enabled: z.boolean(),
+    /** For platforms: whether this is the primary one (sign-in, first in pickers). */
+    active: z.boolean(),
+    fields: z.array(configFieldSchema),
+    values: z.record(z.string(), configValueSchema.optional()),
+    /** Secrets are write-only: only whether each is set, and where it comes from. */
+    secrets: z.record(z.string(), z.object({ set: z.boolean(), source: z.enum(['dashboard', 'env']).nullable() })),
+});
+
+export const pluginsContract = oc.tag('Plugins').prefix('/plugins-admin').router({
+    list: oc
+        .route({ method: 'GET', path: '/list', summary: 'Installed plugins with their settings' })
+        .input(z.object({}))
+        .output(z.object({
+            plugins: z.array(pluginSchema),
+            loadErrors: z.array(z.object({ source: z.string(), error: z.string() })),
+            /** Whether this server lets administrators install plugins from the dashboard (PLUGINS_INSTALL_ENABLED + PLUGINS_DIR). */
+            installEnabled: z.boolean(),
+        })),
+    configure: oc
+        .route({ method: 'POST', path: '/configure', summary: 'Save a plugin\'s settings (omitted secrets stay unchanged)' })
+        .input(z.object({ pluginId: z.string(), values: z.record(z.string(), configValueSchema.nullable()) }))
+        .output(z.object({ plugin: pluginSchema })),
+    validate: oc
+        .route({ method: 'POST', path: '/validate', summary: 'Check settings against the plugin\'s rules without saving them (what the form calls as you edit)' })
+        .input(z.object({ pluginId: z.string(), values: z.record(z.string(), configValueSchema.nullable()) }))
+        .output(z.object({ issues: z.array(z.object({ key: z.string(), message: z.string() })) })),
+    setEnabled: oc
+        .route({ method: 'POST', path: '/enabled', summary: 'Enable or disable a plugin' })
+        .input(z.object({ pluginId: z.string(), enabled: z.boolean() }))
+        .output(z.object({ plugin: pluginSchema })),
+    clearSecret: oc
+        .route({ method: 'POST', path: '/clear-secret', summary: 'Remove a stored secret' })
+        .input(z.object({ pluginId: z.string(), key: z.string() }))
+        .output(z.object({ plugin: pluginSchema })),
+    check: oc
+        .route({ method: 'POST', path: '/check', summary: 'Test an agent provider\'s connection (and list its models) or a notifier\'s delivery' })
+        .input(z.object({ pluginId: z.string() }))
+        .output(z.object({ ready: z.boolean(), detail: z.string().optional(), models: z.array(modelInfoSchema) })),
+    install: oc
+        .route({ method: 'POST', path: '/install', summary: 'Install a plugin from an https URL, verified against a SHA-256 checksum. It starts disabled.' })
+        .input(z.object({ url: z.string().url().max(500), sha256: z.string().regex(/^[0-9a-fA-F]{64}$/, 'Expected 64 hexadecimal characters') }))
+        .output(z.object({ plugin: pluginSchema })),
+    uninstall: oc
+        .route({ method: 'POST', path: '/uninstall', summary: 'Remove an installed (external) plugin' })
+        .input(z.object({ pluginId: z.string() }))
+        .output(z.object({ removed: z.boolean() })),
+    models: oc
+        .route({ method: 'GET', path: '/models', summary: 'Models of an enabled agent provider (for policies)' })
+        .input(z.object({ pluginId: z.string() }))
+        .output(z.object({ models: z.array(modelInfoSchema), /** Why the list is empty, when the provider could not answer. */ error: z.string().nullable() })),
+    providers: oc
+        .route({ method: 'GET', path: '/providers', summary: 'Enabled agent providers a policy may choose from' })
+        .input(z.object({}))
+        .output(z.object({ providers: z.array(z.object({ id: z.string(), name: z.string(), ready: z.boolean(), detail: z.string().optional(), /** Ids a stored policy may hold instead of `id`. */ aliases: z.array(z.string()) })) })),
+});
+
+export type PluginsContract = typeof pluginsContract;
