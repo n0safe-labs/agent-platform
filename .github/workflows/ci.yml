@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   checks:
-    uses: __ORG__/.github/.github/workflows/bun-ci.yml@main
+    uses: n0safe-labs/.github/.github/workflows/bun-ci.yml@main
     with:
       scripts: |
         check:self-contained
