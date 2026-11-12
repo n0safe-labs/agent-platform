@@ -3,6 +3,7 @@ node_modules/
 
 # builds / artifacts
 dist/
+.turbo/
 coverage/
 *.log
 

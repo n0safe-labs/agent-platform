@@ -1,0 +1,36 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "ui": "stream",
+  "remoteCache": {
+    "enabled": true
+  },
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"],
+      "inputs": ["$TURBO_DEFAULT$", "!dist/**", "!coverage/**", "!**/.turbo/**"]
+    },
+    "type-check": {
+      "inputs": ["**/*.ts", "**/*.tsx", "package.json", "tsconfig.json"]
+    },
+    "test": {
+      "inputs": ["$TURBO_DEFAULT$", "!dist/**", "!coverage/**", "!**/.turbo/**"]
+    },
+    "lint": {
+      "inputs": ["$TURBO_DEFAULT$", "!dist/**", "!coverage/**", "!**/.turbo/**"]
+    },
+    "format": {
+      "cache": false
+    },
+    "format:check": {
+      "inputs": ["$TURBO_DEFAULT$", "!dist/**", "!coverage/**", "!**/.turbo/**"]
+    },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    },
+    "clean": {
+      "cache": false
+    }
+  }
+}

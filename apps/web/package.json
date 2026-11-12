@@ -6,7 +6,8 @@
     "scripts": {
         "dev": "vite dev --port 9000",
         "build": "vite build",
-        "typecheck": "tsc --noEmit",
+        "type-check": "tsc --noEmit",
+        "clean": "rm -rf dist .turbo",
         "start": "node server.mjs",
         "test": "vitest run"
     },

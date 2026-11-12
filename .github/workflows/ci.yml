@@ -3,7 +3,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, rewrite-v3]
   pull_request:
 
 permissions:
@@ -16,9 +16,9 @@ concurrency:
 
 jobs:
   checks:
-    uses: n0safe-labs/.github/.github/workflows/bun-ci.yml@main
+    uses: __ORG__/.github/.github/workflows/bun-ci.yml@main
     with:
       scripts: |
         check:self-contained
-        typecheck
+        type-check
     secrets: inherit
