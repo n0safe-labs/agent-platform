@@ -9,7 +9,7 @@ import { z } from 'zod';
  *     {"requests":[{"kind":"ticket","ref":"jira:PORTAL-12","reason":"the ticket refers to it"}]}
  *     ```
  */
-export const CONTEXT_KINDS = ['ticket', 'parent', 'similar', 'project', 'memory', 'activity'] as const;
+export const CONTEXT_KINDS = ['ticket', 'parent', 'similar', 'project', 'memory', 'activity', 'environments'] as const;
 export type ContextKind = (typeof CONTEXT_KINDS)[number];
 export const MAX_CONTEXT_REQUESTS = 5;
 

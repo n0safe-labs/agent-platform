@@ -63,7 +63,8 @@ export class PolicyService {
     async forItem(where: WorkScope, number: number, kind: TargetKind): Promise<ItemPolicy> {
         const base = await this.repositoryPolicy(where);
         const overlays = await this.projectPolicies.list();
-        if (!overlays.length || !base.enabled) return { policy: base };
+        // A release or a list of commits is not an item: no project membership to read, the repository's own policy applies.
+        if (!overlays.length || !base.enabled || number <= 0) return { policy: base };
         try {
             const { facet, ctx } = await this.registry.workSource(where.source);
             // A platform without projects has no membership: overlays (made on another platform) simply do not apply.

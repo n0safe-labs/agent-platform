@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import {
     isAgentProvider,
     isHarness,
+    isKnowledge,
+    isExtension,
     isNotifier,
     isPlatform,
     parseManifest,
@@ -55,7 +57,7 @@ export class PluginRegistry {
 
     register(plugin: AnyPlugin, source: PluginSource, path?: string): void {
         const manifest = parseManifest(plugin.manifest);
-        if (!isPlatform(plugin) && !isAgentProvider(plugin) && !isNotifier(plugin) && !isHarness(plugin)) throw new Error(`Plugin "${manifest.id}" has an unknown kind`);
+        if (!isPlatform(plugin) && !isAgentProvider(plugin) && !isNotifier(plugin) && !isHarness(plugin) && !isKnowledge(plugin) && !isExtension(plugin)) throw new Error(`Plugin "${manifest.id}" has an unknown kind`);
         if (this.plugins.has(manifest.id)) throw new Error(`A plugin with id "${manifest.id}" is already registered`);
         // Two providers claiming the same old name would make a stored policy resolve differently depending on load order.
         for (const alias of manifest.aliases ?? []) {

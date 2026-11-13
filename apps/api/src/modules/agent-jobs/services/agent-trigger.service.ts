@@ -15,6 +15,10 @@ import { ACTIVE_STATES } from '../interfaces/agent-job-state';
 import { AgentJobsRepository } from '../repositories/agent-jobs.repository';
 import type { AgentRole } from '../utils/roles';
 import { ProjectAccessService } from './project-access.service';
+import { ReviewsService } from './reviews.service';
+import { CapabilitiesService } from './capabilities.service';
+import { parseReviewCommand } from '../utils/review-command';
+import { CiFollowUpService } from './ci-followup.service';
 
 export type DeliveryOutcome =
     | { status: 'created'; jobId: string; duplicate: boolean; role: AgentRole }
@@ -76,6 +80,9 @@ export class AgentTriggerService {
         private readonly followUp: FollowUpService,
         private readonly jobsRepository: AgentJobsRepository,
         @Optional() private readonly access?: ProjectAccessService,
+        @Optional() private readonly reviews?: ReviewsService,
+        @Optional() private readonly capabilities?: CapabilitiesService,
+        @Optional() private readonly ciFollowUp?: CiFollowUpService,
     ) {}
 
     /** The bot as the platform the event came from sees it (null before it exists or when the platform is disabled). */
@@ -102,6 +109,7 @@ export class AgentTriggerService {
         const latest = await this.jobsRepository.latestForItem(source, work.scope, work.number);
         if (!latest || latest.state !== 'WAITING_FOR_INPUT') return null;
         if (await this.access?.hasPending(latest.id)) return { status: 'ignored', reason: 'the job is waiting for an administrator to decide on repository access' };
+        if (await this.capabilities?.hasPending(latest.id)) return { status: 'ignored', reason: 'the job is waiting for an administrator to decide on what the agent asked for' };
         const words = requestText(trigger.commentBody, policy.mentionHandles) ?? trigger.commentBody.trim().slice(0, MAX_REQUEST_CHARS);
         try {
             await this.jobs.answer(latest.id, words, trigger.actor);
@@ -158,7 +166,7 @@ export class AgentTriggerService {
             sourcePlugin: source,
             event: event.type === 'work' ? event.trigger.event : event.type,
             action: event.type === 'work' ? event.trigger.action : null,
-            repositoryFullName: event.type === 'work' ? event.work.scope : null,
+            repositoryFullName: event.type === 'work' ? event.work.scope : event.type === 'ci_completed' ? event.repository : null,
         });
         if (!firstSeen) {
             this.logger.log(`Duplicate delivery ${event.deliveryId} ignored`);
@@ -194,6 +202,13 @@ export class AgentTriggerService {
             // The plugin already refreshed its directory; tell the dashboard so it updates live (no "sync" button).
             this.platformEvents.emit('directory', event.reason);
             return await settle({ status: 'refreshed', reason: event.reason });
+        }
+
+        // Finished checks are not requests: they may continue an agent's own pull request, and nothing else.
+        if (event.type === 'ci_completed') {
+            const outcome = (await this.ciFollowUp?.onCompleted(event)) ?? { handled: true, reason: 'CI follow-up is not available' };
+            if (outcome.jobId) return await settle({ status: 'created', jobId: outcome.jobId, duplicate: false, role: 'issue_solver' });
+            return await settle({ status: 'ignored', reason: outcome.reason ?? 'checks finished' });
         }
 
         const { work, trigger } = event;
@@ -259,6 +274,22 @@ export class AgentTriggerService {
         if (isReply && !effective.followReplies) return await settle({ status: 'ignored', reason: 'replies do not start work here (follow replies is off)' });
 
         if (!target) return await settle({ status: 'ignored', reason: 'no code repository to work in' });
+
+        // "review release v1.4", "test on staging": a review or test run of something else, answered on this thread.
+        if (this.reviews && (decision.trigger === 'mention' || decision.trigger === 'issue_comment') && !isReply) {
+            const asked = decision.trigger === 'mention' ? requestText(trigger.commentBody ?? trigger.body, decision.mentionedHandles) : commandText(trigger.commentBody ?? trigger.body, policy.commentCommand);
+            const command = parseReviewCommand(asked, { number: work.number, kind: work.targetType });
+            if (command) {
+                try {
+                    const { job: reviewJob, created: reviewCreated } = await this.reviews.request({ platform: source, scope: work.scope, target: command.target, mode: command.test ? 'test' : 'review', environment: command.environment ?? undefined, focus: command.focus ?? undefined, reportTo: work.number }, trigger.actor ?? 'comment');
+                    await this.deliveries.attachJob(event.deliveryId, reviewJob.id);
+                    return await settle({ status: 'created', jobId: reviewJob.id, duplicate: !reviewCreated, role: reviewJob.role as AgentRole });
+                } catch (error) {
+                    this.logger.warn(`Review command on ${source}:${work.scope}#${work.number} refused: ${sanitizeError(error)}`);
+                    return await settle({ status: 'ignored', reason: sanitizeError(error) });
+                }
+            }
+        }
 
         const { job, created } = await this.jobs.createJob({
             // The code lives where the binding says (or in the platform's own repository); the answer goes back to the source.

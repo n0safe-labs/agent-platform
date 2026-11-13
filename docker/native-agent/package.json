@@ -5,5 +5,5 @@
   "version": "1.0.0",
   "description": "Built-in agent host for OpenAI-compatible providers (9router, LiteLLM, vLLM, Ollama...)",
   "scripts": { "test": "node --test" },
-  "dependencies": { "ws": "8.18.0" }
+  "dependencies": { "playwright-core": "1.50.1", "ws": "8.18.0" }
 }

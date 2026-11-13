@@ -13,15 +13,22 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccessRouteImport } from './routes/access'
 import { Route as ApprovalsRouteImport } from './routes/approvals'
 import { Route as BotRouteImport } from './routes/bot'
+import { Route as ChatRouteImport } from './routes/chat'
+import { Route as EnvironmentsRouteImport } from './routes/environments'
+import { Route as ExtensionsRouteImport } from './routes/extensions'
+import { Route as KnowledgeRouteImport } from './routes/knowledge'
 import { Route as LinksRouteImport } from './routes/links'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as OrchestratorRouteImport } from './routes/orchestrator'
 import { Route as PluginsRouteImport } from './routes/plugins'
 import { Route as RepositoriesRouteImport } from './routes/repositories'
+import { Route as RequestsRouteImport } from './routes/requests'
+import { Route as ReviewsRouteImport } from './routes/reviews'
 import { Route as RoutingRouteImport } from './routes/routing'
 import { Route as ScopesRouteImport } from './routes/scopes'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as JobsJobIdRouteImport } from './routes/jobs.$jobId'
+import { Route as XExtensionIdPanelIdRouteImport } from './routes/x.$extensionId.$panelId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -41,6 +48,26 @@ const ApprovalsRoute = ApprovalsRouteImport.update({
 const BotRoute = BotRouteImport.update({
   id: '/bot',
   path: '/bot',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ChatRoute = ChatRouteImport.update({
+  id: '/chat',
+  path: '/chat',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const EnvironmentsRoute = EnvironmentsRouteImport.update({
+  id: '/environments',
+  path: '/environments',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ExtensionsRoute = ExtensionsRouteImport.update({
+  id: '/extensions',
+  path: '/extensions',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const KnowledgeRoute = KnowledgeRouteImport.update({
+  id: '/knowledge',
+  path: '/knowledge',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LinksRoute = LinksRouteImport.update({
@@ -68,6 +95,16 @@ const RepositoriesRoute = RepositoriesRouteImport.update({
   path: '/repositories',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RequestsRoute = RequestsRouteImport.update({
+  id: '/requests',
+  path: '/requests',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReviewsRoute = ReviewsRouteImport.update({
+  id: '/reviews',
+  path: '/reviews',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RoutingRoute = RoutingRouteImport.update({
   id: '/routing',
   path: '/routing',
@@ -88,36 +125,55 @@ const JobsJobIdRoute = JobsJobIdRouteImport.update({
   path: '/jobs/$jobId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const XExtensionIdPanelIdRoute = XExtensionIdPanelIdRouteImport.update({
+  id: '/x/$extensionId/$panelId',
+  path: '/x/$extensionId/$panelId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/access': typeof AccessRoute
   '/approvals': typeof ApprovalsRoute
   '/bot': typeof BotRoute
+  '/chat': typeof ChatRoute
+  '/environments': typeof EnvironmentsRoute
+  '/extensions': typeof ExtensionsRoute
+  '/knowledge': typeof KnowledgeRoute
   '/links': typeof LinksRoute
   '/mcp': typeof McpRoute
   '/orchestrator': typeof OrchestratorRoute
   '/plugins': typeof PluginsRoute
   '/repositories': typeof RepositoriesRoute
+  '/requests': typeof RequestsRoute
+  '/reviews': typeof ReviewsRoute
   '/routing': typeof RoutingRoute
   '/scopes': typeof ScopesRoute
   '/settings': typeof SettingsRoute
   '/jobs/$jobId': typeof JobsJobIdRoute
+  '/x/$extensionId/$panelId': typeof XExtensionIdPanelIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/access': typeof AccessRoute
   '/approvals': typeof ApprovalsRoute
   '/bot': typeof BotRoute
+  '/chat': typeof ChatRoute
+  '/environments': typeof EnvironmentsRoute
+  '/extensions': typeof ExtensionsRoute
+  '/knowledge': typeof KnowledgeRoute
   '/links': typeof LinksRoute
   '/mcp': typeof McpRoute
   '/orchestrator': typeof OrchestratorRoute
   '/plugins': typeof PluginsRoute
   '/repositories': typeof RepositoriesRoute
+  '/requests': typeof RequestsRoute
+  '/reviews': typeof ReviewsRoute
   '/routing': typeof RoutingRoute
   '/scopes': typeof ScopesRoute
   '/settings': typeof SettingsRoute
   '/jobs/$jobId': typeof JobsJobIdRoute
+  '/x/$extensionId/$panelId': typeof XExtensionIdPanelIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -125,15 +181,22 @@ export interface FileRoutesById {
   '/access': typeof AccessRoute
   '/approvals': typeof ApprovalsRoute
   '/bot': typeof BotRoute
+  '/chat': typeof ChatRoute
+  '/environments': typeof EnvironmentsRoute
+  '/extensions': typeof ExtensionsRoute
+  '/knowledge': typeof KnowledgeRoute
   '/links': typeof LinksRoute
   '/mcp': typeof McpRoute
   '/orchestrator': typeof OrchestratorRoute
   '/plugins': typeof PluginsRoute
   '/repositories': typeof RepositoriesRoute
+  '/requests': typeof RequestsRoute
+  '/reviews': typeof ReviewsRoute
   '/routing': typeof RoutingRoute
   '/scopes': typeof ScopesRoute
   '/settings': typeof SettingsRoute
   '/jobs/$jobId': typeof JobsJobIdRoute
+  '/x/$extensionId/$panelId': typeof XExtensionIdPanelIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -142,45 +205,66 @@ export interface FileRouteTypes {
     | '/access'
     | '/approvals'
     | '/bot'
+    | '/chat'
+    | '/environments'
+    | '/extensions'
+    | '/knowledge'
     | '/links'
     | '/mcp'
     | '/orchestrator'
     | '/plugins'
     | '/repositories'
+    | '/requests'
+    | '/reviews'
     | '/routing'
     | '/scopes'
     | '/settings'
     | '/jobs/$jobId'
+    | '/x/$extensionId/$panelId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/access'
     | '/approvals'
     | '/bot'
+    | '/chat'
+    | '/environments'
+    | '/extensions'
+    | '/knowledge'
     | '/links'
     | '/mcp'
     | '/orchestrator'
     | '/plugins'
     | '/repositories'
+    | '/requests'
+    | '/reviews'
     | '/routing'
     | '/scopes'
     | '/settings'
     | '/jobs/$jobId'
+    | '/x/$extensionId/$panelId'
   id:
     | '__root__'
     | '/'
     | '/access'
     | '/approvals'
     | '/bot'
+    | '/chat'
+    | '/environments'
+    | '/extensions'
+    | '/knowledge'
     | '/links'
     | '/mcp'
     | '/orchestrator'
     | '/plugins'
     | '/repositories'
+    | '/requests'
+    | '/reviews'
     | '/routing'
     | '/scopes'
     | '/settings'
     | '/jobs/$jobId'
+    | '/x/$extensionId/$panelId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -188,15 +272,22 @@ export interface RootRouteChildren {
   AccessRoute: typeof AccessRoute
   ApprovalsRoute: typeof ApprovalsRoute
   BotRoute: typeof BotRoute
+  ChatRoute: typeof ChatRoute
+  EnvironmentsRoute: typeof EnvironmentsRoute
+  ExtensionsRoute: typeof ExtensionsRoute
+  KnowledgeRoute: typeof KnowledgeRoute
   LinksRoute: typeof LinksRoute
   McpRoute: typeof McpRoute
   OrchestratorRoute: typeof OrchestratorRoute
   PluginsRoute: typeof PluginsRoute
   RepositoriesRoute: typeof RepositoriesRoute
+  RequestsRoute: typeof RequestsRoute
+  ReviewsRoute: typeof ReviewsRoute
   RoutingRoute: typeof RoutingRoute
   ScopesRoute: typeof ScopesRoute
   SettingsRoute: typeof SettingsRoute
   JobsJobIdRoute: typeof JobsJobIdRoute
+  XExtensionIdPanelIdRoute: typeof XExtensionIdPanelIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -227,6 +318,34 @@ declare module '@tanstack/react-router' {
       path: '/bot'
       fullPath: '/bot'
       preLoaderRoute: typeof BotRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/chat': {
+      id: '/chat'
+      path: '/chat'
+      fullPath: '/chat'
+      preLoaderRoute: typeof ChatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/environments': {
+      id: '/environments'
+      path: '/environments'
+      fullPath: '/environments'
+      preLoaderRoute: typeof EnvironmentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/extensions': {
+      id: '/extensions'
+      path: '/extensions'
+      fullPath: '/extensions'
+      preLoaderRoute: typeof ExtensionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/knowledge': {
+      id: '/knowledge'
+      path: '/knowledge'
+      fullPath: '/knowledge'
+      preLoaderRoute: typeof KnowledgeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/links': {
@@ -264,6 +383,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RepositoriesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/requests': {
+      id: '/requests'
+      path: '/requests'
+      fullPath: '/requests'
+      preLoaderRoute: typeof RequestsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/reviews': {
+      id: '/reviews'
+      path: '/reviews'
+      fullPath: '/reviews'
+      preLoaderRoute: typeof ReviewsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/routing': {
       id: '/routing'
       path: '/routing'
@@ -292,6 +425,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof JobsJobIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/x/$extensionId/$panelId': {
+      id: '/x/$extensionId/$panelId'
+      path: '/x/$extensionId/$panelId'
+      fullPath: '/x/$extensionId/$panelId'
+      preLoaderRoute: typeof XExtensionIdPanelIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -300,15 +440,22 @@ const rootRouteChildren: RootRouteChildren = {
   AccessRoute: AccessRoute,
   ApprovalsRoute: ApprovalsRoute,
   BotRoute: BotRoute,
+  ChatRoute: ChatRoute,
+  EnvironmentsRoute: EnvironmentsRoute,
+  ExtensionsRoute: ExtensionsRoute,
+  KnowledgeRoute: KnowledgeRoute,
   LinksRoute: LinksRoute,
   McpRoute: McpRoute,
   OrchestratorRoute: OrchestratorRoute,
   PluginsRoute: PluginsRoute,
   RepositoriesRoute: RepositoriesRoute,
+  RequestsRoute: RequestsRoute,
+  ReviewsRoute: ReviewsRoute,
   RoutingRoute: RoutingRoute,
   ScopesRoute: ScopesRoute,
   SettingsRoute: SettingsRoute,
   JobsJobIdRoute: JobsJobIdRoute,
+  XExtensionIdPanelIdRoute: XExtensionIdPanelIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

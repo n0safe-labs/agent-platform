@@ -28,10 +28,11 @@ type Outputs = InferContractRouterOutputs<AppContract>;
 type Rule = Outputs['routing']['list']['rules'][number];
 type Platform = Outputs['codeHost']['platforms']['platforms'][number];
 
-const WORK_CHOICES: Array<{ value: 'issue_solver' | 'code_reviewer' | 'issue_triage'; label: string }> = [
+const WORK_CHOICES: Array<{ value: 'issue_solver' | 'code_reviewer' | 'issue_triage' | 'qa_tester'; label: string }> = [
     { value: 'issue_solver', label: 'Solve an issue' },
     { value: 'code_reviewer', label: 'Review a pull request' },
     { value: 'issue_triage', label: 'Triage an issue' },
+    { value: 'qa_tester', label: 'Test an environment' },
 ];
 
 function RoutingPage() {
@@ -157,7 +158,7 @@ function RoutingPage() {
 function TryIt({ platforms }: { platforms: Platform[] }) {
     const scopes = useQuery(orpc.codeHost.scopes.queryOptions({ input: {} }));
     const [scopeKey, setScopeKey] = useState('');
-    const [role, setRole] = useState<'issue_solver' | 'code_reviewer' | 'issue_triage'>('issue_solver');
+    const [role, setRole] = useState<'issue_solver' | 'code_reviewer' | 'issue_triage' | 'qa_tester'>('issue_solver');
     const [labels, setLabels] = useState<string[]>([]);
     const test = useMutation(orpc.routing.test.mutationOptions({ onError: (error) => toast.error(error.message) }));
     const list = scopes.data?.scopes ?? [];
@@ -240,7 +241,7 @@ function RuleDialog({ rule, platforms, onClose, onSaved }: { rule: Rule | null; 
         scopePattern: scopePattern.trim() && scopePattern.trim() !== '*' ? scopePattern.trim() : null,
         codePlugin: codePlugin || null,
         repositoryPattern: repositoryPattern.trim() && repositoryPattern.trim() !== '*' ? repositoryPattern.trim() : null,
-        roles: roles as Array<'issue_solver' | 'code_reviewer' | 'issue_triage'>,
+        roles: roles as Array<'issue_solver' | 'code_reviewer' | 'issue_triage' | 'qa_tester'>,
         kinds: kinds as Array<'issue' | 'pull_request'>,
         labels,
         agentProvider: provider,

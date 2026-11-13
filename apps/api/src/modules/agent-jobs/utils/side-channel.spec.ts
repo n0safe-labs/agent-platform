@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanClaimPath, parseAgentComment, parseAgentMessage, parseMemoryNote, parseWorkClaim } from '@agent-platform/api-contracts';
+import { cleanClaimPath, parseAgentComment, parseAgentMessage, parseEnvironmentNote, parseMemoryNote, parseWorkClaim } from '@agent-platform/api-contracts';
 
 describe('parseAgentComment', () => {
     it('needs a body, defaults the kind and the key, and trims', () => {
@@ -47,5 +47,21 @@ describe('parseAgentMessage', () => {
         expect(parseAgentMessage({ body: 'Which file?', to: id.toUpperCase(), kind: 'question' })).toEqual({ to: id, kind: 'question', body: 'Which file?' });
         expect(parseAgentMessage({ body: 'x', to: 'not-an-id' })?.to).toBe('all');
         expect(parseAgentMessage({ body: '  ' })).toBeNull();
+    });
+});
+
+describe('parseEnvironmentNote', () => {
+    const base = { name: 'QA-EU', base_url: 'https://qa-eu.acme.test/', notes: 'login with the qa account' };
+    it('accepts any label as the kind and defaults to other', () => {
+        expect(parseEnvironmentNote({ ...base, kind: 'qa-eu' })).toMatchObject({ name: 'qa-eu', kind: 'qa-eu', baseUrl: 'https://qa-eu.acme.test', apiUrl: null });
+        expect(parseEnvironmentNote({ ...base, kind: ' Customer-Demo ' })?.kind).toBe('customer-demo');
+        expect(parseEnvironmentNote({ ...base, kind: 'staging' })?.kind).toBe('staging');
+        expect(parseEnvironmentNote({ ...base, kind: 'Not a label!' })?.kind).toBe('other');
+        expect(parseEnvironmentNote({ ...base, kind: 'x'.repeat(41) })?.kind).toBe('other');
+        expect(parseEnvironmentNote(base)?.kind).toBe('other');
+    });
+    it('still refuses a bad name or address', () => {
+        expect(parseEnvironmentNote({ ...base, name: 'has space' })).toBeNull();
+        expect(parseEnvironmentNote({ ...base, base_url: 'ftp://x.test' })).toBeNull();
     });
 });

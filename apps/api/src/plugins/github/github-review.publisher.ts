@@ -58,6 +58,59 @@ export class GithubReviewPublisher implements ReviewPublisher {
             : { baseSha, headSha, patch, truncated: false };
     }
 
+    async rangeDiff(
+        repositoryFullName: string,
+        input: { base: string; head: string } | { shas: string[] },
+        hint?: ScopeHint,
+    ): Promise<{ baseSha: string | null; headSha: string | null; patch: string; truncated: boolean; commits: Array<{ sha: string; message: string; author: string }> }> {
+        const octokit = await this.installationClient(repositoryFullName, hint);
+        const [owner, repo] = repositoryFullName.split('/');
+        const summary = (commit: { sha: string; commit: { message: string; author?: { name?: string } | null } }) => ({
+            sha: commit.sha,
+            message: commit.commit.message.split('\n')[0].slice(0, 200),
+            author: commit.commit.author?.name ?? '',
+        });
+        if ('shas' in input) {
+            // One diff per commit, in the order given: each is labelled so the reviewer can tell them apart.
+            const commits: Array<{ sha: string; message: string; author: string }> = [];
+            let patch = '';
+            let truncated = false;
+            for (const sha of input.shas.slice(0, 100)) {
+                const meta = await octokit.rest.repos.getCommit({ owner, repo, ref: sha });
+                commits.push(summary(meta.data as never));
+                if (truncated) continue;
+                const response = await octokit.rest.repos.getCommit({ owner, repo, ref: sha, mediaType: { format: 'diff' } });
+                patch += `# commit ${meta.data.sha}\n${String(response.data ?? '')}\n`;
+                if (patch.length > MAX_PATCH_CHARS) {
+                    patch = patch.slice(0, MAX_PATCH_CHARS);
+                    truncated = true;
+                }
+            }
+            return { baseSha: null, headSha: commits[commits.length - 1]?.sha ?? null, patch, truncated, commits };
+        }
+        const basehead = `${input.base}...${input.head}`;
+        const meta = await octokit.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead, per_page: 100 });
+        const response = await octokit.rest.repos.compareCommitsWithBasehead({ owner, repo, basehead, mediaType: { format: 'diff' } });
+        const patch = String(response.data ?? '');
+        return {
+            baseSha: meta.data.merge_base_commit?.sha ?? null,
+            headSha: meta.data.commits[meta.data.commits.length - 1]?.sha ?? null,
+            patch: patch.length > MAX_PATCH_CHARS ? patch.slice(0, MAX_PATCH_CHARS) : patch,
+            truncated: patch.length > MAX_PATCH_CHARS,
+            commits: meta.data.commits.map((commit) => summary(commit as never)),
+        };
+    }
+
+    async previousRelease(repositoryFullName: string, tag: string, hint?: ScopeHint): Promise<string | null> {
+        const octokit = await this.installationClient(repositoryFullName, hint);
+        const [owner, repo] = repositoryFullName.split('/');
+        const releases = await octokit.rest.repos.listReleases({ owner, repo, per_page: 50 });
+        const published = releases.data.filter((release) => !release.draft).map((release) => release.tag_name);
+        const at = published.indexOf(tag);
+        // Listed newest first: the previous release is the next one down. A tag that is not a release yet is compared with the newest.
+        return at === -1 ? (published[0] ?? null) : (published[at + 1] ?? null);
+    }
+
     async publishReview(
         repositoryFullName: string,
         input: { number: number; commitSha?: string | null; report: ReviewReport },

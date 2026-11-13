@@ -2,9 +2,11 @@ import type { AgentProviderPlugin } from './agent-provider';
 import type { AgentHarnessPlugin } from './harness';
 import type { NotifierPlugin } from './notifier';
 import type { PlatformPlugin } from './platform';
+import type { KnowledgePlugin } from './knowledge';
+import type { ExtensionPlugin } from './extension';
 import { parseManifest, type PlatformCapability } from './manifest';
 
-export type AnyPlugin = PlatformPlugin | AgentProviderPlugin | NotifierPlugin | AgentHarnessPlugin;
+export type AnyPlugin = PlatformPlugin | AgentProviderPlugin | NotifierPlugin | AgentHarnessPlugin | KnowledgePlugin | ExtensionPlugin;
 
 /**
  * Validates the manifest eagerly so a broken plugin fails at load time, with a precise reason. A platform's facets
@@ -56,6 +58,38 @@ export function defineHarness<T extends AgentHarnessPlugin>(plugin: T): T {
     const manifest = parseManifest(plugin.manifest);
     if (manifest.kind !== 'harness') throw new Error(`Plugin "${manifest.id}" must have kind "harness"`);
     return plugin;
+}
+
+export function defineKnowledge<T extends KnowledgePlugin>(plugin: T): T {
+    const manifest = parseManifest(plugin.manifest);
+    if (manifest.kind !== 'knowledge') throw new Error(`Plugin "${manifest.id}" must have kind "knowledge"`);
+    if (!plugin.sync && !plugin.search) throw new Error(`Plugin "${manifest.id}" must offer at least one of sync (index mode) or search (live mode)`);
+    return plugin;
+}
+
+export function defineExtension<T extends ExtensionPlugin>(plugin: T): T {
+    const manifest = parseManifest(plugin.manifest);
+    if (manifest.kind !== 'extension') throw new Error(`Plugin "${manifest.id}" must have kind "extension"`);
+    const granted = new Set(manifest.permissions ?? []);
+    const need = (permission: 'tools' | 'ui' | 'events' | 'prompt', has: boolean, what: string) => {
+        if (has && !granted.has(permission)) throw new Error(`Plugin "${manifest.id}": ${what} needs the "${permission}" permission in its manifest`);
+        if (!has && granted.has(permission)) throw new Error(`Plugin "${manifest.id}": declares "${permission}" but does not implement it`);
+    };
+    need('tools', Boolean(plugin.tools || plugin.callTool), 'tools');
+    if ((plugin.tools && !plugin.callTool) || (!plugin.tools && plugin.callTool)) throw new Error(`Plugin "${manifest.id}": tools and callTool go together`);
+    need('ui', Boolean(plugin.panels?.length || plugin.renderPanel), 'panels');
+    if ((plugin.panels?.length && !plugin.renderPanel) || (!plugin.panels?.length && plugin.renderPanel)) throw new Error(`Plugin "${manifest.id}": panels and renderPanel go together`);
+    need('events', Boolean(plugin.onEvent), 'onEvent');
+    need('prompt', Boolean(plugin.promptContext), 'promptContext');
+    return plugin;
+}
+
+export function isKnowledge(plugin: AnyPlugin): plugin is KnowledgePlugin {
+    return plugin.manifest.kind === 'knowledge';
+}
+
+export function isExtension(plugin: AnyPlugin): plugin is ExtensionPlugin {
+    return plugin.manifest.kind === 'extension';
 }
 
 /** Whether a platform provides a capability (by its manifest, the single source of truth). */

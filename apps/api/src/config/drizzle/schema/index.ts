@@ -3,3 +3,7 @@ export * from './agent-github';
 export * from './agent-auth';
 export * from './agent-plugins';
 export * from './agent-mcp';
+export * from './agent-knowledge';
+export * from './agent-extensions';
+export * from './agent-assistant';
+export * from './agent-settings';

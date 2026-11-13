@@ -36,6 +36,17 @@ import { ScopesController } from './controllers/scopes.controller';
 import { AgentScopedSettingsRepository } from './repositories/agent-scoped-settings.repository';
 import { ScopedSettingsService } from './services/scoped-settings.service';
 import { ContextRequestsService } from './services/context-requests.service';
+import { AgentEnvironmentsRepository } from './repositories/agent-environments.repository';
+import { EnvironmentsService } from './services/environments.service';
+import { ReviewsService } from './services/reviews.service';
+import { EnvironmentsController } from './controllers/environments.controller';
+import { ReviewsController } from './controllers/reviews.controller';
+import { AgentCapabilitiesRepository } from './repositories/agent-capabilities.repository';
+import { CapabilitiesService } from './services/capabilities.service';
+import { CapabilitiesController } from './controllers/capabilities.controller';
+import { ExtensionsModule } from '@/modules/extensions/extensions.module';
+import { SettingsModule } from '@/modules/settings/settings.module';
+import { KnowledgeModule } from '@/modules/knowledge/knowledge.module';
 import { AgentPlatformLinksRepository } from './repositories/agent-platform-links.repository';
 import { PlatformLinksService } from './services/platform-links.service';
 import { AgentMemoriesRepository } from './repositories/agent-memories.repository';
@@ -44,6 +55,8 @@ import { SharedMemoryService } from './services/shared-memory.service';
 import { ActivityService } from './services/activity.service';
 import { AgentSideEffectsService } from './services/agent-side-effects.service';
 import { OrchestratorService } from './services/orchestrator.service';
+import { CiFollowUpService } from './services/ci-followup.service';
+import { InsightsModule } from '@/modules/insights/insights.module';
 import { OrchestratorController } from './controllers/orchestrator.controller';
 
 /**
@@ -54,7 +67,7 @@ import { OrchestratorController } from './controllers/orchestrator.controller';
  * cross-repo scoping, sub-agents, SSE streaming.
  */
 @Module({
-    imports: [AgentRuntimeModule, McpModule],
+    imports: [AgentRuntimeModule, McpModule, SettingsModule, ExtensionsModule, KnowledgeModule, InsightsModule],
     controllers: [
         AgentJobsController,
         CodeHostController,
@@ -69,6 +82,9 @@ import { OrchestratorController } from './controllers/orchestrator.controller';
         LinksController,
         ScopesController,
         OrchestratorController,
+        EnvironmentsController,
+        ReviewsController,
+        CapabilitiesController,
     ],
     providers: [
         AgentJobsRepository,
@@ -103,7 +119,13 @@ import { OrchestratorController } from './controllers/orchestrator.controller';
         ActivityService,
         AgentSideEffectsService,
         OrchestratorService,
+        AgentEnvironmentsRepository,
+        EnvironmentsService,
+        ReviewsService,
+        AgentCapabilitiesRepository,
+        CapabilitiesService,
+        CiFollowUpService,
     ],
-    exports: [AgentJobsService],
+    exports: [AgentJobsService, AgentJobsRepository, ReviewsService, EnvironmentsService, CapabilitiesService, SharedMemoryService, OrchestratorService, ActivityService],
 })
 export class AgentJobsModule {}

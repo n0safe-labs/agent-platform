@@ -10,7 +10,7 @@ import { orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 
 export const Route = createFileRoute('/bot')({
-    head: () => ({ meta: [{ title: 'Platforms · Agent Platform' }] }),
+    head: () => ({ meta: [{ title: 'Connections · Agent Platform' }] }),
     component: BotPage,
 });
 
@@ -54,7 +54,7 @@ function BotPage() {
 
     return (
         <div className="grid gap-6">
-            <PageHeader title="Platforms" description="Turn on the platforms you use: GitHub, GitLab, Jira... Several can be on at once; each has its own bot, and you connect them to each other under Links." />
+            <PageHeader title="Connections" description="Turn on the platforms you use (GitHub, GitLab, Jira). Each has its own bot account; tie them together under Project rules." />
             <PlatformGrid platforms={platforms} selected={current?.id} onSelect={setPicked} canWrite={canWrite} canSwitchOff={isAdmin} switcher={switcher} />
             {current ? (
                 current.enabled ? (
@@ -63,7 +63,7 @@ function BotPage() {
                     <OffPlatform platform={current} canWrite={canWrite} loading={switcher.pending} onEnable={() => switcher.enable(current.id)} />
                 )
             ) : (
-                <Notice tone="info" title="No platform installed">Add a platform plugin under Integrations.</Notice>
+                <Notice tone="info" title="No platform installed">Add a platform plugin from the Integrations overview.</Notice>
             )}
         </div>
     );

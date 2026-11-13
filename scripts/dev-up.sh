@@ -9,6 +9,9 @@
 #   bash scripts/dev-up.sh logs     # follow api + tunnel logs
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Always this product's own stack: a COMPOSE_PROJECT_NAME inherited from another product's .env (the org root) would start a second stack beside it.
+for name in COMPOSE_PROFILES COMPOSE_FILE COMPOSE_ENV_FILES WEB_PORT API_PORT DB_PORT DB_BIND WEB_URL AUTH_BASE_URL VITE_API_URL API_CORS_ORIGINS LOCAL_WEB_PORT AGENT_WORKER_NETWORK DATABASE_URL; do unset "$name"; done
+export COMPOSE_PROJECT_NAME=agent-platform
 
 
 # A value from the environment, else from .env (read as text: .env is for docker compose, not always valid shell).

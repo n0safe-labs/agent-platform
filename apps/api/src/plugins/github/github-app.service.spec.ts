@@ -97,7 +97,7 @@ describe('connecting an existing GitHub App', () => {
         const { svc, apps } = service({ PUBLIC_API_URL: 'https://bot.example.com' });
         const { app, warnings } = await svc.connectExisting(input);
         expect(github.request).toHaveBeenNthCalledWith(1, 'GET /app');
-        expect(github.request).toHaveBeenNthCalledWith(2, 'PATCH /app/hook/config', { url: 'https://bot.example.com/webhooks/github', content_type: 'json', secret: 'whsec' });
+        expect(github.request).toHaveBeenNthCalledWith(2, 'PATCH /app/hook/config', { data: { url: 'https://bot.example.com/webhooks/github', content_type: 'json', secret: 'whsec' } });
         expect(warnings).toEqual([]);
         expect(app.slug).toBe('atlas');
         const stored = apps.upsertBySlug.mock.calls[0][0] as Record<string, unknown>;
@@ -158,7 +158,8 @@ describe('connecting an existing GitHub App without knowing its webhook secret',
         github.request.mockReset().mockResolvedValueOnce({ data: appData }).mockResolvedValueOnce({ data: {} });
         const { svc, apps } = service({});
         const { warnings } = await svc.connectExisting(base);
-        const [route, sent] = github.request.mock.calls[1] as [string, Record<string, string>];
+        const [route, options] = github.request.mock.calls[1] as [string, { data: Record<string, string> }];
+        const sent = options.data;
         expect(route).toBe('PATCH /app/hook/config');
         expect(sent.secret).toMatch(/^[0-9a-f]{64}$/);
         expect(sent.url).toBeUndefined(); // not public: the URL is left alone
@@ -174,7 +175,7 @@ describe('connecting an existing GitHub App without knowing its webhook secret',
         const { svc } = service({});
         await svc.connectExisting(base);
         await svc.connectExisting(base);
-        const secrets = github.request.mock.calls.filter((call) => call[0] === 'PATCH /app/hook/config').map((call) => (call[1] as { secret: string }).secret);
+        const secrets = github.request.mock.calls.filter((call) => call[0] === 'PATCH /app/hook/config').map((call) => (call[1] as { data: { secret: string } }).data.secret);
         expect(new Set(secrets).size).toBe(2);
     });
 
@@ -182,7 +183,9 @@ describe('connecting an existing GitHub App without knowing its webhook secret',
         github.request.mockReset().mockResolvedValueOnce({ data: appData }).mockResolvedValueOnce({ data: {} });
         const { svc } = service({ PUBLIC_API_URL: 'https://bot.example.com' });
         await svc.connectExisting(base);
-        expect(github.request.mock.calls[1][1]).toMatchObject({ url: 'https://bot.example.com/webhooks/github', content_type: 'json' });
+        // In `data`: a bare `url` option would replace the request address.
+        expect(github.request.mock.calls[1][1]).toMatchObject({ data: { url: 'https://bot.example.com/webhooks/github', content_type: 'json' } });
+        expect(github.request.mock.calls[1][1]).not.toHaveProperty('url');
     });
 
     it('when GitHub refuses the secret (an App with no webhook) the connection still works and the secret is shown ONCE so it can be set by hand', async () => {

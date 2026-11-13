@@ -3,8 +3,11 @@
  * ones a repository wants and the trigger decides which one a job runs as.
  */
 
-export const AGENT_ROLES = ['issue_solver', 'code_reviewer', 'issue_triage'] as const;
+export const AGENT_ROLES = ['issue_solver', 'code_reviewer', 'issue_triage', 'qa_tester', 'investigator'] as const;
 export type AgentRole = (typeof AGENT_ROLES)[number];
+
+/** Roles that look and report: they are never given tools that change files. */
+export const READ_ONLY_ROLES: readonly AgentRole[] = ['code_reviewer', 'issue_triage', 'qa_tester', 'investigator'];
 
 export function isAgentRole(value: string): value is AgentRole {
     return (AGENT_ROLES as readonly string[]).includes(value);

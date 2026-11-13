@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { ModelApiError, generationBody, readModelSettings, buildAccessRequest, buildAsk, buildContextRequest, hasPresentation, chooseReflection, compact, normalizeUsage, parseModelResponse, runAgent } from './agent-loop.mjs';
+import { ModelApiError, generationBody, readModelSettings, buildAccessRequest, buildAsk, buildCapabilityRequest, buildContextRequest, normalizeEnvironment, hasPresentation, chooseReflection, compact, normalizeUsage, parseModelResponse, runAgent } from './agent-loop.mjs';
 import { confine, createTools } from './tools.mjs';
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -591,4 +591,269 @@ test('request_context accepts memory (with search words) and activity', () => {
     assert.equal(built.count, 2);
     assert.match(built.summary, /"kind":"memory"/);
     assert.match(built.summary, /"kind":"activity"/);
+});
+
+test('request_context accepts environments without a ref', () => {
+    const built = buildContextRequest({ requests: [{ kind: 'environments', reason: 'where do I test?' }] });
+    assert.equal(built.count, 1);
+    assert.match(built.summary, /"kind":"environments"/);
+});
+
+const envEmit = (sent) => ({
+    delta() {}, toolStart() {}, toolEnd(id, ok, output) { sent.push(['end', ok, output]); },
+    environment: (value) => sent.push(['environment', value]),
+    environmentRequest: (value) => sent.push(['environment-request', value]),
+});
+const goodEnv = { name: 'staging.eu-1', kind: 'staging', base_url: 'https://stage.example.com', api_url: 'https://api.stage.example.com', notes: 'Login with the seeded user.', verified: true };
+
+test('environment tools are offered only with the testing tools, emit exact payloads and never end the turn', async () => {
+    const root = await workspace();
+    const sent = [];
+    const seen = [];
+    const result = await runAgent({
+        prompt: 'p', model: 'm', baseUrl: 'http://x/v1', tools: createTools(root), emit: envEmit(sent), canTestEnvironments: true,
+        fetchImpl: scripted([
+            toolCall('a', 'register_environment', { ...goodEnv, verified: 'yes' }),
+            toolCall('b', 'request_environment', { need: 'a staging URL for the admin app', reason: 'to run the checkout flow' }),
+            answer('done'),
+        ], seen),
+    });
+    assert.equal(result.summary, 'done');
+    const names = seen[0].body.tools.map((tool) => tool.function.name);
+    assert.ok(names.includes('register_environment') && names.includes('request_environment'));
+    assert.deepEqual(sent.filter(([kind]) => kind !== 'end'), [
+        ['environment', { name: 'staging.eu-1', kind: 'staging', base_url: 'https://stage.example.com', api_url: 'https://api.stage.example.com', notes: 'Login with the seeded user.', verified: false }],
+        ['environment-request', { need: 'a staging URL for the admin app', reason: 'to run the checkout flow' }],
+    ]);
+    const toolMessages = seen[2].body.messages.filter((message) => message.role === 'tool').map((message) => message.content);
+    assert.ok(toolMessages.every((content) => /Noted, the platform will show it to the team/.test(content)));
+
+    const off = [];
+    await runAgent({ prompt: 'p', model: 'm', baseUrl: 'http://x/v1', tools: createTools(root), emit: envEmit([]), fetchImpl: scripted([answer('done')], off) });
+    assert.ok(!off[0].body.tools.some((tool) => /environment/.test(tool.function.name)));
+    // Offered by the loop only when the emitter can carry them.
+    const quiet = [];
+    await runAgent({ prompt: 'p', model: 'm', baseUrl: 'http://x/v1', tools: createTools(root), emit: { delta() {}, toolStart() {}, toolEnd() {} }, canTestEnvironments: true, fetchImpl: scripted([answer('done')], quiet) });
+    assert.ok(!quiet[0].body.tools.some((tool) => /environment/.test(tool.function.name)));
+});
+
+test('environment tools validate their input and are capped per run', async () => {
+    const root = await workspace();
+    const sent = [];
+    const bad = [
+        { ...goodEnv, name: 'Has Space' },
+        { ...goodEnv, name: 'x'.repeat(41) },
+        { ...goodEnv, kind: 'Not A Label' },
+        { ...goodEnv, base_url: 'ftp://stage.example.com' },
+        { ...goodEnv, base_url: 'https://u:p@stage.example.com' },
+        { ...goodEnv, api_url: 'file:///etc/passwd' },
+        { ...goodEnv, notes: '' },
+    ];
+    const script = [
+        ...bad.map((args, i) => toolCall(`bad${i}`, 'register_environment', args)),
+        toolCall('empty', 'request_environment', { reason: 'x' }),
+        ...Array.from({ length: 6 }, (_, i) => toolCall(`ok${i}`, 'register_environment', { ...goodEnv, name: `env-${i}`, notes: 'n'.repeat(900) })),
+        ...Array.from({ length: 3 }, (_, i) => toolCall(`rq${i}`, 'request_environment', { need: 'n'.repeat(400), reason: 'r' })),
+        answer('done'),
+    ];
+    await runAgent({ prompt: 'p', model: 'm', baseUrl: 'http://x/v1', tools: createTools(root), emit: envEmit(sent), canTestEnvironments: true, fetchImpl: scripted(script) });
+    const registered = sent.filter(([kind]) => kind === 'environment');
+    const requested = sent.filter(([kind]) => kind === 'environment-request');
+    assert.equal(registered.length, 5);
+    assert.equal(registered[0][1].notes.length, 600);
+    assert.equal(requested.length, 2);
+    assert.equal(requested[0][1].need.length, 300);
+    const failures = sent.filter(([kind, ok]) => kind === 'end' && ok === false).map(([, , output]) => output);
+    assert.equal(failures.length, bad.length + 1 + 1 + 1);
+    assert.ok(failures.some((text) => /at most 5/.test(text)) && failures.some((text) => /at most 2/.test(text)));
+    assert.equal(normalizeEnvironment({ ...goodEnv, api_url: undefined }).environment.api_url, undefined);
+});
+
+// ---- explore ---------------------------------------------------------------------------------------------------------
+
+import { EXPLORE_TOOLS, EXPLORE_SYSTEM, readExploreSettings } from './agent-loop.mjs';
+
+test('readExploreSettings: on by default, off with AGENT_EXPLORE=0, steps clamped', () => {
+    assert.deepEqual(readExploreSettings({}), { enabled: true, steps: 12 });
+    assert.equal(readExploreSettings({ AGENT_EXPLORE: '0' }).enabled, false);
+    assert.equal(readExploreSettings({ AGENT_EXPLORE: '1' }).enabled, true);
+    assert.equal(readExploreSettings({ AGENT_EXPLORE_STEPS: '20' }).steps, 20);
+    assert.equal(readExploreSettings({ AGENT_EXPLORE_STEPS: '1' }).steps, 3);
+    assert.equal(readExploreSettings({ AGENT_EXPLORE_STEPS: '999' }).steps, 40);
+    assert.equal(readExploreSettings({ AGENT_EXPLORE_STEPS: 'x' }).steps, 12);
+});
+
+test('explore runs a read-only sub-loop with a fresh context and returns only its answer', async () => {
+    const root = await workspace();
+    const seen = [];
+    const usages = [];
+    const { events, emit } = wireSink();
+    emit.usage = (u) => usages.push(u);
+    const withUsage = (body, total) => ({ ...body, usage: { prompt_tokens: total, completion_tokens: 0, total_tokens: total } });
+    const result = await runAgent({
+        prompt: 'fix add',
+        model: 'm',
+        baseUrl: 'http://router/v1/',
+        // The main loop has every tool; the explorer gets the read-only box only.
+        tools: createTools({ root }),
+        explore: { tools: createTools({ root, readOnly: true, enabled: EXPLORE_TOOLS }), steps: 5 },
+        emit,
+        fetchImpl: scripted([
+            withUsage(toolCall('c1', 'explore', { question: 'where is add defined?' }), 10),
+            withUsage(toolCall('s1', 'read_file', { path: 'calc.py' }), 4),
+            withUsage(toolCall('s2', 'write_file', { path: 'calc.py', content: 'hacked' }), 4),
+            withUsage(answer('add is in calc.py line 1. ' + 'z'.repeat(6000)), 4),
+            withUsage(answer('done'), 10),
+        ], seen),
+    });
+    assert.equal(result.summary, 'done');
+
+    // The main loop was offered explore; the sub-loop was not (and had no write or shell tools).
+    const names = (body) => body.tools.map((t) => t.function.name);
+    assert.ok(names(seen[0].body).includes('explore'));
+    assert.ok(names(seen[0].body).includes('write_file'));
+    const sub = seen[1].body;
+    assert.deepEqual(names(sub).sort(), [...EXPLORE_TOOLS.filter((n) => n !== 'outline' && n !== 'git_log' && n !== 'git_show' && n !== 'git_blame'), 'outline', 'git_log', 'git_show', 'git_blame'].sort());
+    assert.ok(!names(sub).includes('explore') && !names(sub).includes('run_command') && !names(sub).includes('write_file'));
+    assert.ok(!names(sub).includes('request_information'), 'the explorer never asks questions');
+    // Fresh context: the system prompt of the explorer and the question only.
+    assert.equal(sub.messages.length, 2);
+    assert.equal(sub.messages[0].content, EXPLORE_SYSTEM);
+    assert.equal(sub.messages[1].content, 'where is add defined?');
+    // The write attempt did not happen.
+    assert.equal(await readFile(path.join(root, 'calc.py'), 'utf8'), 'def add(a, b):\n    return a - b\n');
+    assert.match(seen[3].body.messages.at(-1).content, /Unknown tool "write_file"/);
+
+    // The main context received only the capped answer, not the sub-loop's steps.
+    const toolMessage = seen[4].body.messages.find((m) => m.role === 'tool' && m.tool_call_id === 'c1');
+    assert.match(toolMessage.content, /^add is in calc\.py line 1\./);
+    assert.ok(toolMessage.content.length <= 4001, String(toolMessage.content.length));
+    assert.equal(seen[4].body.messages.filter((m) => m.role === 'tool').length, 1);
+    // Only the main loop shows tool events (the sub-loop is silent), and the tokens of both are counted.
+    assert.deepEqual(events.filter((e) => e[0] === 'start').map((e) => e[1]), ['explore']);
+    assert.equal(usages.at(-1).total, 10 + 12 + 10);
+    assert.equal(usages.at(-1).requests, 5);
+});
+
+test('explore is not offered without it, rejects an empty question, and a failing explorer does not end the main run', async () => {
+    const root = await workspace();
+    const seen = [];
+    const { emit } = wireSink();
+    await runAgent({ prompt: 'x', model: 'm', baseUrl: 'http://r/v1', tools: createTools({ root }), emit, fetchImpl: scripted([answer('ok')], seen) });
+    assert.ok(!seen[0].body.tools.some((t) => t.function.name === 'explore'));
+
+    const seen2 = [];
+    const result = await runAgent({
+        prompt: 'x', model: 'm', baseUrl: 'http://r/v1', tools: createTools({ root }), emit, maxRetries: 0,
+        explore: { tools: createTools({ root, readOnly: true, enabled: EXPLORE_TOOLS }), steps: 3 },
+        fetchImpl: scripted([
+            toolCall('e1', 'explore', { question: '  ' }),
+            toolCall('e2', 'explore', { question: 'q' }),
+            () => new Response('boom', { status: 500 }),
+            answer('carried on'),
+        ], seen2),
+    });
+    assert.equal(result.summary, 'carried on');
+    const tools = seen2.at(-1).body.messages.filter((m) => m.role === 'tool').map((m) => m.content);
+    assert.match(tools[0], /^ERROR: give a question/);
+    assert.match(tools[1], /^ERROR: The explorer could not finish/);
+});
+
+test('an explorer that runs out of steps still answers (wrap-up) and never nests', async () => {
+    const root = await workspace();
+    const seen = [];
+    const { emit } = wireSink();
+    const result = await runAgent({
+        prompt: 'x', model: 'm', baseUrl: 'http://r/v1', tools: createTools({ root }), emit,
+        explore: { tools: createTools({ root, readOnly: true, enabled: EXPLORE_TOOLS }), steps: 3 },
+        fetchImpl: scripted([
+            toolCall('e1', 'explore', { question: 'q' }),
+            toolCall('s1', 'list_files', {}),
+            toolCall('s2', 'explore', { question: 'nested?' }),
+            answer('partial findings'),
+            answer('final'),
+        ], seen),
+    });
+    assert.equal(result.summary, 'final');
+    // The nested call was unknown to the explorer; its last step had no tools at all.
+    assert.match(seen[3].body.messages.at(-2).content, /Unknown tool "explore"/);
+    assert.equal(seen[3].body.tools, undefined);
+    assert.match(seen[4].body.messages.find((m) => m.tool_call_id === 'e1').content, /partial findings/);
+});
+
+const goodCapabilities = [
+    { kind: 'web_host', hosts: ['PyPI.org', 'files.pythonhosted.org'], reason: 'install deps' },
+    { kind: 'budget', steps: 40, minutes: 20, reason: 'big refactor' },
+    { kind: 'secret', name: 'NPM_TOKEN', reason: 'publish' },
+    { kind: 'tool', server: 'my-mcp.v1', reason: 'query the tracker' },
+    { kind: 'approval', action: 'drop the table', risk: 'data loss', reason: 'migration' },
+];
+
+test('request_capability builds the explanation plus the block the controller parses', () => {
+    const { count, summary } = buildCapabilityRequest({ requests: goodCapabilities.slice(0, 4) });
+    assert.equal(count, 4);
+    assert.match(summary, /waiting for a decision/);
+    const block = /```agent-capability\n(.*)\n```/s.exec(summary)[1];
+    assert.deepEqual(JSON.parse(block).requests[0], { kind: 'web_host', hosts: ['pypi.org', 'files.pythonhosted.org'], reason: 'install deps' });
+    assert.deepEqual(JSON.parse(block).requests[1], { kind: 'budget', steps: 40, minutes: 20, reason: 'big refactor' });
+    const res = buildCapabilityRequest({ requests: [{ kind: 'resources', memoryMb: 4096, cpus: 2, reason: 'build' }, goodCapabilities[4]] });
+    assert.equal(res.count, 2);
+    assert.deepEqual(JSON.parse(/```agent-capability\n(.*)\n```/s.exec(res.summary)[1]).requests[0], { kind: 'resources', memoryMb: 4096, cpus: 2, reason: 'build' });
+});
+
+test('request_capability rejects invalid requests as a whole', () => {
+    const bad = [
+        [],
+        goodCapabilities.concat(goodCapabilities).slice(0, 5),
+        [{ kind: 'nope', reason: 'r' }],
+        [{ kind: 'web_host', hosts: ['https://pypi.org'], reason: 'r' }],
+        [{ kind: 'web_host', hosts: ['pypi.org:443'], reason: 'r' }],
+        [{ kind: 'web_host', hosts: ['pypi.org/simple'], reason: 'r' }],
+        [{ kind: 'web_host', hosts: [], reason: 'r' }],
+        [{ kind: 'web_host', hosts: Array.from({ length: 9 }, (_, i) => `h${i}.com`), reason: 'r' }],
+        [{ kind: 'budget', reason: 'r' }],
+        [{ kind: 'budget', steps: 201, reason: 'r' }],
+        [{ kind: 'budget', minutes: 121, reason: 'r' }],
+        [{ kind: 'secret', name: 'npm_token', reason: 'r' }],
+        [{ kind: 'tool', server: 'a b', reason: 'r' }],
+        [{ kind: 'approval', risk: 'x', reason: 'r' }],
+        [{ kind: 'approval', action: 'x'.repeat(301), reason: 'r' }],
+        [{ kind: 'approval', action: 'x', risk: 'y'.repeat(301), reason: 'r' }],
+        [{ kind: 'resources', reason: 'r' }],
+        [{ kind: 'resources', memoryMb: 8193, reason: 'r' }],
+        [{ kind: 'resources', cpus: 5, reason: 'r' }],
+        [{ kind: 'secret', name: 'NPM_TOKEN', reason: 'r'.repeat(301) }],
+        [{ kind: 'secret', name: 'NPM_TOKEN' }],
+    ];
+    for (const requests of bad) {
+        const built = buildCapabilityRequest({ requests });
+        assert.equal(built.count, 0, JSON.stringify(requests));
+        assert.ok(built.error);
+    }
+});
+
+test('the request_capability tool is only offered when allowed, refuses invalid calls, and ends the turn on the block', async () => {
+    const root = await workspace();
+    const seen = [];
+    const { emit, events } = sink();
+    const invalid = toolCall('c1', 'request_capability', { requests: [{ kind: 'web_host', hosts: ['https://pypi.org'], reason: 'r' }] });
+    const valid = toolCall('c2', 'request_capability', { requests: [{ kind: 'web_host', hosts: ['pypi.org'], reason: 'install deps' }] });
+    const result = await runAgent({ prompt: 'p', model: 'm', baseUrl: 'http://x/v1', tools: createTools(root), emit, canRequestCapability: true, fetchImpl: scripted([invalid, valid], seen) });
+    assert.ok(seen[0].body.tools.some((tool) => tool.function.name === 'request_capability'));
+    assert.equal(seen.length, 2);
+    assert.match(JSON.stringify(seen[1].body.messages), /ERROR/);
+    assert.match(result.summary, /```agent-capability/);
+    assert.ok(events.some(([kind, text]) => kind === 'delta' && /agent-capability/.test(text)));
+
+    const off = [];
+    await runAgent({ prompt: 'p', model: 'm', baseUrl: 'http://x/v1', tools: createTools(root), emit: sink().emit, fetchImpl: scripted([answer('done')], off) });
+    assert.ok(!off[0].body.tools.some((tool) => tool.function.name === 'request_capability'));
+});
+
+test('buildCapabilityRequest: an action names the platform tool and its target', () => {
+    const ok = buildCapabilityRequest({ requests: [{ kind: 'action', tool: 'ticket_create', target: 'github:acme/app', reason: 'file the follow-up' }] });
+    assert.equal(ok.count, 1);
+    assert.match(ok.summary, /"kind":"action","tool":"ticket_create","target":"github:acme\/app"/);
+    assert.equal(buildCapabilityRequest({ requests: [{ kind: 'action', reason: 'r' }] }).count, 0);
+    assert.equal(buildCapabilityRequest({ requests: [{ kind: 'action', tool: 'Bad Tool', reason: 'r' }] }).count, 0);
 });

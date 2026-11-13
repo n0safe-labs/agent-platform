@@ -11,7 +11,7 @@ import { AgentJobsService } from './agent-jobs.service';
 import { AgentPublicationService } from './agent-publication.service';
 import { AgentSpawnService } from './agent-spawn.service';
 import { McpService } from '@/modules/mcp/services/mcp.service';
-import { AgentWorkspaceService } from './agent-workspace.service';
+import { AgentWorkspaceService, type RangeChange } from './agent-workspace.service';
 import { FollowUpService } from './follow-up.service';
 import { stripSpawnBlocks } from '../utils/spawn-requests';
 import { REVIEW_CHECK_NAME } from '../utils/review-findings';
@@ -33,6 +33,15 @@ import { PlatformLinksService } from './platform-links.service';
 import { mergeGrants, parseAccessRequests, stripAccessBlocks } from '../utils/access-requests';
 import { parseContextRequests, stripContextBlocks } from '../utils/context-requests';
 import { ContextRequestsService } from './context-requests.service';
+import { CapabilitiesService } from './capabilities.service';
+import { PlatformMcpService, describeToolbox } from '@/modules/extensions/platform-mcp.service';
+import { PromptContextService } from '@/modules/extensions/prompt-context.service';
+import { SettingsService } from '@/modules/settings/settings.service';
+import { NO_GRANTS, parseCapabilityRequests, stripCapabilityBlocks } from '../utils/capability-requests';
+import { EnvironmentsService } from './environments.service';
+import { renderEnvironments, toolEnvironments } from '../utils/environments';
+import { READ_ONLY_ROLES, type AgentRole } from '../utils/roles';
+import { parseReviewTarget, reviewRequestOf, storedBody, targetInstruction } from '../utils/review-target';
 
 /** How many runs a job may have before link-approved access stops re-running it on its own. */
 const MAX_AUTO_ATTEMPTS = 4;
@@ -58,6 +67,7 @@ export class AgentWorkerService {
         @Inject(WORKER_RUNTIME) private readonly runtime: WorkerRuntime,
         private readonly registry: PluginRegistry,
         private readonly mcp: McpService,
+        private readonly environments: EnvironmentsService,
         private readonly scoped: ScopedSettingsService,
         private readonly contextRequests: ContextRequestsService,
         private readonly access: ProjectAccessService,
@@ -65,6 +75,10 @@ export class AgentWorkerService {
         private readonly memory: SharedMemoryService,
         private readonly activity: ActivityService,
         private readonly sideEffects: AgentSideEffectsService,
+        private readonly capabilities: CapabilitiesService,
+        private readonly platformMcp: PlatformMcpService,
+        private readonly promptContext: PromptContextService,
+        private readonly settings: SettingsService,
     ) {}
 
     /** Operator-defined env vars forwarded to workers (model-access credentials only). */
@@ -90,7 +104,8 @@ export class AgentWorkerService {
     ): Promise<{ issue: Awaited<ReturnType<ReturnType<WorkGateways['for']>['getIssue']>>; config: T; overrides: SettingsOverrides; applied: { id: string; name: string; dimension: string }[] }> {
         let issue: Awaited<ReturnType<ReturnType<WorkGateways['for']>['getIssue']>> = null;
         try {
-            issue = await this.work.for(job.sourcePlugin).getIssue(jobScope, job.issueNumber, (base as { useInstallationId?: number | null } | null)?.useInstallationId ?? undefined, job.targetType as 'issue' | 'pull_request');
+            // A release or a list of commits has no ticket to read.
+            if (job.issueNumber > 0) issue = await this.work.for(job.sourcePlugin).getIssue(jobScope, job.issueNumber, (base as { useInstallationId?: number | null } | null)?.useInstallationId ?? undefined, job.targetType === 'pull_request' ? 'pull_request' : 'issue');
         } catch {
             // Without the ticket the job still runs, on the repository's own settings.
         }
@@ -170,7 +185,7 @@ export class AgentWorkerService {
             // How the run's tools are named and which it gets: the harness decides, the role can only narrow it.
             const toolEnv: Record<string, string> = {};
             // A review or a triage looks and reports: it is never given tools that change files, whatever the prompt says.
-            if (job.role === 'code_reviewer' || job.role === 'issue_triage') toolEnv.AGENT_READ_ONLY = '1';
+            if (READ_ONLY_ROLES.includes(job.role as AgentRole)) toolEnv.AGENT_READ_ONLY = '1';
             if (native) {
                 try {
                     const harness = await this.registry.agentHarness(config?.harness);
@@ -201,12 +216,55 @@ export class AgentWorkerService {
                     await this.events.record(job.id, 'agent.harness_failed', { level: 'warn', message: `The harness failed (${sanitizeError(error)}); the agent runs under its built-in prompt` });
                 }
             }
+            // What a person or a rule granted this job (more web, steps, time, credentials, tools, a bigger worker).
+            const granted = await this.capabilities.effective(job).catch(() => NO_GRANTS);
+            // The web: off unless the operator turned it on, or a person granted hosts to this job.
+            // Web, explore and search come from the central settings store (project overrides, then global, then the environment default).
+            const projectKey = `${job.sourcePlugin}:${jobScope}`;
+            const configuredHosts = ((await this.settings.getValue<string[]>('web.hosts', projectKey).catch(() => [])) ?? []).map((host) => host.trim()).filter(Boolean);
+            const searchUrl = (await this.settings.getValue<string>('web.searchUrl').catch(() => '')) || '';
+            let webMode: 'off' | 'allowlist' | 'public' = ((await this.settings.getValue<string>('web.mode', projectKey).catch(() => 'off')) as 'off' | 'allowlist' | 'public') ?? 'off';
+            let webHosts = configuredHosts;
+            if (granted.hosts.length && webMode !== 'public') {
+                webHosts = [...new Set([...(webMode === 'allowlist' ? configuredHosts : []), ...granted.hosts])];
+                webMode = 'allowlist';
+            }
+            if (native) {
+                toolEnv.AGENT_WEB_MODE = webMode;
+                if (webMode === 'allowlist' && webHosts.length) toolEnv.AGENT_WEB_HOSTS = webHosts.join(',');
+                if (webMode !== 'off' && searchUrl) toolEnv.AGENT_SEARCH_URL = searchUrl;
+                if ((await this.settings.getValue<boolean>('agents.explore', projectKey).catch(() => true)) === false) toolEnv.AGENT_EXPLORE = '0';
+                toolEnv.AGENT_CAPABILITY_REQUESTS = '1';
+                // Credentials the job was given: only names an operator made requestable, read from the controller's own environment.
+                for (const name of granted.secrets) {
+                    const value = await this.capabilities.secretValue(name);
+                    if (value) toolEnv[name] = value;
+                }
+                if (granted.secrets.length) toolEnv.AGENT_GRANTED_SECRETS = granted.secrets.join(',');
+            }
             // The project's toolbox preset narrows what the harness asked for (the stricter side wins); it applies to every provider that reads these variables.
             const preset = presetTools(toolPresetOf(config));
             if (preset.readOnly) toolEnv.AGENT_READ_ONLY = '1';
             const allowedTools = narrowTools(toolEnv.AGENT_TOOLS ? toolEnv.AGENT_TOOLS.split(',') : null, preset.tools);
             if (allowedTools) toolEnv.AGENT_TOOLS = allowedTools.join(',');
-            const mcpServers = native ? await this.mcp.enabledForWorkers().catch(() => []) : [];
+            // A test run may reach the environments the team registered (and only those); the worker enforces it again per request.
+            const reviewTarget = parseReviewTarget(job.target);
+            const reviewOptions = reviewRequestOf(job.target);
+            const testing = job.role === 'qa_tester';
+            let testEnvironments: Awaited<ReturnType<EnvironmentsService['forJob']>> = [];
+            if (testing) {
+                testEnvironments = await this.environments.forJob(job).catch(() => []);
+                if (reviewOptions.environment) {
+                    const chosen = testEnvironments.filter((row) => row.name === reviewOptions.environment);
+                    // A name that matches nothing is not silently ignored: the agent is told, and may still use what is registered.
+                    if (chosen.length) testEnvironments = chosen;
+                }
+                const allowed = toolEnvironments(testEnvironments);
+                if (native) toolEnv[allowed.length ? 'AGENT_TEST_ENVS' : 'AGENT_TESTING'] = allowed.length ? JSON.stringify(allowed) : '1';
+            }
+            const mcpServers = native
+                ? [{ ...this.platformMcp.serverFor(job) }, ...(await this.mcp.enabledForWorkers().catch(() => [])), ...(await this.mcp.namedForWorkers(granted.tools).catch(() => []))].filter((server, index, all) => all.findIndex((other) => other.name === server.name) === index)
+                : [];
 
             await this.jobs.transition(
                 job.id,
@@ -241,8 +299,8 @@ export class AgentWorkerService {
                 image,
                 networkName: network ?? undefined,
                 extraHosts: parseExtraHosts(this.env.get('AGENT_WORKER_EXTRA_HOSTS')),
-                cpus: config?.workerCpus,
-                memoryMb: config?.workerMemoryMb,
+                cpus: granted.cpus ? String(Math.max(Number(config?.workerCpus ?? 0) || 0, granted.cpus)) : config?.workerCpus,
+                memoryMb: granted.memoryMb ? Math.max(config?.workerMemoryMb ?? 0, granted.memoryMb) : config?.workerMemoryMb,
                 pidsLimit: config?.workerPidsLimit,
                 env: {
                     ...this.passthroughEnv(),
@@ -255,7 +313,7 @@ export class AgentWorkerService {
                     ...((config?.allowAccessRequests ?? true) ? { AGENT_ACCESS_REQUESTS: '1' } : {}),
                     AGENT_AUTONOMY: autonomy,
                     ...(effort.phases.length ? { AGENT_PHASES: effort.phases.join(',') } : {}),
-                    AGENT_MAX_STEPS: String(Math.min(500, Math.max(5, config?.maxSteps ?? 60))),
+                    AGENT_MAX_STEPS: String(Math.min(500, Math.max(5, (config?.maxSteps ?? 60) + granted.steps))),
                     AGENT_CONTEXT_REQUESTS: '1',
                     // The sharing tools: every run may remember and coordinate; comments follow the project's follow-up level.
                     AGENT_SHARED: '1',
@@ -331,17 +389,54 @@ export class AgentWorkerService {
                     payload: { repositories: named.map((grant) => ({ codePlugin: grant.codePlugin, repository: grant.repository, access: grant.access })) },
                 });
             }
-            // A reviewer needs the change itself: the checkout is the head commit only, so ask the code host for the diff.
-            const change =
-                job.role === 'code_reviewer'
-                    ? await this.code
-                          .for(job.codePlugin)
-                          .review?.diff?.(job.repositoryFullName, job.issueNumber, codeHint ?? null)
-                          .catch((error) => {
-                              this.logger.warn(`Could not read the diff of ${job.repositoryFullName}#${job.issueNumber}: ${sanitizeError(error)}`);
-                              return null;
-                          })
-                    : null;
+            // A reviewer needs the change itself: the checkout is the head commit only, so get the diff. A patch somebody pasted is already stored on
+            // the job; a pull request comes from the code host; a range, release or list of commits from the host's own range diff when it has one,
+            // else (or when that fails) straight from git, which works for any host.
+            const reviewer = job.role === 'code_reviewer' || job.role === 'investigator' || testing;
+            const review = this.code.for(job.codePlugin).review;
+            const stored = storedBody(job.target);
+            let rangeCommits: Array<{ sha: string; message: string; author: string }> = [];
+            let change: { patch: string; baseSha: string | null; headSha: string | null; truncated: boolean } | null = null;
+            if (reviewer && reviewTarget?.type === 'diff' && stored.patch) {
+                change = { patch: stored.patch, baseSha: null, headSha: null, truncated: false };
+            } else if (reviewer && (reviewTarget?.type === 'release' || reviewTarget?.type === 'range' || reviewTarget?.type === 'commits')) {
+                let range: { base: string; head: string } | { shas: string[] } | null = null;
+                if (reviewTarget.type === 'commits') range = { shas: reviewTarget.shas };
+                else if (reviewTarget.type === 'range') range = { base: reviewTarget.base, head: reviewTarget.head };
+                else {
+                    const previous = reviewTarget.previousTag ?? (await review?.previousRelease?.(job.repositoryFullName, reviewTarget.tag, codeHint ?? null).catch(() => null)) ?? null;
+                    if (previous) range = { base: previous, head: reviewTarget.tag };
+                    else await this.events.record(job.id, 'review.no_previous_release', { level: 'warn', message: `No release before ${reviewTarget.tag} was found: the agent reviews the checkout without a diff` });
+                }
+                if (range) {
+                    let found: RangeChange | null = null;
+                    try {
+                        found = (await review?.rangeDiff?.(job.repositoryFullName, range, codeHint ?? null)) ?? null;
+                    } catch (error) {
+                        this.logger.warn(`The code host could not give the range of ${job.repositoryFullName}: ${sanitizeError(error)}`);
+                    }
+                    if (!found) {
+                        try {
+                            found = await this.workspace.diffBetween(job.codePlugin, job.repositoryFullName, range, codeHint ?? null);
+                        } catch (error) {
+                            this.logger.warn(`Could not read the change of ${job.repositoryFullName} (${job.targetType}): ${sanitizeError(error)}`);
+                            await this.events.record(job.id, 'review.diff_failed', { level: 'warn', message: `The change could not be read: ${sanitizeError(error)}` });
+                        }
+                    }
+                    if (found) {
+                        change = { patch: found.patch, baseSha: found.baseSha, headSha: found.headSha, truncated: found.truncated };
+                        rangeCommits = found.commits;
+                    }
+                }
+            } else if (reviewer && review && job.targetType === 'pull_request' && job.issueNumber > 0) {
+                try {
+                    change = (await review.diff?.(job.repositoryFullName, job.issueNumber, codeHint ?? null)) ?? null;
+                } catch (error) {
+                    this.logger.warn(`Could not read the change of ${job.repositoryFullName} (${job.targetType}): ${sanitizeError(error)}`);
+                    await this.events.record(job.id, 'review.diff_failed', { level: 'warn', message: `The change could not be read from the code host: ${sanitizeError(error)}` });
+                }
+            }
+            const environmentContext = testing ? await this.environments.contextFor(job, testEnvironments).catch(() => '') : '';
             const prompt =
                 job.prompt ??
                 buildAgentPrompt({
@@ -373,6 +468,13 @@ export class AgentWorkerService {
                     ticket: issue ? { epic: issue.epic, parent: issue.parent, boards: issue.boards, labels: issue.labels } : null,
                     requestable,
                     change: change ? { patch: change.patch, baseSha: change.baseSha, headSha: change.headSha, truncated: change.truncated } : null,
+                    target: reviewTarget ? { instruction: targetInstruction(reviewTarget), commits: rangeCommits, ...(stored.body ? { document: { title: stored.title, body: stored.body } } : {}) } : null,
+                    web: native && webMode !== 'off' ? { mode: webMode, hosts: webHosts.slice(0, 30), search: Boolean(searchUrl) } : null,
+                    extensions: native ? await this.promptContext.forJob(job).catch(() => []) : [],
+                    platformTools: native,
+                    toolbox: native ? describeToolbox({ role: job.role, policySnapshot: job.policySnapshot }) : undefined,
+                    capabilities: native ? { secrets: await this.capabilities.requestableSecrets(), webOff: webMode === 'off', granted: { hosts: granted.hosts, steps: granted.steps, minutes: granted.minutes, secrets: granted.secrets, approvals: granted.approvals } } : null,
+                    testing: testing ? { environments: renderEnvironments(testEnvironments), focus: reviewOptions.focus, chosen: reviewOptions.environment, context: environmentContext } : null,
                     spawn:
                         config?.createSubAgents && config.createIssues
                             ? {
@@ -400,7 +502,7 @@ export class AgentWorkerService {
                 protocolVersions,
                 credentials: launch.credentials,
                 readyTimeoutMs: Math.min(job.timeoutSeconds * 1000, 180_000),
-                timeoutMs: job.timeoutSeconds * 1000,
+                timeoutMs: (job.timeoutSeconds + granted.minutes * 60) * 1000,
                 handlers: {
                     onEvent: async (event) => {
                         if (event.type === 'session.ready') {
@@ -411,7 +513,7 @@ export class AgentWorkerService {
                             });
                         }
                         // What the agent asked the platform to do for it (comment, remember, claim, message).
-                        if (['comment', 'remember', 'claim', 'message'].includes(event.type)) await this.sideEffects.handle(job, event.type, event.payload);
+                        if (['comment', 'remember', 'claim', 'message', 'environment', 'environment_request'].includes(event.type)) await this.sideEffects.handle(job, event.type, event.payload);
                         await this.events.record(job.id, `agent.${event.type}`, {
                             level: event.type.includes('fail') ? 'error' : 'info',
                             message: event.message,
@@ -494,10 +596,26 @@ export class AgentWorkerService {
                     if (pending.length) {
                         await this.safeTransition(job.id, ['STARTING', 'RUNNING'], 'WAITING_FOR_INPUT', {
                             lastHeartbeatAt: new Date(),
-                            resultSummary: stripContextBlocks(stripAccessBlocks(stripSpawnBlocks(result.summary ?? ''))) || null,
+                            resultSummary: stripCapabilityBlocks(stripContextBlocks(stripAccessBlocks(stripSpawnBlocks(result.summary ?? '')))) || null,
                         });
                         return;
                     }
+                }
+            }
+
+            // The agent asked for something to finish its work (more web, steps, a credential, a tool, an approval): a rule or a person decides.
+            const askedCapabilities = parseCapabilityRequests(result.summary);
+            if (askedCapabilities.problems.length) await this.events.record(job.id, 'agent.capability_problems', { level: 'warn', message: askedCapabilities.problems.join('; ') });
+            if (askedCapabilities.requests.length && job.attempts < MAX_AUTO_ATTEMPTS) {
+                const decided = await this.capabilities.request(job, askedCapabilities.requests, { autonomous });
+                if (!decided.pending.length) {
+                    if (await this.capabilities.requeueDecided(job, [...decided.approved, ...decided.denied])) return;
+                } else {
+                    await this.safeTransition(job.id, ['STARTING', 'RUNNING'], 'WAITING_FOR_INPUT', {
+                        lastHeartbeatAt: new Date(),
+                        resultSummary: stripCapabilityBlocks(stripContextBlocks(stripAccessBlocks(stripSpawnBlocks(result.summary ?? '')))) || null,
+                    });
+                    return;
                 }
             }
 
@@ -515,7 +633,7 @@ export class AgentWorkerService {
 
             const from = ['STARTING', 'RUNNING', 'WAITING_FOR_INPUT'] as const;
             // Directives (spawn, access) are instructions for the controller, never part of the answer people read.
-            const resultSummary = result.summary ? stripContextBlocks(stripAccessBlocks(stripSpawnBlocks(result.summary))) || null : null;
+            const resultSummary = result.summary ? stripCapabilityBlocks(stripContextBlocks(stripAccessBlocks(stripSpawnBlocks(result.summary)))) || null : null;
             await this.jobs.transition(
                 job.id,
                 [...from],

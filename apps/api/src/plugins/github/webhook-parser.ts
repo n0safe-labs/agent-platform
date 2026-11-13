@@ -1,4 +1,4 @@
-import type { HostEvent, TargetType, TriggerEvent } from '@agent-platform/plugin-sdk';
+import type { CiConclusion, HostEvent, TargetType, TriggerEvent } from '@agent-platform/plugin-sdk';
 
 /** Events that change what the platform can see, not what it should do. They refresh the directory. */
 const DIRECTORY_EVENTS = new Set([
@@ -32,6 +32,8 @@ export function parseGithubWebhook(input: GithubWebhookInput): HostEvent[] {
     if (DIRECTORY_EVENTS.has(event)) {
         return [{ type: 'directory-changed', deliveryId, reason: `${event}${payload.action ? `.${payload.action}` : ''}` }];
     }
+
+    if (event === 'check_suite' || event === 'workflow_run') return [parseCi(input)];
 
     const repositoryFullName = (payload.repository?.full_name as string | undefined) ?? null;
     const number = (payload.issue?.number as number | undefined) ?? (payload.pull_request?.number as number | undefined);
@@ -90,4 +92,38 @@ function labelNames(labels: unknown): string[] {
     return labels
         .map((label) => (typeof label === 'string' ? label : (label as { name?: unknown } | null)?.name))
         .filter((name): name is string => typeof name === 'string' && name.length > 0);
+}
+
+const CI_CONCLUSIONS = new Set<string>(['success', 'failure', 'cancelled', 'timed_out', 'neutral', 'skipped', 'action_required', 'stale', 'startup_failure']);
+
+/** `check_suite` and `workflow_run` deliveries: only a finished run on one of the agent's branches matters. */
+function parseCi(input: GithubWebhookInput): HostEvent {
+    const { event, deliveryId, payload } = input;
+    const ignored = (reason: string): HostEvent => ({ type: 'ignored', deliveryId, reason });
+    if (payload.action !== 'completed') return ignored(`${event} ${payload.action ?? 'event'} is not a finished run`);
+    const run = (event === 'check_suite' ? payload.check_suite : payload.workflow_run) as Record<string, any> | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const repository = payload.repository?.full_name as string | undefined;
+    const branch = run?.head_branch as string | undefined;
+    const headSha = run?.head_sha as string | undefined;
+    if (!run || !repository || !branch || !headSha) return ignored(`${event} carries no repository/branch/commit`);
+    if (!branch.startsWith('agent/')) return ignored(`${event} on a branch the agent did not create`);
+    const conclusion = run.conclusion as string | null | undefined;
+    if (!conclusion || !CI_CONCLUSIONS.has(conclusion)) return ignored(`${event} finished without a usable conclusion`);
+    const prNumbers = Array.isArray(run.pull_requests)
+        ? run.pull_requests.map((pr: { number?: unknown }) => pr?.number).filter((n: unknown): n is number => typeof n === 'number')
+        : [];
+    return {
+        type: 'ci_completed',
+        deliveryId,
+        repository,
+        branch,
+        headSha,
+        conclusion: conclusion as CiConclusion,
+        prNumbers,
+        url:
+            (run.html_url as string | undefined) ??
+            (typeof payload.repository?.html_url === 'string' ? `${payload.repository.html_url}/commit/${headSha}/checks` : null),
+        source: event,
+        ...(typeof run.name === 'string' ? { name: run.name } : {}),
+    };
 }

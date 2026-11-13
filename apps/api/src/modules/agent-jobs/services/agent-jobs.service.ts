@@ -22,7 +22,8 @@ export type AgentJobTriggerName =
     | 'retry'
     | 'mention'
     | 'pull_request'
-    | 'sub_agent';
+    | 'sub_agent'
+    | 'ci_fix';
 
 export interface LinkedRef {
     repositoryFullName: string;
@@ -59,7 +60,9 @@ export interface CreateAgentJobInput {
     trigger: AgentJobTriggerName;
     triggerActor?: string | null;
     role?: AgentRole | null;
-    targetType?: 'issue' | 'pull_request';
+    targetType?: 'issue' | 'pull_request' | 'release' | 'commits' | 'repository' | 'diff' | 'text' | 'task';
+    /** What a review or test run is about when it is not one ticket or pull request (see utils/review-target). */
+    target?: Record<string, unknown> | null;
     parentJobId?: string | null;
     linkedRefs?: LinkedRef[];
     mentionedHandles?: string[];
@@ -132,6 +135,7 @@ export class AgentJobsService {
             state: 'QUEUED',
             role,
             targetType,
+            target: input.target ?? null,
             parentJobId: input.parentJobId ?? null,
             linkedRefs: input.linkedRefs ?? [],
             mentionedHandles: input.mentionedHandles ?? [],

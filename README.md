@@ -39,7 +39,9 @@ scripts/e2e-mock.sh     repeatable end-to-end check of the real Docker pipeline 
 | **Platform dimensions for scoped settings (Jira board/epic/sprint/component…, GitHub organization/board/milestone, GitLab group/epic…)** | ⚠️ **unit-tested, never run against a real platform**: typecheck clean, API 811 and web 58 tests pass (rules, ordering, the Jira context from a fake, declarations). The suggestion lists, the GitHub Projects and GitLab context, and the editor/tester have **not been tried against a real Jira, GitHub or GitLab or seen in a browser** | in Scoped settings pick *Jira · Epic*, check the epics are yours; run a ticket under one and look for `settings.resolved`; repeat for a GitHub Projects board and a GitLab group |
 | **Strict typed integration settings: new setting kinds, server-side validation as you edit, provider generation settings, harness and webhook settings** | ⚠️ **unit-tested, not seen running**: typecheck clean, API 803, native agent 51 and web 58 tests pass. The debounced field errors, the grouped forms, the decimal stepper and the Overview links have **not been looked at in a browser**, and a real model's reaction to temperature, token cap and reasoning effort has not been observed | **rebuild the native worker image**; open Integrations, edit a provider, a harness and the webhook (try an invalid value and watch Save) |
 | **Guided questions** (rich form types, wizard, sandboxed HTML, API-side validation) and **the agent's `request_access` tool with ticket-named grants** | ❌ **written after the last test run and not executed**: the shared form model + 13 tests and the answer API (28 tests) passed before the sandbox changed; the form UI (`question-form.tsx`, `question-controls.tsx`), the `request_access` tool, ticket-named grants and their tests have **not been compiled, run or seen in a browser** | run `bun run typecheck`, `bun run test` (api), `node --test docker/native-agent/agent-loop.test.mjs`, `bun run --cwd apps/web test`, then try the seeded wizard |
-| **Effort tiers with advisor and verifier, adaptive output style, extra ticket comments, shared memory, agent-to-agent messages and claims, the global orchestrator, `/orchestrator` page, migration 0020** | ❌ **written in the deployer copy, never compiled or run**: it was written in a sandbox with no Node or Bun, so typecheck, the new specs (`task-effort`, `side-channel`, `retrieval`, `overlap`, `orchestration`, `shared-context`, `answer-style`, `phases.test.mjs`, the new `agent-loop` tests), migration 0020 (hand-written, no drizzle snapshot) and the page have **not been executed or seen** | `bun run db:migrate`, `bun run typecheck`, `bun run test`, `node --test docker/native-agent/*.test.mjs`, then `bun run db:generate` and check the diff is empty; **rebuild the native worker image** (new `phases.mjs`, new loop tools) |
+| **Effort tiers with advisor and verifier, adaptive output style, extra ticket comments, shared memory, agent-to-agent messages and claims, the global orchestrator, `/orchestrator` page, migration 0020** | ⚠️ **partly verified**: typecheck clean and the unit suites passed (API 856, web 58, native 66); the compose stack builds and starts. Migration 0020 ran at start-up on a fresh database (check the API log). The orchestrator tick, memory retrieval, side effects and the page have **not been seen running**, and no real job has run | run a job, open `/orchestrator`, `bun run db:generate` and check the diff is empty |
+| **Reviews of anything, testing with HTTP and a browser, open-ended environments, web access, capability requests, knowledge bases, extension and knowledge plugins, the platform tool server (knowledge/memory/environment/ticket tools with approval for sensitive actions), the assistant (chat), the central settings store and Settings page, dynamic selects (model pickers), the regrouped dashboard and Integrations hub; migrations 0021–0028** | ⚠️ **compiled and unit-tested, never run**: typecheck is clean in all four packages; API 1132, web 168, native agent 127 and the example plugins' tests pass. **Not run**: migrations 0021–0028 against a database, any SQL (including the jsonb `appliesTo` query and the settings store), the image build with Chromium, real Chromium/Playwright (redirect routing is assumed), real DNS and SearXNG, the generic range diff against a real host, the platform tool server from a real worker (including its lazy module lookups), the chat against a real model, and every new page and the picker in a browser | apply the migrations (the API does it at start-up), rebuild images, then walk through: Integrations → connect a provider and pick a model; Settings → turn web access on; ask the assistant to review a pull request; let a job write a knowledge note |
+| **Repository insight (pull requests, commits, releases, branches, checks) for GitHub and GitLab; the assistant's new tools, confirmation cards, message actions, rename/pin/export and the richer chat UI; CI follow-up on failing checks; migrations 0029–0031** | ⚠️ **compiled and unit-tested, never run against real services**: typecheck is clean in all four packages; API 1267, web 236, native agent 127 pass. **Not run**: the new migrations, any real GitHub or GitLab call (the insight code is tested with fakes; GitLab response fields are from memory of the v4 API), real `check_suite`/`workflow_run` payloads (the App must deliver those events and have checks and actions read access), a real `ci_fix` run end to end, the assistant against a real model (prompt wording untried), and every new chat component in a browser | rebuild, then in the chat: “review the latest pull request of <repo>” should list pull requests, propose, and start a review on Confirm |
 | **Real Jira Cloud** (REST calls, webhook shapes, ADF) | ❌ **not verified** | follows Atlassian's documentation; tested against fakes only |
 | **Reconnecting an App and replacing its private key** (lookup, generated webhook secret, wrong key refused, right key installed, old key revoked, setup session retired) | ✅ | the real API against a throwaway Postgres and a **mock GitHub that verifies the RS256 App JWTs** with real RSA keys; real GitHub not exercised |
 | New dashboard pages: Integrations, Platforms (choice cards, step-by-step connect for GitHub and Jira, Generate for the Jira secret, Replace credentials), Policies with the code binding, AI routing | ✅ rendered and clicked through, no browser errors | headless Chrome against the real API and web dev server (throwaway Postgres, mock GitHub and Jira) |
@@ -109,6 +111,16 @@ a GitHub repository: the checkout, branch and pull request go to the code platfo
    no `.github/workflows/**`, no `.scope/**`, size limits). Only then is it committed by the platform bot,
    pushed to `agent/issue-<n>/<job-id>`, and opened as a **draft PR**. It never merges. Retries converge on the
    same branch, PR and comment (idempotent).
+
+**Follow up on failing checks.** Off by default. With the setting `agents.ciFollowUp` on (Settings, Agents; a project may
+override it), a failed or timed-out check suite or workflow run on a pull request an agent opened starts a follow-up
+run (trigger `ci_fix`, role issue solver) that reads the failing checks and pushes a fix to the **same branch and pull
+request**; no second pull request is opened. `agents.ciFollowUpRounds` (1 to 5, default 2) bounds the rounds per pull
+request; when the last round still fails the agent posts one comment naming the checks that still fail and stops. Only
+branches that start with `agent/` are considered, only while the pull request is open and no run of that pull request is
+active, and at most one follow-up starts per branch every two minutes. Why a delivery did nothing is recorded on the
+job (`ci.followup_skipped`). The GitHub App must be subscribed to the `check_suite` and `workflow_run` events (they are
+not in the App manifest's default events, and reading checks needs the `checks` and `actions` read permissions).
 
 ## Job lifecycle
 
@@ -420,6 +432,71 @@ inside their own box.
 **Other agents.** A run is told who else is working in the same project or repository, on which files (read from their recorded tool calls, plus what they declared with `declare_work`) and what was said to it (`message_agents`, the orchestrator, people). Sub-agents of the same parent are not treated as strangers.
 
 **The orchestrator.** Every `ORCHESTRATOR_INTERVAL_SECONDS` (default 30) it looks at all active jobs. Modes (*Orchestrator* page, or `ORCHESTRATOR_MODE` for the default): `off`, `advise` (default: it messages the agents involved and logs what it saw) and `act` (also holds a queued job that would collide, and stops a running job that changed the same files as an earlier one, once, queueing it again behind the other with a note). It never edits code. Limits: a running agent only hears a message when it next asks (`request_context` → `activity`) or when it is queued again; there is no live push.
+
+### Reviews of anything, and testing on environments
+
+A review is not tied to one integration or one shape. **Reviews** (dashboard page, `reviews.create` API, the assistant, or a comment) take a **target**, a **mode** and your own **instruction**:
+
+| Target | What the agent gets |
+|---|---|
+| url | any pull/merge request, issue, commit, release, compare or tree link; see below |
+| ticket | the ticket; "is it clear, complete, testable?" |
+| pull request | the PR diff (as before) |
+| release | the diff against the previous release (or the one you name) and the commit list |
+| range | the diff between two refs (`main..release/1.4`) |
+| commits | each commit's diff, labelled, for an explicit list of shas |
+| repository | the checkout at a ref, optionally some paths to concentrate on |
+| diff | a pasted patch (up to 200k characters, stored on the job) as the change under review |
+| text | a pasted document (up to 60k characters: an ADR, a runbook) as the text under review |
+| task | nothing to read: the instruction is the work |
+
+**Mode** picks the role: `review` (code reviewer; triage for a ticket), `test` (`qa_tester`: also exercises an environment) or `investigate` (new read-only `investigator`: answers a question, no findings format, no test report). The **instruction** is given to the agent as its task (with `focus`, if any, after it). Where it runs is a work `scope`, or only a `repository` (`owner/name`, or `<code platform>:owner/name`): the project bound to that repository is used, else the repository is its own scope on a platform that is both a source of work and a code host (a prefix is required when several qualify).
+
+**Links.** The platform asks each enabled platform plugin first (the optional `resolveUrl(ctx, url)` of the plugin SDK, so a plugin can own the links of an unusual host), then a generic recogniser: GitHub-style (`/pull/N`, `/issues/N`, `/commit/SHA`, `/releases/tag/T`, `/compare/a...b`, `/tree/REF/path`, also Gitea or Enterprise hosts) and GitLab-style (`/-/merge_requests/N`, `/-/issues/N`, `/-/commit/SHA`, `/-/releases/T`, `/-/compare/a...b`, nested groups), matched to the enabled code platform whose configured address (or, with none configured, `github.com` / `gitlab.com`) is the link's host. Otherwise the request is refused with what was understood.
+
+**Diffs on any host.** A range, release or commit list uses the host's own `review.rangeDiff` when it has one; if it is missing or fails, the controller fetches just those refs over git (`git fetch --filter=blob:none`, or a depth-bounded fetch when the server refuses filters) into a temporary directory using the host's read credentials, runs `git diff base...head` / `git show`, and returns at most 180k characters (flagged when cut). Fetching by commit needs full shas on most hosts.
+
+Comments, after the bot's handle or the comment command: `review release v1.4.0 since v1.3.2`, `review range a..b`, `review commits 1a2b3c4 5d6e7f8`, `review ticket`, `test on staging`, `test release v1.4.0`, each optionally ending in `focus: …`. A bare `review` keeps its old meaning. A release or commit review belongs to no ticket: its result is on the job page, and is also posted when you give a ticket or pull request number to report on.
+
+**Testing** is a role (`qa_tester`, "Test it"). It never changes the repository. It can call `http_request` and drive a headless browser (`browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`, `browser_console`), but only against the environments registered for the project, the repository or the whole organisation, plus its own sandbox (`localhost`: it may start the project's app there). Every request, redirect and browser sub-request is checked again inside the worker. **Production and protected environments are read-only** (GET/HEAD) whatever anyone says; any other environment accepts changes only after an administrator confirmed it and allowed writes.
+
+**Environments** (dashboard page): people register them; agents record what they find (`register_environment`, always *proposed* until confirmed) and say what they lack (`request_environment`, shown as an open request you resolve or decline). The **kind is any label** (`staging`, `qa-eu`, `customer-demo`): what an environment may do is decided by `protected` (on, or kind `production`, means read-only: GET/HEAD only, whatever else is set) and `allowWrites` (only for a confirmed, unprotected one). An environment has more **endpoints** (web, API, admin, docs... each `{name, url, type}`; every http(s) endpoint is reachable by the test tools like the base address), free **facts** (`region: eu-west`), and `appliesTo` (other projects or repositories it also serves, so their runs see it). **Attached context**: notes, knowledge sources or pages, and memories can be linked to an environment; a tester gets the notes (1500 characters each), the titles of linked knowledge, the top four search hits (linked knowledge first, else the project's) and linked memories in its prompt. Notes carry conventions ("staging is at …, log in with the qa account"), never secrets. Agents read environments with `request_context` kind `environments`; conventions that are not about one environment belong in shared memory. Each run ends with an `agent-test-report` block; its checks are stored, shown on the page, and set the environment's last result.
+
+Limits to know: the platform does not start environments itself (an agent can start the app inside its own sandbox when the repository says how); there is no credential store, so test accounts are described in notes; a browser needs the `agent-platform-worker:native` image rebuilt (it now ships Chromium).
+
+### Web access and more tools for the built-in agent
+
+The built-in agent has three new groups of tools; `docker/native-agent/TOOLS.md` lists every tool, its arguments and when it is offered.
+
+- **The web**, off by default: `AGENT_WEB_MODE=off|allowlist|public`. `web_fetch` returns a page as markdown, the browser tools open pages that need scripts or clicks, and `web_search` appears when `AGENT_SEARCH_URL` points at a SearXNG-compatible endpoint. `allowlist` reaches only `AGENT_WEB_HOSTS` (and subdomains); `public` reaches any public address, and private, loopback, link-local and cloud-metadata addresses are always refused, re-checked on every redirect. Only GET and HEAD are sent, so a page cannot be made to submit data. Registered test environments stay reachable whatever the mode. Web text is labelled untrusted and the prompt forbids sending code or ticket content to a site. A browser's per-request DNS check narrows, but does not close, the rebinding window; `web_fetch` pins the vetted address.
+- **Code intelligence**, always on and read-only safe: `git_log`, `git_show`, `git_blame`, `read_many_files`, `outline`.
+- **`explore`**: delegates a search to a read-only sub-agent with its own context and returns only its answer. Turn off with `AGENT_EXPLORE=0`.
+
+Workers sit on a private Docker network, so `run_command` (curl, package managers) can still reach the internet if the network allows it; the web policy governs the web tools, not a shell. Use the project's tool preset (`no-shell` or `read-only`) when that matters.
+
+### What an agent can ask for (`request_capability`)
+
+Besides repositories (their own flow) and context (`request_context`), an agent that cannot finish can ask the platform for: **web hosts** to read, **more steps or minutes**, a **credential** by name, an **MCP tool server** that is switched off, a **bigger worker** (memory, CPUs), or a **person's approval** before a risky action. It ends its turn with an `agent-capability` block; the platform validates it and decides, then runs the job again with a note saying what was granted or refused.
+
+- **Who decides:** a rule the operator set (`AGENT_AUTO_APPROVE`, default `budget`, only within fixed limits: +100 steps, +60 minutes, 4 GB, 2 CPUs; `web_host` can be added), or a person on the `/requests` page. Credentials, tool servers and approvals are never automatic. Autonomous jobs never wait: anything that needs a person is refused on the spot and the agent carries on with what it has.
+- **Durations:** a decision lasts for the job, a week or the project (approvals, budget and resources are always for one job). Grants can be revoked.
+- **Credentials:** only names in `AGENT_REQUESTABLE_SECRETS`, with the value read from the controller's environment. An approved credential is an environment variable in that job's worker and is visible to commands it runs, so approve it only for jobs you trust; it never appears in the prompt.
+- **Web:** approving hosts gives that job allowlist-mode web access even when the global mode is `off`.
+- **Hard ceilings:** 200 steps, 120 minutes, 8 GB, 4 CPUs and 8 hosts per request, whoever approves.
+
+### The dashboard and where settings live
+
+The sidebar has a few plain sections: **Assistant** and **Jobs**; **Work** (Reviews, Activity); **Context** (Knowledge, Environments); **Inbox** (repository access, agent requests and people asking to sign in, one entry for admins); **Setup** (Integrations, Projects, Project rules, Settings); **Admin** (People). AI routing and scoped settings are tabs of Project rules. Integrations is one hub with tabs for connections, AI providers, notifications, knowledge connectors, extensions and MCP servers; each card says what it gives agents, whether it works, and the one thing to do next.
+
+Settings live in four places, each for one kind of thing:
+- **Settings page** (platform behaviour: web access, approvals, assistant, orchestrator, limits): a typed registry, stored in the database with an audit trail, resolved project, then global, then the environment variable, then the built-in default. The page shows where each value comes from. Environment variables keep working as the defaults. Rule of thumb: if it is about how agents behave everywhere or per project, it is here.
+- **Integration settings** (credentials, endpoints, default model): on each integration, from its manifest. Anything the plugin can list (models, projects) is a searchable select with a "type a value" fallback, and settings a model does not support are hidden or marked "not confirmed".
+- **Project policies, rules and scoped settings**: per project, repository, board or epic.
+- **Environments and knowledge**: their own pages; agents read them and write to them by default.
+
+### Agents are ready by default
+
+Every agent gets the platform tool server without any setup: knowledge search, read and write (an automatic "Project notes" source per project and "Team knowledge" for the organisation), memory, environments and tickets. Reading and the job's own ticket are free. Anything sensitive (creating tickets, commenting on other tickets, writing to the organisation-wide source or to plugin sources) answers `needs_approval`, and the agent asks with a `request_capability` of kind `action`; a person decides on the Inbox, for the job, a week or the project.
 
 ### Tools, tool styles and harnesses
 
@@ -843,6 +920,13 @@ the field named. A plugin is code that runs inside the
 controller with its privileges, so only install code you trust. With `PLUGINS_INSTALL_ENABLED=true` (and `PLUGINS_DIR`)
 an administrator can also install and remove plugins on the Plugins page: https only, at most 2 MB, and the SHA-256 the
 administrator enters must match the downloaded file *before* it is executed. A new plugin starts **disabled**.
+
+**Writing plugins:**
+- Full guide (kinds, lifecycle, security model, knowledge and extension plugins, installing, testing, troubleshooting): [`docs/PLUGINS.md`](docs/PLUGINS.md)
+- Example harness: [`examples/plugins/harness-reviewer`](examples/plugins/harness-reviewer)
+- Example knowledge, index mode (local `.md` folder): [`examples/plugins/knowledge-markdown-folder`](examples/plugins/knowledge-markdown-folder)
+- Example knowledge, live mode (JSON wiki search): [`examples/plugins/knowledge-http-wiki`](examples/plugins/knowledge-http-wiki)
+- Example extension (tool, panel, events, prompt context, network): [`examples/plugins/extension-deploy-notes`](examples/plugins/extension-deploy-notes)
 
 ## GitHub App Manifest flow
 

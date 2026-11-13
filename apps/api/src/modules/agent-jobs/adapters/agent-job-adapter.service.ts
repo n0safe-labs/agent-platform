@@ -9,9 +9,10 @@ export type AgentJobTriggerView =
     | 'retry'
     | 'mention'
     | 'pull_request'
-    | 'sub_agent';
+    | 'sub_agent'
+    | 'ci_fix';
 
-export type AgentRoleView = 'issue_solver' | 'code_reviewer' | 'issue_triage';
+export type AgentRoleView = 'issue_solver' | 'code_reviewer' | 'issue_triage' | 'qa_tester' | 'investigator';
 
 export type AgentJobCleanupStateView = 'pending' | 'in_progress' | 'done' | 'failed';
 
@@ -27,7 +28,7 @@ export interface AgentJobView {
     trigger: AgentJobTriggerView;
     triggerActor: string | null;
     role: AgentRoleView;
-    targetType: 'issue' | 'pull_request';
+    targetType: 'issue' | 'pull_request' | 'release' | 'commits' | 'repository' | 'diff' | 'text' | 'task';
     parentJobId: string | null;
     repositoryFullName: string;
     sourcePlugin: string;

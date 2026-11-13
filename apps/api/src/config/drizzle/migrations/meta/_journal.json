@@ -148,6 +148,83 @@
       "when": 1794361000000,
       "tag": "0020_shared_context",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1794362000000,
+      "tag": "0021_environments",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1794363000000,
+      "tag": "0022_capabilities",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1794364000000,
+      "tag": "0023_knowledge",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1794365000000,
+      "tag": "0024_extensions",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1794366000000,
+      "tag": "0025_open_contexts",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1794367000000,
+      "tag": "0026_assistant",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1794368000000,
+      "tag": "0027_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1794369000000,
+      "tag": "0028_agent_authored_knowledge",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1794370000000,
+      "tag": "0029_assistant_tool_cards",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1794371000000,
+      "tag": "0030_ci_fix_trigger",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1794372000000,
+      "tag": "0031_assistant_features",
+      "breakpoints": true
     }
   ]
 }

@@ -200,4 +200,15 @@ export class McpService {
         const rows = await this.servers.listEnabled();
         return rows.map((row) => ({ name: row.name, url: row.url, token: this.tokenOf(row) }));
     }
+
+    /** Servers that exist but are switched off: an agent may ask to use one, and a person decides. */
+    async requestableNames(): Promise<string[]> {
+        return (await this.servers.list()).filter((row) => !row.enabled).map((row) => row.name);
+    }
+
+    /** Named servers with decrypted tokens, whether or not they are on by default (only after a person approved the request). */
+    async namedForWorkers(names: readonly string[]): Promise<Array<{ name: string; url: string; token: string | null }>> {
+        if (!names.length) return [];
+        return (await this.servers.list()).filter((row) => names.includes(row.name)).map((row) => ({ name: row.name, url: row.url, token: this.tokenOf(row) }));
+    }
 }

@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createTools, WRITE_TOOLS } from './tools.mjs';
-import { STYLE_NAMES, parseToolList, styleTools } from './tool-styles.mjs';
+import { STYLES, STYLE_NAMES, parseToolList, styleTools } from './tool-styles.mjs';
+const STYLES_HAS = (style, tool) => Object.hasOwn(STYLES[style], tool);
 
 // A login shell reads the user's own profile (which may change directory or print): the tests must not depend on it.
 const env = { PATH: process.env.PATH, HOME: tmpdir() };
@@ -112,4 +113,145 @@ test('styles rename the tools and their arguments, and map calls back to the con
     const plain = createTools({ env, root });
     assert.equal(styleTools(plain, 'native'), plain);
     assert.equal(styleTools(plain, 'nonsense'), plain);
+    // Platform tools such as request_capability are not renamed by any style.
+    for (const style of STYLE_NAMES) assert.equal(STYLES_HAS(style, 'request_capability'), false);
+});
+
+// ---- code intelligence -----------------------------------------------------------------------------------------------
+
+import { outlineLanguage, outlineSource, validRev } from './tools.mjs';
+
+async function history() {
+    const root = await repo();
+    await writeFile(path.join(root, 'src', 'a.ts'), 'export const a = 1;\nexport const b = 2;\n');
+    execFileSync('git', ['-c', 'user.email=a@b.c', '-c', 'user.name=Tester', 'commit', '-q', '-am', 'second change'], { cwd: root });
+    return root;
+}
+
+test('git_log shows the history, for a path, with limit and since', async () => {
+    const tools = createTools({ env, root: await history(), readOnly: true });
+    const all = await tools.call('git_log', '{}');
+    assert.equal(all.ok, true);
+    assert.match(all.output, /second change/);
+    assert.match(all.output, /files/);
+    const limited = await tools.call('git_log', JSON.stringify({ limit: 1 }));
+    assert.equal(limited.output.trim().split('\n').length, 1);
+    assert.match((await tools.call('git_log', JSON.stringify({ path: 'src/a.ts' }))).output, /second change/);
+    assert.doesNotMatch((await tools.call('git_log', JSON.stringify({ path: 'README.md' }))).output, /second change/);
+    assert.equal((await tools.call('git_log', JSON.stringify({ since: '2 weeks ago' }))).ok, true);
+    assert.match((await tools.call('git_log', JSON.stringify({ since: '1999-01-01' }))).output, /second change/);
+    assert.equal((await tools.call('git_log', JSON.stringify({ limit: 31 }))).ok, false);
+    assert.equal((await tools.call('git_log', JSON.stringify({ limit: 'x' }))).ok, false);
+    assert.equal((await tools.call('git_log', JSON.stringify({ since: '--output=/tmp/x' }))).ok, false);
+    assert.equal((await tools.call('git_log', JSON.stringify({ path: '../../etc' }))).ok, false);
+    assert.equal((await tools.call('git_log', JSON.stringify({ path: '.git/config' }))).ok, false);
+});
+
+test('git_show gives stat and patch and refuses anything that could be an option', async () => {
+    const tools = createTools({ env, root: await history(), readOnly: true });
+    const shown = await tools.call('git_show', JSON.stringify({ rev: 'HEAD' }));
+    assert.equal(shown.ok, true);
+    assert.match(shown.output, /second change/);
+    assert.match(shown.output, /src\/a\.ts \| 1 \+/);
+    assert.match(shown.output, /\+export const b = 2;/);
+    assert.match((await tools.call('git_show', JSON.stringify({ rev: 'HEAD~1', path: 'README.md' }))).output, /# hi/);
+    for (const rev of ['--output=/tmp/pwned', '-p', '', 'HEAD; ls', 'HEAD:src/a.ts', 'a..b', 'HEAD$(id)', '--help']) {
+        const refused = await tools.call('git_show', JSON.stringify({ rev }));
+        assert.equal(refused.ok, false, rev);
+    }
+    assert.equal((await tools.call('git_show', JSON.stringify({ rev: 'nosuchrev' }))).ok, false);
+    assert.equal(validRev('v1.2.3-rc+1'), true);
+    assert.equal(validRev('feature/x@{1}'), false);
+    assert.equal(validRev('origin/main~2^'), true);
+    assert.equal(validRev(undefined), false);
+});
+
+test('git_blame blames a range and validates numbers and paths', async () => {
+    const tools = createTools({ env, root: await history(), readOnly: true });
+    const blamed = await tools.call('git_blame', JSON.stringify({ path: 'src/a.ts', start: 2, end: 2 }));
+    assert.equal(blamed.ok, true);
+    assert.match(blamed.output, /Tester/);
+    assert.match(blamed.output, /export const b = 2;/);
+    assert.equal(blamed.output.trim().split('\n').length, 1);
+    assert.equal((await tools.call('git_blame', JSON.stringify({ path: 'src/a.ts' }))).output.trim().split('\n').length, 2);
+    for (const args of [{ path: 'src/a.ts', start: 0 }, { path: 'src/a.ts', start: 3, end: 1 }, { path: 'src/a.ts', start: 1, end: 900 }, { path: 'src/a.ts', start: '1' }, { path: 'src' }, { path: 'nope.ts' }, { path: '/etc/passwd' }, { path: '-L1,2' }]) {
+        assert.equal((await tools.call('git_blame', JSON.stringify(args))).ok, false, JSON.stringify(args));
+    }
+});
+
+test('read_many_files reads several files, cuts each, and reports the ones it cannot read', async () => {
+    const root = await repo();
+    await writeFile(path.join(root, 'big.txt'), 'x'.repeat(10_000));
+    await writeFile(path.join(root, 'bin.dat'), Buffer.from([1, 2, 0, 3]));
+    const tools = createTools({ env, root, readOnly: true });
+    const out = await tools.call('read_many_files', JSON.stringify({ paths: ['README.md', 'src/a.ts', 'big.txt', 'bin.dat', 'missing.md', '../outside', '.git/config', 'src'], max_chars_each: 500 }));
+    assert.equal(out.ok, true);
+    assert.match(out.output, /=== README\.md ===\n# hi/);
+    assert.match(out.output, /=== src\/a\.ts ===\nexport const a = 1;/);
+    assert.match(out.output, /cut at 500 characters of 10000 bytes/);
+    assert.match(out.output, /=== bin\.dat ===\n\[Binary file\]/);
+    assert.match(out.output, /=== missing\.md ===\n\[No such file\]/);
+    assert.match(out.output, /=== \.\.\/outside ===\n\[Path is outside the workspace\]/);
+    assert.match(out.output, /=== \.git\/config ===\n\[The \.git directory is off limits\]/);
+    assert.match(out.output, /=== src ===\n\[Not a file\]/);
+    assert.equal((await tools.call('read_many_files', JSON.stringify({ paths: Array(13).fill('README.md') }))).ok, false);
+    assert.equal((await tools.call('read_many_files', JSON.stringify({ paths: [] }))).ok, false);
+    assert.equal((await tools.call('read_many_files', JSON.stringify({ paths: 'README.md' }))).ok, false);
+    assert.equal((await tools.call('read_many_files', JSON.stringify({ paths: ['README.md'], max_chars_each: 5 }))).ok, false);
+});
+
+const SAMPLES = {
+    ts: ['export class Store extends Base {\n  private items = [];\n  async load(id: string): Promise<void> {\n    if (id) {\n    }\n  }\n  static create() {\n  }\n}\nexport async function main() {}\nexport const handler = async (req, res) => {};\nconst helper = (a) => a;\nexport interface Opts { a: number }\nexport type Id = string;\nexport const LIMIT = 5;\nfunction* gen() {}\n', ['class Store', 'method load', 'method create', 'function main', 'function handler', 'function helper', 'type Opts', 'type Id', 'export LIMIT', 'function gen']],
+    py: ['import os\n\nclass Repo(Base):\n    def get(self, id):\n        pass\n\nasync def fetch():\n    pass\n', ['class Repo', 'function get', 'function fetch']],
+    go: ['package x\n\ntype Server struct {\n}\n\ntype Handler interface {\n}\n\nfunc (s *Server) Start() error {\n}\n\nfunc main() {\n}\n', ['type Server', 'type Handler', 'function Start', 'function main']],
+    java: ['public class Foo {\n    private static final int X = 1;\n    public void run(String a) {\n    }\n    protected static <T> List<T> all() {\n    }\n}\ninterface Bar {}\n', ['class Foo', 'function run', 'function all', 'class Bar']],
+    cs: ['namespace N {\n  public sealed class Svc {\n    public async Task<int> RunAsync(int a) {\n    }\n  }\n}\n', ['class Svc', 'function RunAsync']],
+    rb: ['module Api\n  class User\n    def self.find(id)\n    end\n    def save!\n    end\n  end\nend\n', ['class Api', 'class User', 'function self.find', 'function save!']],
+    rs: ['pub struct Cfg {\n}\nimpl Cfg {\n    pub async fn load() {}\n    fn helper(&self) {}\n}\npub(crate) trait Run {}\n', ['type Cfg', 'impl Cfg', 'function load', 'function helper', 'type Run']],
+    php: ['<?php\nabstract class Ctl {\n  public static function index() {}\n  private function x() {}\n}\ninterface I {}\nfunction top() {}\n', ['class Ctl', 'function index', 'function x', 'class I', 'function top']],
+};
+
+test('outlineSource finds symbols with line numbers in each language', () => {
+    for (const [ext, [source, expected]] of Object.entries(SAMPLES)) {
+        const language = outlineLanguage(`file.${ext}`);
+        assert.ok(language, ext);
+        const found = outlineSource(source, language).map((symbol) => `${symbol.kind} ${symbol.name}`);
+        assert.deepEqual(found, expected, ext);
+    }
+    assert.equal(outlineSource('class A {\n}\nfunction f() {}', 'js')[1].line, 3);
+    assert.equal(outlineLanguage('x.md'), null);
+    assert.equal(outlineLanguage('x.tsx'), 'js');
+    assert.deepEqual(outlineSource('if (x) {\n}\nwhile (y) {\n}\n', 'js'), []);
+});
+
+test('outline tool reads a file inside the workspace only', async () => {
+    const root = await repo();
+    await writeFile(path.join(root, 'src', 'b.py'), 'class A:\n    def m(self):\n        pass\n');
+    const tools = createTools({ env, root, readOnly: true });
+    const out = await tools.call('outline', JSON.stringify({ path: 'src/b.py' }));
+    assert.equal(out.ok, true);
+    assert.match(out.output, /^src\/b\.py \(4 lines\)\n1: class A\n2: {5}function m/);
+    assert.match((await tools.call('outline', JSON.stringify({ path: 'README.md' }))).output, /No outline for this file type/);
+    assert.equal((await tools.call('outline', JSON.stringify({ path: '../x.py' }))).ok, false);
+    assert.equal((await tools.call('outline', JSON.stringify({ path: 'src' }))).ok, false);
+    assert.match((await tools.call('outline', JSON.stringify({ path: 'src/a.ts' }))).output, /export LIMIT|function|export a/);
+});
+
+test('the code intelligence tools are read-only tools: offered in read-only runs and to a narrowed toolbox', () => {
+    const names = ['git_log', 'git_show', 'git_blame', 'read_many_files', 'outline'];
+    const readOnly = createTools({ env, root: tmpdir(), readOnly: true });
+    for (const name of names) assert.ok(readOnly.names.includes(name), name);
+    assert.ok(!WRITE_TOOLS.some((name) => names.includes(name)));
+    const narrowed = createTools({ env, root: tmpdir(), enabled: ['outline', 'read_file'] });
+    assert.deepEqual([...narrowed.names].sort(), ['outline', 'read_file']);
+    // Unknown names in a style stay as they are.
+    assert.ok(styleTools(readOnly, 'claude').names.includes('git_blame'));
+});
+
+import { commandEnv as grantedCommandEnv } from './tools.mjs';
+test('commands see an approved credential and nothing else secret', () => {
+    const env = grantedCommandEnv({ PATH: '/bin', OPENAI_API_KEY: 'sk-x', NPM_TOKEN: 'abc', AGENT_GRANTED_SECRETS: 'NPM_TOKEN, AGENT_HOST_TOKEN, MISSING', AGENT_HOST_TOKEN: 'h' });
+    assert.equal(env.NPM_TOKEN, 'abc');
+    assert.equal(env.OPENAI_API_KEY, undefined);
+    assert.equal(env.AGENT_HOST_TOKEN, undefined);
 });

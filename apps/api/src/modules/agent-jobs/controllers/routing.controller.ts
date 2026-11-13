@@ -12,6 +12,8 @@ import { describeRule } from '../policy/routing';
 import { AgentProviderRulesRepository, type AgentProviderRule, type AgentProviderRuleInput } from '../repositories/agent-provider-rules.repository';
 import { BindingService } from '../services/binding.service';
 
+import type { AgentRole } from '../utils/roles';
+
 type RuleBody = {
     name: string;
     enabled: boolean;
@@ -19,7 +21,7 @@ type RuleBody = {
     scopePattern: string | null;
     codePlugin: string | null;
     repositoryPattern: string | null;
-    roles: Array<'issue_solver' | 'code_reviewer' | 'issue_triage'>;
+    roles: AgentRole[];
     kinds: Array<'issue' | 'pull_request'>;
     labels: string[];
     agentProvider: string;

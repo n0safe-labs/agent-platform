@@ -1,10 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { MAX_COMMENTS_PER_JOB, MAX_MESSAGES_PER_JOB, type AgentComment, type AgentMessage, type MemoryNote, type WorkClaim } from '@agent-platform/api-contracts';
+import { MAX_COMMENTS_PER_JOB, MAX_ENVIRONMENTS_PER_JOB, MAX_ENVIRONMENT_REQUESTS_PER_JOB, MAX_MESSAGES_PER_JOB, type AgentComment, type AgentMessage, type EnvironmentNote, type EnvironmentRequestNote, type MemoryNote, type WorkClaim } from '@agent-platform/api-contracts';
 import type { AgentJob } from '@/config/drizzle/schema';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { AgentCoordinationRepository } from '../repositories/agent-coordination.repository';
 import { AgentJobsRepository } from '../repositories/agent-jobs.repository';
 import { AgentJobEventsService } from './agent-job-events.service';
+import { EnvironmentsService } from './environments.service';
+import { UsageService } from '@/modules/extensions/usage.service';
 import { FollowUpService } from './follow-up.service';
 import { SharedMemoryService, projectScope } from './shared-memory.service';
 
@@ -17,6 +19,7 @@ import { SharedMemoryService, projectScope } from './shared-memory.service';
 export class AgentSideEffectsService {
     private readonly logger = new Logger(AgentSideEffectsService.name);
     private readonly comments = new Map<string, Set<string>>();
+    private readonly environmentCounts = new Map<string, { notes: number; requests: number }>();
 
     constructor(
         private readonly followUp: FollowUpService,
@@ -24,15 +27,21 @@ export class AgentSideEffectsService {
         private readonly coordination: AgentCoordinationRepository,
         private readonly jobs: AgentJobsRepository,
         private readonly events: AgentJobEventsService,
+        private readonly environments: EnvironmentsService,
+        private readonly usage: UsageService,
     ) {}
 
     /** Dispatches one `agent.<type>` event the worker just recorded. Unknown types are ignored. */
     async handle(job: AgentJob, type: string, payload: Record<string, unknown> | undefined): Promise<void> {
         try {
+            // Which agent features are really used: the ledger behind the dashboard's usage table.
+            void this.usage.record(({ comment: 'post_comment', remember: 'remember', claim: 'declare_work', message: 'message_agents', environment: 'register_environment', environment_request: 'request_environment' } as Record<string, string>)[type] ?? `agent_${type}`, job);
             if (type === 'comment') await this.comment(job, payload?.comment as AgentComment);
             else if (type === 'remember') await this.remember(job, payload?.note as MemoryNote);
             else if (type === 'claim') await this.claim(job, payload?.claim as WorkClaim);
             else if (type === 'message') await this.message(job, payload?.message as AgentMessage);
+            else if (type === 'environment') await this.environment(job, payload?.environment as EnvironmentNote);
+            else if (type === 'environment_request') await this.environmentRequest(job, payload?.request as EnvironmentRequestNote);
         } catch (error) {
             this.logger.warn(`Side effect "${type}" of job ${job.id} failed: ${sanitizeError(error)}`);
         }
@@ -41,6 +50,7 @@ export class AgentSideEffectsService {
     /** The job ended (any way): its claims stop counting and its comment budget is forgotten. */
     async finished(job: Pick<AgentJob, 'id'>): Promise<void> {
         this.comments.delete(job.id);
+        this.environmentCounts.delete(job.id);
         await this.coordination.releaseForJob(job.id).catch(() => undefined);
     }
 
@@ -94,5 +104,39 @@ export class AgentSideEffectsService {
         }
         await this.coordination.createMessage({ fromJobId: job.id, toJobId: message.to === 'all' ? null : message.to, scope: projectScope(job), kind: message.kind, body: message.body, source: 'agent' });
         await this.events.record(job.id, 'agent.message_sent', { message: `Told ${message.to === 'all' ? 'the other agents in this project' : 'another agent'}: ${message.body.slice(0, 120)}`, payload: { to: message.to } });
+    }
+
+    private counts(job: AgentJob) {
+        const counts = this.environmentCounts.get(job.id) ?? { notes: 0, requests: 0 };
+        this.environmentCounts.set(job.id, counts);
+        return counts;
+    }
+
+    private async environment(job: AgentJob, note: EnvironmentNote | undefined): Promise<void> {
+        if (!note) return;
+        const counts = this.counts(job);
+        if (counts.notes >= MAX_ENVIRONMENTS_PER_JOB) {
+            await this.events.record(job.id, 'agent.environment_refused', { level: 'warn', message: `Environment "${note.name}" not recorded: at most ${MAX_ENVIRONMENTS_PER_JOB} per run` });
+            return;
+        }
+        counts.notes += 1;
+        const result = await this.environments.recordFromAgent(job, note);
+        await this.events.record(job.id, result.stored ? 'agent.environment_recorded' : 'agent.environment_refused', {
+            level: result.stored ? 'info' : 'warn',
+            message: result.stored ? `${result.updated ? 'Updated' : 'Noted'} the ${note.kind} environment “${note.name}” (${note.baseUrl}); a person still has to confirm it` : `Environment “${note.name}” not recorded: ${result.reason}`,
+            payload: { name: note.name, kind: note.kind, baseUrl: note.baseUrl },
+        });
+    }
+
+    private async environmentRequest(job: AgentJob, note: EnvironmentRequestNote | undefined): Promise<void> {
+        if (!note) return;
+        const counts = this.counts(job);
+        if (counts.requests >= MAX_ENVIRONMENT_REQUESTS_PER_JOB) {
+            await this.events.record(job.id, 'agent.environment_refused', { level: 'warn', message: `Environment request not recorded: at most ${MAX_ENVIRONMENT_REQUESTS_PER_JOB} per run` });
+            return;
+        }
+        counts.requests += 1;
+        await this.environments.requestFromAgent(job, note);
+        await this.events.record(job.id, 'agent.environment_requested', { message: `Asked the team for an environment: ${note.need}`, payload: { need: note.need, reason: note.reason } });
     }
 }

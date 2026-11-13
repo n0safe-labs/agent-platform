@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync } from 'fs';
 import { join, resolve } from 'path';
 import { pathToFileURL } from 'url';
-import { definePlatform, defineHarness, isAgentProvider, isHarness, isNotifier, isPlatform, parseManifest, type AnyPlugin } from '@agent-platform/plugin-sdk';
+import { definePlatform, defineHarness, defineKnowledge, defineExtension, isAgentProvider, isExtension, isHarness, isKnowledge, isNotifier, isPlatform, parseManifest, type AnyPlugin } from '@agent-platform/plugin-sdk';
 
 export interface LoadedPlugin {
     plugin: AnyPlugin;
@@ -28,10 +28,12 @@ export async function loadPluginFolder(folder: string): Promise<LoadedPlugin> {
     if (!plugin || typeof plugin !== 'object' || !('manifest' in plugin)) throw new Error('The module does not default-export a plugin');
     const candidate = plugin as AnyPlugin;
     parseManifest(candidate.manifest);
-    if (!isPlatform(candidate) && !isAgentProvider(candidate) && !isNotifier(candidate) && !isHarness(candidate)) throw new Error('Unknown plugin kind');
+    if (!isPlatform(candidate) && !isAgentProvider(candidate) && !isNotifier(candidate) && !isHarness(candidate) && !isKnowledge(candidate) && !isExtension(candidate)) throw new Error('Unknown plugin kind');
     // A platform's facets must match what its manifest promises; say so at load time, not when a job hits it.
     if (isPlatform(candidate)) definePlatform(candidate);
     if (isHarness(candidate)) defineHarness(candidate);
+    if (isKnowledge(candidate)) defineKnowledge(candidate);
+    if (isExtension(candidate)) defineExtension(candidate);
     return { plugin: candidate, source: entry, folder };
 }
 

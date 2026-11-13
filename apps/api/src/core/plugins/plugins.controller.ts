@@ -5,6 +5,7 @@ import { isAgentProvider, isNotifier, isPlatform, type AnyPlugin, type ProviderC
 import { RequireRole } from '@/core/auth/decorators';
 import { actorLabel } from '@/core/auth/principal';
 import { PlatformEventsService } from '@/core/events/platform-events.service';
+import { FieldOptionsCache, resolveFieldOptions } from './field-options';
 import { PluginConfigService } from './plugin-config.service';
 import { PluginInstallerService } from './plugin-installer.service';
 import { PluginRegistry } from './plugin-registry.service';
@@ -17,6 +18,7 @@ const CHECK_TIMEOUT_MS = 10_000;
 @Controller()
 export class PluginsController {
     private readonly readiness = new Map<string, { at: number; check: ProviderCheck }>();
+    private readonly optionLists = new FieldOptionsCache();
 
     constructor(
         private readonly registry: PluginRegistry,
@@ -66,6 +68,12 @@ export class PluginsController {
         };
     }
 
+    /** What is remembered about a plugin (readiness, listed values) is stale once its settings change. */
+    private forget(id: string): void {
+        this.readiness.delete(id);
+        this.optionLists.forget(id);
+    }
+
     /** Provider readiness, cached briefly: a health check may call the network. */
     private async readinessOf(id: string): Promise<ProviderCheck> {
         const cached = this.readiness.get(id);
@@ -100,7 +108,7 @@ export class PluginsController {
         return implement(pluginsContract.configure).handler(async ({ input }) => {
             const plugin = this.require(input.pluginId);
             await this.configs.save(plugin.manifest, input.values, actorLabel());
-            this.readiness.delete(plugin.manifest.id);
+            this.forget(plugin.manifest.id);
             this.events.emit('plugins', plugin.manifest.id);
             return { plugin: await this.describe(plugin) };
         });
@@ -122,7 +130,7 @@ export class PluginsController {
             const plugin = this.require(input.pluginId);
             if (isPlatform(plugin) && !input.enabled) await this.assertNotLastSignIn(plugin.manifest.id, 'disabling');
             await this.configs.setEnabled(plugin.manifest, input.enabled, actorLabel());
-            this.readiness.delete(plugin.manifest.id);
+            this.forget(plugin.manifest.id);
             this.events.emit('plugins', plugin.manifest.id);
             return { plugin: await this.describe(plugin) };
         });
@@ -134,7 +142,7 @@ export class PluginsController {
         return implement(pluginsContract.clearSecret).handler(async ({ input }) => {
             const plugin = this.require(input.pluginId);
             await this.configs.clearSecret(plugin.manifest, input.key, actorLabel());
-            this.readiness.delete(plugin.manifest.id);
+            this.forget(plugin.manifest.id);
             this.events.emit('plugins', plugin.manifest.id);
             return { plugin: await this.describe(plugin) };
         });
@@ -151,7 +159,7 @@ export class PluginsController {
                 return { ready: result.ready, detail: result.detail, models: [] };
             }
             if (!isAgentProvider(plugin)) throw new BadRequestException('Only agent providers and notifiers can be tested here');
-            this.readiness.delete(input.pluginId);
+            this.forget(input.pluginId);
             const check = await this.readinessOf(input.pluginId);
             return { ready: check.ready, detail: check.detail, models: check.models ?? [] };
         });
@@ -171,7 +179,7 @@ export class PluginsController {
     uninstall() {
         return implement(pluginsContract.uninstall).handler(async ({ input }) => {
             await this.installer.uninstall(input.pluginId, actorLabel());
-            this.readiness.delete(input.pluginId);
+            this.forget(input.pluginId);
             return { removed: true };
         });
     }
@@ -186,6 +194,22 @@ export class PluginsController {
                 // An empty list on its own looks like "no models": say what went wrong, so the policy form can too.
                 return { models: [], error: error instanceof Error ? error.message : 'Could not list the models' };
             }
+        });
+    }
+
+    @RequireRole('admin')
+    @Implement(pluginsContract.fieldOptions)
+    fieldOptions() {
+        return implement(pluginsContract.fieldOptions).handler(async ({ input }) => {
+            const plugin = this.require(input.pluginId);
+            // A failure comes back as text, not as an HTTP error: the form shows it with a Retry and a way to type the value.
+            return await this.optionLists.get(input.pluginId, input.key, input.query, async () => {
+                try {
+                    return await resolveFieldOptions(plugin, await this.registry.context(input.pluginId), input.key, input.query);
+                } catch (error) {
+                    return { options: [], error: error instanceof Error ? error.message : 'Could not list the values' };
+                }
+            });
         });
     }
 

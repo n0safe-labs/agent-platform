@@ -1,17 +1,19 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { mkdir, mkdtemp, rm } from 'fs/promises';
 import { join } from 'path';
 import { EnvService } from '@/config/env/env.module';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { GitError, gitText, runGit } from '@/core/git/git-runner';
-import type { AgentJob } from '../repositories/agent-jobs.repository';
+import { AgentJobsRepository, type AgentJob } from '../repositories/agent-jobs.repository';
 import type { AgentRepositoryConfig } from '../repositories/agent-repository-configs.repository';
 import { parseRawDiff, summarizeChanges, validateChangeSet, type ChangedFile } from '../utils/artifact';
 import { pathRulesOf, violations } from '../policy/paths';
 import { AgentWorkspaceService, type SeededCheckout } from './agent-workspace.service';
 import { CodeGateways, WorkGateways, type RepoAccess } from './repository-gateway';
 import { FollowUpService, jobMarker } from './follow-up.service';
+import { EnvironmentsService } from './environments.service';
+import { parseTestReport, renderTestReport, stripTestReportBlocks } from '../utils/environments';
 import { REVIEW_CHECK_NAME, parseReviewFindings, renderReviewSummary, reviewConclusion, stripReviewBlocks } from '../utils/review-findings';
 
 export { jobMarker };
@@ -32,6 +34,8 @@ interface PublishTarget {
     baseSha: string;
     baseRef: string;
     hint: number | null;
+    /** An existing branch of the job's chain: pushed to (never recreated), and the checkout fetches it instead of `baseRef`. */
+    branch?: string;
 }
 
 export interface ExtraPublication {
@@ -85,6 +89,8 @@ export class AgentPublicationService {
         private readonly work: WorkGateways,
         private readonly followUp: FollowUpService,
         private readonly registry: PluginRegistry,
+        private readonly environments: EnvironmentsService,
+        @Optional() private readonly jobsRepository?: AgentJobsRepository,
     ) {}
 
     /** How the work item is written for people reading the pull request: `#7` in its own repository, the platform's own form elsewhere. */
@@ -99,11 +105,31 @@ export class AgentPublicationService {
         return job.codePlugin === job.sourcePlugin ? (config?.useInstallationId ?? null) : null;
     }
 
+    /**
+     * The branch a follow-up pushes to: a `ci_fix` job (or any job based on an `agent/` branch) continues its PARENT's branch
+     * and pull request instead of opening new ones. Null for every other job.
+     */
+    private async reusedBranch(job: AgentJob): Promise<string | null> {
+        const baseIsAgentBranch = typeof job.baseRef === 'string' && job.baseRef.startsWith('agent/');
+        if (job.trigger !== 'ci_fix' && !baseIsAgentBranch) return null;
+        const parent = job.parentJobId ? await this.jobsRepository?.findById(job.parentJobId).catch(() => null) : null;
+        if (parent?.branchName && parent.repositoryFullName === job.repositoryFullName && (job.trigger === 'ci_fix' || parent.branchName === job.baseRef)) return parent.branchName;
+        // The parent never recorded its branch (or is gone): the branch the job was seeded from is still the pull request's head.
+        return job.trigger === 'ci_fix' && baseIsAgentBranch ? job.baseRef : null;
+    }
+
     async publish(input: PublishInput): Promise<PublishResult> {
         const { job, config } = input;
         const installationId = this.codeHint(job, config);
 
-        // Reviewers and triage never write code: they only report.
+        // What a test run found is kept for the dashboard and the next run, whoever published it.
+        const testReport = parseTestReport(input.resultSummary);
+        if (testReport) await this.environments.recordRun(job, testReport).catch(() => undefined);
+
+        // Reviewers, testers and triage never write code: they only report.
+        // An investigator answers a question: its answer is the report, with or without a test report or findings. A read-only job with no ticket
+        // to post on (a pasted diff, a document, a task) reports on the job page the same way.
+        if (job.role === 'qa_tester' || job.role === 'investigator' || (job.role === 'code_reviewer' && job.targetType !== 'pull_request' && job.targetType !== 'issue')) return await this.publishReport(input, installationId);
         if (job.role === 'code_reviewer') return await this.publishReview(input, installationId);
         if (job.role !== 'issue_solver') {
             return await this.reportOnly(input, installationId);
@@ -137,8 +163,10 @@ export class AgentPublicationService {
                 return { published: false, skippedReason: 'agent produced no changes', extra };
             }
 
-            const base = job.baseRef || config?.baseBranch || 'main';
-            const target: PublishTarget = { codePlugin: job.codePlugin, repository: job.repositoryFullName, baseSha: job.baseSha, baseRef: base, hint: installationId };
+            const reuse = await this.reusedBranch(job);
+            // The pull request's own base is the repository's, not the branch being continued.
+            const base = (reuse ? config?.baseBranch : job.baseRef || config?.baseBranch) || 'main';
+            const target: PublishTarget = { codePlugin: job.codePlugin, repository: job.repositoryFullName, baseSha: job.baseSha, baseRef: base, hint: installationId, ...(reuse ? { branch: reuse } : {}) };
             const applied = await this.applyValidateAndPush(job, config, target, patch, input.resultSummary);
             if (!applied.ok) return { ...applied.result, extra };
 
@@ -217,6 +245,40 @@ export class AgentPublicationService {
         try {
             await this.comment(input.job, installationId, input.resultSummary);
             return { published: false, skippedReason: `${input.job.role} reports by comment only` };
+        } catch (error) {
+            return { published: false, error: sanitizeError(error), errorKind: 'publication_failure' };
+        }
+    }
+
+    /**
+     * The deliverable of a test run, or of a review of a release or a list of commits: a report. On a pull request it is a
+     * normal review that also carries the test results; elsewhere it is a comment on the ticket it was asked to report on, and
+     * with no ticket at all it lives on the job page (the result summary), which is where the person who asked will look.
+     */
+    private async publishReport(input: PublishInput, installationId: number | null): Promise<PublishResult> {
+        const { job } = input;
+        const testReport = parseTestReport(input.resultSummary);
+        const parsed = parseReviewFindings(input.resultSummary);
+        const narrative = stripTestReportBlocks(stripReviewBlocks(input.resultSummary ?? ''));
+        const { botName } = await this.identity(job.sourcePlugin);
+        const findings = parsed.findings;
+        // An investigation is an answer, not a review: without findings it is not headed "Review by ..., no problems found".
+        const answerOnly = job.role === 'investigator' && !findings.length && !parsed.problems.length;
+        const body = [
+            answerOnly ? [parsed.summary, narrative].filter(Boolean).join('\n\n') : renderReviewSummary({ botName, summary: [parsed.summary, narrative].filter(Boolean).join('\n\n'), findings, inlinePosted: 0, problems: parsed.problems }),
+            testReport ? renderTestReport(testReport) : '',
+        ]
+            .filter(Boolean)
+            .join('\n\n');
+        const publisher = this.code.for(job.codePlugin).review;
+        try {
+            if (job.targetType === 'pull_request' && publisher && job.issueNumber > 0) {
+                const review = await publisher.publishReview(job.repositoryFullName, { number: job.issueNumber, commitSha: job.baseSha ?? null, report: { summary: body, findings, conclusion: testReport && testReport.checks.some((check) => check.status === 'fail') ? 'failure' : reviewConclusion(findings) } }, installationId);
+                await this.followUp.succeeded(job, { summary: parsed.summary || null }, { comment: false });
+                return { published: false, skippedReason: `${job.role} published a review (${findings.length} findings, ${review.inline} inline)` };
+            }
+            await this.comment(job, installationId, body || null);
+            return { published: false, skippedReason: `${job.role} reports ${job.issueNumber > 0 ? 'by comment' : 'on the job page'}` };
         } catch (error) {
             return { published: false, error: sanitizeError(error), errorKind: 'publication_failure' };
         }
@@ -338,10 +400,10 @@ export class AgentPublicationService {
         const root = this.env.get('AGENT_WORKSPACE_ROOT');
         await mkdir(root, { recursive: true });
         const dir = await mkdtemp(join(root, `${job.id.slice(0, 8)}-publish-`));
-        const branchName = `agent/issue-${job.issueNumber}/${job.id}`;
+        const branchName = target.branch ?? `agent/issue-${job.issueNumber}/${job.id}`;
 
         try {
-            await this.cleanCheckout(dir, access, target.baseSha, target.baseRef);
+            await this.cleanCheckout(dir, access, target.baseSha, target.branch ?? target.baseRef);
             const git = (args: string[], extra: { input?: Buffer; env?: Record<string, string> } = {}) =>
                 runGit(args, { cwd: dir, env: { ...access.gitEnv, ...extra.env }, secrets: access.secrets, input: extra.input });
 
@@ -411,7 +473,8 @@ export class AgentPublicationService {
                 if (remoteTree === tree) {
                     return { ok: true, branchName, commitSha: remoteSha, changedFiles: entries.length, files: stats.files, filesTotal: stats.total };
                 }
-                await git(['push', `--force-with-lease=refs/heads/${branchName}:${remoteSha}`, access.cloneUrl, `HEAD:refs/heads/${branchName}`]);
+                // A continued branch is somebody's pull request: only ever fast-forward it (a moved head fails the push, loudly).
+                await git(target.branch ? ['push', access.cloneUrl, `HEAD:refs/heads/${branchName}`] : ['push', `--force-with-lease=refs/heads/${branchName}:${remoteSha}`, access.cloneUrl, `HEAD:refs/heads/${branchName}`]);
             } else {
                 await git(['push', access.cloneUrl, `HEAD:refs/heads/${branchName}`]);
             }

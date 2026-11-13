@@ -10,6 +10,8 @@ COPY packages/api-contracts/package.json ./packages/api-contracts/
 COPY packages/plugin-sdk/package.json ./packages/plugin-sdk/
 COPY apps/api/package.json ./apps/api/
 COPY apps/web/package.json ./apps/web/
+# Vendored org packages are workspace members too: their manifests (and sources, some are consumed as source) must be there.
+COPY vendor ./vendor
 RUN bun install --frozen-lockfile || bun install
 COPY . .
 ARG VITE_API_URL=http://localhost:9005

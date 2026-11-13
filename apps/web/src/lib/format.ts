@@ -52,6 +52,8 @@ export const ROLE_LABEL: Record<string, string> = {
     issue_solver: 'Solves issues',
     code_reviewer: 'Reviews pull requests',
     issue_triage: 'Triages',
+    qa_tester: 'Tests environments',
+    investigator: 'Investigates',
 };
 
 export const TRIGGER_LABEL: Record<string, string> = {
@@ -64,6 +66,7 @@ export const TRIGGER_LABEL: Record<string, string> = {
     mention: 'Mention',
     pull_request: 'Pull request',
     sub_agent: 'Sub-agent',
+    ci_fix: 'Failing checks',
 };
 
 export const FAILURE_LABEL: Record<string, string> = {

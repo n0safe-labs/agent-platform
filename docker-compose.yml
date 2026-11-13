@@ -24,7 +24,8 @@ services:
     networks:
       - controller
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      # Over TCP (-h), not the socket: while Postgres initialises a new volume, a temporary server listens on the socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d agent_platform"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -38,15 +39,22 @@ services:
       db:
         condition: service_healthy
     env_file:
-      - .env
+      # Optional: copy .env.example to .env to configure integrations; the stack starts without it.
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/agent_platform
       # The port the API listens on INSIDE the container. `.env` is loaded whole into it and its API_PORT is the
       # PUBLISHED port (below), so it must not leak in as the listening port.
       API_PORT: "3005"
+      # Under compose the workers are real containers. Override in .env (AGENT_WORKER_RUNTIME=fake runs no containers at all).
+      AGENT_ENABLED: ${AGENT_ENABLED:-true}
+      AGENT_WORKER_RUNTIME: ${AGENT_WORKER_RUNTIME:-docker}
       # Browser-facing addresses (OAuth / manifest redirects, CORS): the published ports, not the container ones.
       AUTH_BASE_URL: ${AUTH_BASE_URL:-http://localhost:${API_PORT:-9005}}
       WEB_URL: ${WEB_URL:-http://localhost:${WEB_PORT:-9000}}
+      # The dashboard on this machine is always an allowed origin, as `localhost` or `127.0.0.1` (CORS and the CSRF origin check).
+      LOCAL_WEB_PORT: "${WEB_PORT:-9000}"
       # The API reaches workers by name on this private network.
       AGENT_WORKER_NETWORK: ${AGENT_WORKER_NETWORK:-agent-platform-workers}
       # Where GitHub reaches this API: an explicit PUBLIC_API_URL (scripts/dev-up.sh sets it for a quick tunnel),

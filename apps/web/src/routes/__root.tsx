@@ -2,8 +2,12 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { HeadContent, Link, Navigate, Outlet, Scripts, createRootRoute, useLocation } from '@tanstack/react-router';
-import { BoxesIcon, CableIcon, FolderGitIcon, InboxIcon, LayersIcon, LayoutDashboardIcon, LinkIcon, LogOutIcon, RadioTowerIcon, PlugIcon, SparklesIcon, UsersIcon, WaypointsIcon } from 'lucide-react';
+import { BookOpenIcon, ClipboardCheckIcon, GlobeIcon, FolderGitIcon, PuzzleIcon, InboxIcon, LayersIcon, LayoutDashboardIcon, LogOutIcon, MessageSquareIcon, RadioTowerIcon, PlugIcon, SlidersHorizontalIcon, SparklesIcon, UsersIcon } from 'lucide-react';
 import { Notice, Spinner, UserAvatar } from '@/components/app/kit';
+import { SectionTabs } from '@/components/app/section-tabs';
+import { isActive, navSections, tabsFor } from '@/lib/nav';
+import type { IconName } from '@/lib/nav';
+import { AssistantPanel } from '@/components/assistant/panel';
 import { ThemeToggle } from '@/components/theme-toggle';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
@@ -178,13 +182,30 @@ function LoginScreen({ loginUrl, needsSetup, providers }: { loginUrl: string; ne
     );
 }
 
-function NavItem({ to, icon, children, badge }: { to: string; icon: ReactNode; children: ReactNode; badge?: number }) {
+const NAV_ICONS: Record<IconName, ReactNode> = {
+    chat: <MessageSquareIcon />,
+    jobs: <LayoutDashboardIcon />,
+    reviews: <ClipboardCheckIcon />,
+    activity: <RadioTowerIcon />,
+    knowledge: <BookOpenIcon />,
+    environments: <GlobeIcon />,
+    inbox: <InboxIcon />,
+    integrations: <PlugIcon />,
+    projects: <FolderGitIcon />,
+    rules: <LayersIcon />,
+    settings: <SlidersHorizontalIcon />,
+    people: <UsersIcon />,
+};
+
+/** One sidebar entry: the label stays short, the one-line description is the tooltip (also when the sidebar is collapsed). */
+function NavItem({ to, icon, children, badge, description, active }: { to: string; icon: ReactNode; children: ReactNode; badge?: number; description?: string; active?: boolean }) {
     const location = useLocation();
-    const active = to === '/' ? location.pathname === '/' || location.pathname.startsWith('/jobs') : location.pathname.startsWith(to);
+    const current = active ?? (to === '/' ? location.pathname === '/' || location.pathname.startsWith('/jobs') : location.pathname.startsWith(to));
+    const label = typeof children === 'string' ? children : undefined;
     return (
         <SidebarMenuItem>
-            <SidebarMenuButton asChild isActive={active} tooltip={typeof children === 'string' ? children : undefined}>
-                <Link to={to}>
+            <SidebarMenuButton asChild isActive={current} tooltip={label ? { children: description ? <span className="grid gap-0.5"><strong>{label}</strong><span className="max-w-56 text-xs opacity-80">{description}</span></span> : label } : undefined}>
+                <Link to={to} title={description}>
                     {icon}
                     <span>{children}</span>
                 </Link>
@@ -208,11 +229,27 @@ function AuthGate({ children }: { children: ReactNode }) {
         enabled: mounted && isAdmin && !setupMode,
         refetchInterval: 30_000,
     });
+    const requests = useQuery({
+        ...orpc.capabilities.overview.queryOptions({ input: {} }),
+        enabled: mounted && isAdmin && !setupMode,
+        refetchInterval: 30_000,
+        select: (data) => data.requests.filter((request) => request.status === 'pending').length,
+    });
+    // Pages that granted extensions add to the menu; quiet when the feature is unavailable.
+    const extensionPanels = useQuery({
+        ...orpc.extensions.panels.queryOptions({ input: {} }),
+        enabled: mounted && !setupMode && Boolean(status?.user?.kind === 'user' || status?.user?.kind === 'api-token'),
+        refetchInterval: 60_000,
+        select: (data) => data.panels.filter((panel) => panel.placement === 'nav'),
+    });
     const approvals = useQuery({
         ...orpc.projects.listAccessRequests.queryOptions({ input: { status: 'pending' } }),
         enabled: mounted && isAdmin && !setupMode,
         refetchInterval: 30_000,
     });
+
+    const inboxCount = (approvals.data?.requests.length ?? 0) + (requests.data ?? 0) + (people.data?.requests.length ?? 0) || undefined;
+    const tabs = tabsFor(location.pathname, location.searchStr ?? '', isAdmin);
 
     if (!mounted || isLoading) {
         return (
@@ -258,38 +295,28 @@ function AuthGate({ children }: { children: ReactNode }) {
                     </div>
                 </SidebarHeader>
                 <SidebarContent>
-                    <SidebarGroup>
-                        <SidebarGroupLabel>Work</SidebarGroupLabel>
-                        <SidebarGroupContent>
-                            <SidebarMenu>
-                                {full ? <NavItem to="/" icon={<LayoutDashboardIcon />}>Jobs</NavItem> : null}
-                                {full ? <NavItem to="/orchestrator" icon={<RadioTowerIcon />}>Orchestrator</NavItem> : null}
-                                {full && isAdmin ? (
-                                    <NavItem to="/approvals" icon={<InboxIcon />} badge={approvals.data?.requests.length}>Approvals</NavItem>
-                                ) : null}
-                            </SidebarMenu>
-                        </SidebarGroupContent>
-                    </SidebarGroup>
-                    <SidebarGroup>
-                        <SidebarGroupLabel>Configure</SidebarGroupLabel>
-                        <SidebarGroupContent>
-                            <SidebarMenu>
-                                <NavItem to="/bot" icon={<BoxesIcon />}>Platforms</NavItem>
-                                {full ? <NavItem to="/repositories" icon={<FolderGitIcon />}>Projects</NavItem> : null}
-                                {full ? <NavItem to="/links" icon={<LinkIcon />}>Links</NavItem> : null}
-                                {full ? <NavItem to="/scopes" icon={<LayersIcon />}>Scoped settings</NavItem> : null}
-                                {full ? <NavItem to="/routing" icon={<WaypointsIcon />}>AI routing</NavItem> : null}
-                                {full && isAdmin ? <NavItem to="/plugins" icon={<PlugIcon />}>Integrations</NavItem> : null}
-                                {full && isAdmin ? <NavItem to="/mcp" icon={<CableIcon />}>MCP servers</NavItem> : null}
-                            </SidebarMenu>
-                        </SidebarGroupContent>
-                    </SidebarGroup>
-                    {full && isAdmin ? (
-                        <SidebarGroup>
-                            <SidebarGroupLabel>Admin</SidebarGroupLabel>
+                    {navSections({ isAdmin, setup: setupMode }).map((section) => (
+                        <SidebarGroup key={section.title ?? 'main'}>
+                            {section.title ? <SidebarGroupLabel>{section.title}</SidebarGroupLabel> : null}
                             <SidebarGroupContent>
                                 <SidebarMenu>
-                                    <NavItem to="/access" icon={<UsersIcon />} badge={people.data?.requests.length}>Access</NavItem>
+                                    {section.items.map((item) => (
+                                        <NavItem key={item.id} to={item.to} icon={NAV_ICONS[item.icon]} description={item.description} active={isActive(item, location.pathname)} badge={item.id === 'inbox' && isAdmin ? inboxCount : undefined}>
+                                            {item.label}
+                                        </NavItem>
+                                    ))}
+                                </SidebarMenu>
+                            </SidebarGroupContent>
+                        </SidebarGroup>
+                    ))}
+                    {full && extensionPanels.data?.length ? (
+                        <SidebarGroup>
+                            <SidebarGroupLabel>Extension pages</SidebarGroupLabel>
+                            <SidebarGroupContent>
+                                <SidebarMenu>
+                                    {extensionPanels.data.map((panel) => (
+                                        <NavItem key={`${panel.extensionId}:${panel.id}`} to={`/x/${encodeURIComponent(panel.extensionId)}/${encodeURIComponent(panel.id)}`} icon={<PuzzleIcon />} description={`A page added by the ${panel.extensionId} extension.`}>{panel.title}</NavItem>
+                                    ))}
                                 </SidebarMenu>
                             </SidebarGroupContent>
                         </SidebarGroup>
@@ -337,9 +364,17 @@ function AuthGate({ children }: { children: ReactNode }) {
                         <LiveUpdates />
                     )}
                     {/* In setup mode only the Platforms page may render: other pages would fire requests the setup session cannot make. */}
-                    {setupMode && location.pathname !== '/bot' ? <Navigate to="/bot" /> : children}
+                    {setupMode && location.pathname !== '/bot' ? (
+                        <Navigate to="/bot" />
+                    ) : (
+                        <>
+                            {tabs && !setupMode ? <SectionTabs resolved={tabs} counts={{ approvals: approvals.data?.requests.length, requests: requests.data, people: people.data?.requests.length }} /> : null}
+                            {children}
+                        </>
+                    )}
                 </main>
             </SidebarInset>
+            {full ? <AssistantPanel /> : null}
         </SidebarProvider>
     );
 }

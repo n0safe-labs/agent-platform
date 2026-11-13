@@ -91,6 +91,7 @@ let runtime: FakeWorkerRuntime;
 let workspace: AgentWorkspaceService;
 let publication: AgentPublicationService;
 let workerDir: string;
+const jobsById = new Map<string, Record<string, unknown>>();
 
 function makeBare(name: string, files: Record<string, string>): string {
     const work = join(root, `${name}-work`);
@@ -123,7 +124,7 @@ beforeEach(async () => {
     const work = { for: (id: string) => (id === 'jira' ? ticketGateway : gateway) } as never;
     workspace = new AgentWorkspaceService(env, runtime, code);
     const registry = { platform: async () => ({ plugin: { getBot: async () => ({ name: 'Atlas' }) }, ctx: { urls: { web: 'http://dash' } } }), primary: async () => ({ plugin: { getBot: async () => ({ name: 'Atlas' }) }, ctx: { urls: { web: 'http://dash' } } }) };
-    publication = new AgentPublicationService(env, workspace, code, work, new FollowUpService(registry as never, work), registry as never);
+    publication = new AgentPublicationService(env, workspace, code, work, new FollowUpService(registry as never, work), registry as never, { recordRun: async () => undefined } as never, { findById: async (id: string) => jobsById.get(id) ?? null } as never);
 
     // The simulated worker: real git inside the extracted archive.
     workerDir = join(root, 'worker-workspace');
@@ -141,6 +142,7 @@ beforeEach(async () => {
     };
 });
 
+afterEach(() => jobsById.clear());
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 async function seedWorker(scope: string[] = []) {
@@ -296,6 +298,56 @@ describe('publish', () => {
 
         expect(second.published).toBe(true);
         expect(git(bare, 'show', `${first.branchName}:a.txt`)).toBe('attempt two');
+        expect(gateway.prs).toHaveLength(1);
+    });
+
+    it('a ci_fix job pushes onto its parent\'s branch and opens no second pull request', async () => {
+        // The parent's run: a branch and a pull request.
+        const first = await seedWorker();
+        writeFileSync(join(workerDir, 'a.txt'), 'parent change\n');
+        const parent = job(first.seed);
+        const parentResult = await publication.publish({ job: parent, config, workerId: first.handle.workerId, resultSummary: 'parent' });
+        expect(parentResult.published).toBe(true);
+        const branch = parentResult.branchName!;
+        const parentHead = git(bare, 'rev-parse', branch);
+        jobsById.set('11111111-2222-3333-4444-555555555555', { ...(parent as object), branchName: branch });
+
+        // The follow-up is seeded from the branch itself, like the scheduler does with `baseRef`.
+        rmSync(workerDir, { recursive: true, force: true });
+        const handle = await runtime.createWorker({ jobId: 'job2', name: 'w2', image: 'img', env: {} });
+        const seed = await workspace.seed(handle.workerId, { jobId: '99999999-2222-3333-4444-555555555555', codePlugin: 'github', repositoryFullName: 'acme/app', targetType: 'issue', issueNumber: 7, baseRef: branch, scopeRepositories: [] });
+        expect(seed.baseSha).toBe(parentHead);
+        mkdirSync(workerDir, { recursive: true });
+        execFileSync('tar', ['-x', '-C', workerDir], { input: runtime.archives.get(handle.workerId)![0].tar });
+        writeFileSync(join(workerDir, 'a.txt'), 'parent change\nfix for ci\n');
+
+        const fix = job(seed, { id: '99999999-2222-3333-4444-555555555555', trigger: 'ci_fix', parentJobId: '11111111-2222-3333-4444-555555555555', baseRef: branch });
+        const result = await publication.publish({ job: fix, config, workerId: handle.workerId, resultSummary: 'fixed the check' });
+
+        expect(result.error).toBeUndefined();
+        expect(result.published).toBe(true);
+        expect(result.branchName).toBe(branch);
+        expect(result.pullRequestUrl).toBe(parentResult.pullRequestUrl);
+        expect(gateway.prs).toHaveLength(1);
+        expect(remoteHeads().split('\n').filter((name) => name.startsWith('agent/'))).toEqual([branch]);
+        // one more commit on top of the parent's head (a fast-forward, nothing rewritten)
+        expect(git(bare, 'rev-parse', `${branch}^`)).toBe(parentHead);
+        expect(git(bare, 'show', `${branch}:a.txt`)).toBe('parent change\nfix for ci');
+    });
+
+    it('a ci_fix job whose parent recorded no branch still continues the branch it was seeded from', async () => {
+        const first = await seedWorker();
+        writeFileSync(join(workerDir, 'a.txt'), 'parent change\n');
+        const parentResult = await publication.publish({ job: job(first.seed), config, workerId: first.handle.workerId, resultSummary: null });
+        const branch = parentResult.branchName!;
+        rmSync(workerDir, { recursive: true, force: true });
+        const handle = await runtime.createWorker({ jobId: 'job2', name: 'w2', image: 'img', env: {} });
+        const seed = await workspace.seed(handle.workerId, { jobId: '99999999-2222-3333-4444-555555555555', codePlugin: 'github', repositoryFullName: 'acme/app', targetType: 'issue', issueNumber: 7, baseRef: branch, scopeRepositories: [] });
+        mkdirSync(workerDir, { recursive: true });
+        execFileSync('tar', ['-x', '-C', workerDir], { input: runtime.archives.get(handle.workerId)![0].tar });
+        writeFileSync(join(workerDir, 'b.txt'), 'more\n');
+        const result = await publication.publish({ job: job(seed, { id: '99999999-2222-3333-4444-555555555555', trigger: 'ci_fix', parentJobId: 'gone', baseRef: branch }), config, workerId: handle.workerId, resultSummary: null });
+        expect(result.branchName).toBe(branch);
         expect(gateway.prs).toHaveLength(1);
     });
 

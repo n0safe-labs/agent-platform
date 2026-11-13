@@ -3,6 +3,9 @@ import {
     defineAgentProvider,
     parseManifest,
     type AgentProviderPlugin,
+    type ChatInput,
+    type ChatMessage,
+    type ChatResult,
     type ConfigField,
     type ModelInfo,
     type PluginContext,
@@ -13,6 +16,7 @@ import {
 export const MODEL_API_RESOURCE = 'urn:agent-platform:model-api';
 
 const MODELS_TIMEOUT_MS = 8_000;
+const CHAT_TIMEOUT_MS = 60_000;
 
 export interface OpenAiCompatibleOptions {
     id: string;
@@ -56,6 +60,102 @@ export function classifyFailure(error: unknown): { kind: FailureKind; message: s
     return { kind: 'other', message: message || 'Unreachable' };
 }
 
+
+/** One message in the OpenAI wire shape (tool call arguments are JSON strings). */
+export function toWireMessage(message: ChatMessage): Record<string, unknown> {
+    if (message.role === 'tool') return { role: 'tool', tool_call_id: message.toolCallId ?? '', content: message.content };
+    if (message.role === 'assistant' && message.toolCalls?.length) {
+        return {
+            role: 'assistant',
+            content: message.content || null,
+            tool_calls: message.toolCalls.map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } })),
+        };
+    }
+    return { role: message.role, content: message.content };
+}
+
+/** The request body of one chat turn. Settings the operator did not set are not sent. */
+export function buildChatBody(config: PluginContext['config'], model: string, input: Pick<ChatInput, 'messages' | 'tools'>): Record<string, unknown> {
+    const body: Record<string, unknown> = { model, stream: false, messages: input.messages.map(toWireMessage) };
+    if (input.tools?.length) {
+        body.tools = input.tools.map((tool) => ({ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
+        body.tool_choice = 'auto';
+    }
+    if (typeof config.temperature === 'number') body.temperature = config.temperature;
+    if (typeof config.maxOutputTokens === 'number') body.max_tokens = config.maxOutputTokens;
+    if (typeof config.reasoningEffort === 'string' && config.reasoningEffort !== 'default') body.reasoning_effort = config.reasoningEffort;
+    return body;
+}
+
+/** The model's answer as a `ChatResult`; throws a readable error when the body is not a chat completion. */
+export function parseChatResponse(body: unknown): ChatResult {
+    const data = body as {
+        model?: unknown;
+        choices?: Array<{ message?: { content?: unknown; tool_calls?: Array<{ id?: unknown; function?: { name?: unknown; arguments?: unknown } }> } }>;
+        usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
+    } | null;
+    const message = data?.choices?.[0]?.message;
+    if (!message) throw new Error('The API answered without a message');
+    let content = '';
+    if (typeof message.content === 'string') content = message.content;
+    else if (Array.isArray(message.content)) content = (message.content as Array<{ text?: unknown }>).map((part) => (typeof part?.text === 'string' ? part.text : '')).join('');
+    const toolCalls = (message.tool_calls ?? [])
+        .filter((call) => typeof call?.function?.name === 'string' && call.function.name)
+        .map((call, index) => ({
+            id: typeof call.id === 'string' && call.id ? call.id : `call_${index}`,
+            name: String(call.function?.name),
+            arguments: typeof call.function?.arguments === 'string' ? call.function.arguments : JSON.stringify(call.function?.arguments ?? {}),
+        }));
+    const result: ChatResult = { message: { role: 'assistant', content, ...(toolCalls.length ? { toolCalls } : {}) } };
+    if (typeof data?.model === 'string') result.model = data.model;
+    const input = data?.usage?.prompt_tokens;
+    const output = data?.usage?.completion_tokens;
+    if (typeof input === 'number' || typeof output === 'number') result.usage = { ...(typeof input === 'number' ? { inputTokens: input } : {}), ...(typeof output === 'number' ? { outputTokens: output } : {}) };
+    return result;
+}
+
+const positive = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : undefined);
+const text = (value: unknown, max: number): string | undefined => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined);
+
+/**
+ * `/v1/models` as models, sorted and unique. Only what the answer really says is kept: plain OpenAI-style servers give an id
+ * and `owned_by`; gateways such as OpenRouter or LiteLLM add a context length, modalities and supported parameters. A fact
+ * the answer does not carry stays unknown (absent), never guessed from the model's name.
+ */
+export function parseModelList(body: unknown): ModelInfo[] {
+    const data = (body as { data?: unknown } | null)?.data;
+    const found = new Map<string, ModelInfo>();
+    for (const entry of Array.isArray(data) ? (data as Array<Record<string, unknown>>) : []) {
+        const id = entry?.id;
+        if (typeof id !== 'string' || !id || found.has(id)) continue;
+        const info: ModelInfo = { id, label: text(entry.name, 120) ?? id };
+        const contextWindow = positive(entry.context_length) ?? positive(entry.context_window) ?? positive(entry.max_context_length) ?? positive(entry.max_input_tokens);
+        if (contextWindow) info.contextWindow = contextWindow;
+        const description = text(entry.description, 300);
+        if (description) info.description = description;
+        const owner = text(entry.owned_by, 60);
+        if (owner) info.group = owner;
+        const parameters = entry.supported_parameters;
+        if (Array.isArray(parameters)) {
+            info.tools = parameters.includes('tools');
+            info.reasoning = parameters.includes('reasoning') || parameters.includes('include_reasoning') || parameters.includes('reasoning_effort');
+        }
+        const modalities = (entry.architecture as { input_modalities?: unknown } | undefined)?.input_modalities;
+        if (Array.isArray(modalities)) info.vision = modalities.includes('image');
+        found.set(id, info);
+    }
+    return [...found.values()].sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+/** What went wrong with a chat call, without the key and without a stack. */
+function chatFailure(error: unknown, base: string, name: string): Error {
+    const failure = classifyFailure(error);
+    if (failure.kind === 'timeout') return new Error(`${name} did not answer in time (${base}).`);
+    if (failure.kind === 'dns') return new Error(`The host name in ${base} does not resolve from the platform.`);
+    if (failure.kind === 'refused') return new Error(`Nothing is listening at ${base}.`);
+    if (failure.kind === 'unreachable') return new Error(`Cannot reach ${name} at ${base}.`);
+    return new Error(failure.message.slice(0, 300));
+}
 
 /** The model settings the operator chose, as worker environment variables; one that is not set is not sent. */
 export function modelEnv(ctx: Pick<PluginContext, 'config'>): Record<string, string> {
@@ -120,7 +220,9 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
             group: 'Model',
             key: 'defaultModel',
             label: 'Default model',
-            help: 'Used when a repository policy does not pick one. A model or combo id from the API.',
+            help: 'Used when a repository policy does not pick one. Pick one the API lists, or type a model or combo id it does not list.',
+            // The gateway lists its models; combos and aliases are not always in that list, so any valid id stays allowed.
+            options: { from: 'dynamic', search: true, allowCustom: true },
             maxLength: 120,
             pattern: '[A-Za-z0-9][A-Za-z0-9._:/@+ -]*',
             patternHint: 'Letters, digits and . _ : / @ + - only',
@@ -131,6 +233,7 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
             key: 'reasoningEffort',
             label: 'Reasoning effort',
             help: 'Sent to models that support it. “Provider default” sends nothing.',
+            needs: { field: 'defaultModel', capability: 'reasoning' },
             default: 'default',
             options: [
                 { value: 'default', label: 'Provider default' },
@@ -212,9 +315,7 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
         });
         if (response.status === 401 || response.status === 403) throw new Error(`The API refused the key (${response.status}). Create a key in ${options.name} and paste it as the API key; it is sent as "Authorization: Bearer <key>".`);
         if (!response.ok) throw new Error(`The API answered ${response.status}`);
-        const body = (await response.json()) as { data?: Array<{ id?: unknown }> };
-        const ids = (body.data ?? []).map((entry) => entry.id).filter((id): id is string => typeof id === 'string' && id.length > 0);
-        return [...new Set(ids)].sort().map((id) => ({ id, label: id }));
+        return parseModelList(await response.json());
     }
 
     return defineAgentProvider({
@@ -247,6 +348,50 @@ export function createOpenAiCompatibleProvider(options: OpenAiCompatibleOptions)
                 if (failure.kind !== 'other') return { ready: false, detail: `Cannot reach the API address${at}.${hint}` };
                 return { ready: false, detail: failure.message };
             }
+        },
+
+        async chat(ctx, input): Promise<ChatResult> {
+            const base = baseUrlOf(ctx);
+            if (!base) throw new Error(`${options.name} has no API address configured`);
+            const configured = ctx.config.defaultModel;
+            const model = input.model || (typeof configured === 'string' && configured ? configured : '');
+            if (!model) throw new Error(`${options.name}: no model chosen. Set a default model on the provider or AGENT_ASSISTANT_MODEL`);
+            const key = ctx.secret('apiKey');
+            const timeout = AbortSignal.timeout(CHAT_TIMEOUT_MS);
+            const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
+            let response: Response;
+            try {
+                response = await ctx.fetch(`${base}/chat/completions`, {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json', accept: 'application/json', ...(key ? { authorization: `Bearer ${key}` } : {}) },
+                    body: JSON.stringify(buildChatBody(ctx.config, model, input)),
+                    signal,
+                });
+            } catch (error) {
+                throw chatFailure(error, base, options.name);
+            }
+            if (response.status === 401 || response.status === 403) throw new Error(`${options.name} refused the API key (${response.status}).`);
+            if (!response.ok) {
+                let detail = '';
+                try {
+                    const text = await response.text();
+                    const parsed = JSON.parse(text) as { error?: { message?: unknown } | string };
+                    const raw = typeof parsed.error === 'string' ? parsed.error : parsed.error?.message;
+                    detail = typeof raw === 'string' ? raw : text;
+                } catch {
+                    // The body was not JSON: the status says enough.
+                }
+                const clean = key ? detail.split(key).join('***') : detail;
+                throw new Error(`${options.name} answered ${response.status}${clean ? `: ${clean.replace(/\s+/g, ' ').slice(0, 300)}` : ''}`);
+            }
+            let body: unknown;
+            try {
+                body = await response.json();
+            } catch {
+                throw new Error(`${options.name} answered with something that is not JSON`);
+            }
+            const result = parseChatResponse(body);
+            return { ...result, model: result.model ?? model };
         },
 
         async models(ctx) {

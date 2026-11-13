@@ -3,7 +3,10 @@ import { mkdir, mkdtemp, rm, writeFile, appendFile } from 'fs/promises';
 import { join } from 'path';
 import { EnvService } from '@/config/env/env.module';
 import { WORKER_RUNTIME, type WorkerRuntime } from '@/core/agent-runtime/worker/worker-runtime.interface';
+import type { ScopeHint } from '@agent-platform/plugin-sdk';
+import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { gitText, runGit, tarDirectory } from '@/core/git/git-runner';
+import { appendBounded, boundText, isSha, LOG_FORMAT, MAX_RANGE_COMMITS, parseCommitLog, refspecs, safeRevision } from '../utils/range-diff';
 import { grantDir, mergeGrants, type RepoGrant } from '../utils/access-requests';
 import { CodeGateways } from './repository-gateway';
 
@@ -27,6 +30,15 @@ export interface SeedInput {
     /** Every other repository the job may use, on any code platform (see ProjectAccessService.grantsFor). */
     grants?: readonly RepoGrant[];
     installationId?: number | null;
+}
+
+/** The change between two points of history, or of a list of commits, read from any code host over git. */
+export interface RangeChange {
+    baseSha: string | null;
+    headSha: string | null;
+    patch: string;
+    truncated: boolean;
+    commits: Array<{ sha: string; message: string; author: string }>;
 }
 
 /** A granted repository as it was seeded: `dir` is relative to /workspace; write checkouts record their base. */
@@ -75,7 +87,8 @@ export class AgentWorkspaceService {
             const isPr = input.targetType === 'pull_request';
             const baseRef = input.baseRef || input.baseBranchDefault || access.defaultBranch || 'main';
             // Each host names change heads its own way (GitHub refs/pull/N/head, GitLab refs/merge-requests/N/head).
-            const fetchRef = isPr ? (gateway.changeRef?.(input.issueNumber) ?? `refs/pull/${input.issueNumber}/head`) : baseRef;
+            // A follow-up on an agent's own branch (`baseRef` = that branch) checks the branch out, whatever kind of item it came from.
+            const fetchRef = isPr && !input.baseRef?.startsWith('agent/') ? (gateway.changeRef?.(input.issueNumber) ?? `refs/pull/${input.issueNumber}/head`) : baseRef;
 
             const repoDir = join(dir, 'repo');
             await mkdir(repoDir);
@@ -124,6 +137,72 @@ export class AgentWorkspaceService {
             const tar = await tarDirectory(repoDir, WORKER_UID);
             await this.runtime.putArchive(workerId, WORKSPACE_DIR, tar);
             return { baseSha, baseRef, scopeCheckouts, checkouts };
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    }
+
+    /**
+     * The change between two refs (`base...head`, what `head` added since the two diverged) or of an explicit list of commits,
+     * for ANY code host: it needs only what every host gives, `gateway.access()` (a clone address and the git credentials).
+     * Nothing is cloned in full: a blobless fetch of just those refs into a temporary directory (a depth-bounded fetch when
+     * the server refuses filters), then `git diff` / `git show`. The directory, with the address it recorded, is deleted before
+     * returning; errors never carry credentials; the patch is bounded (180k characters, `truncated` says when it was cut).
+     */
+    async diffBetween(codePlugin: string, repository: string, input: { base: string; head: string } | { shas: string[] }, hint?: ScopeHint): Promise<RangeChange> {
+        const revisions = 'shas' in input ? input.shas : [input.base, input.head];
+        if (!revisions.length || revisions.length > 100) throw new Error('Give between one and 100 commits');
+        for (const revision of revisions) if (!safeRevision(revision)) throw new Error(`“${revision.slice(0, 60)}” is not a valid branch, tag or commit`);
+        if ('shas' in input && input.shas.some((sha) => !isSha(sha))) throw new Error('Commits must be given by their sha');
+
+        const root = this.env.get('AGENT_WORKSPACE_ROOT');
+        await mkdir(root, { recursive: true });
+        const dir = await mkdtemp(join(root, 'diff-'));
+        let secrets: string[] = [];
+        try {
+            const access = await this.code.for(codePlugin).access(repository, 'read', hint);
+            secrets = access.secrets;
+            const git = (args: string[], timeoutMs = 5 * 60_000) => runGit(args, { cwd: dir, env: access.gitEnv, secrets: access.secrets, timeoutMs, maxBuffer: 32 * 1024 * 1024 });
+            const text = async (args: string[]) => (await git(args)).toString('utf8');
+            await git(['init', '-q']);
+            await git(['remote', 'add', 'origin', access.cloneUrl]);
+            const specs = refspecs(revisions);
+            try {
+                await git(['fetch', '--filter=blob:none', '--no-tags', 'origin', ...specs]);
+            } catch {
+                // A server that refuses filters (or fetching by commit with one): history of bounded depth, with its files.
+                await git(['fetch', '--depth', '400', '--no-tags', 'origin', ...specs]);
+            }
+            await rm(join(dir, '.git', 'FETCH_HEAD'), { force: true }); // it records the clone URL
+            const resolve = async (index: number) => (await text(['rev-parse', '--verify', '--end-of-options', `refs/review/${index}^{commit}`])).trim();
+
+            if ('shas' in input) {
+                const shas: string[] = [];
+                for (let index = 0; index < input.shas.length; index += 1) shas.push(await resolve(index));
+                const commits = parseCommitLog((await Promise.all(shas.slice(0, MAX_RANGE_COMMITS).map((sha) => text(['log', '-1', `--format=${LOG_FORMAT}`, sha])))).join(''));
+                let collected = { patch: '', truncated: false };
+                for (const sha of shas) {
+                    if (collected.truncated) break;
+                    collected = appendBounded(collected, await text(['show', '--no-color', '--no-ext-diff', '--no-textconv', sha]));
+                }
+                return { baseSha: null, headSha: shas[shas.length - 1] ?? null, patch: collected.patch, truncated: collected.truncated, commits };
+            }
+
+            const baseSha = await resolve(0);
+            const headSha = await resolve(1);
+            const diffArgs = ['diff', '--no-color', '--no-ext-diff', '--no-textconv'];
+            let patch: string;
+            try {
+                patch = await text([...diffArgs, `${baseSha}...${headSha}`]);
+            } catch {
+                // No common ancestor within the fetched depth: compare the two ends directly.
+                patch = await text([...diffArgs, baseSha, headSha]);
+            }
+            const bounded = boundText(patch);
+            const commits = parseCommitLog(await text(['log', `--format=${LOG_FORMAT}`, '-n', String(MAX_RANGE_COMMITS), `${baseSha}..${headSha}`]).catch(() => ''));
+            return { baseSha, headSha, patch: bounded.text, truncated: bounded.truncated, commits };
+        } catch (error) {
+            throw new Error(sanitizeError(error, secrets));
         } finally {
             await rm(dir, { recursive: true, force: true });
         }

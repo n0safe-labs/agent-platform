@@ -1,7 +1,9 @@
 import { z } from 'zod';
 
-export const agentRoleSchema = z.enum(['issue_solver', 'code_reviewer', 'issue_triage']);
+export const agentRoleSchema = z.enum(['issue_solver', 'code_reviewer', 'issue_triage', 'qa_tester', 'investigator']);
 export const agentTargetTypeSchema = z.enum(['issue', 'pull_request']);
+/** What a JOB is about: a ticket or pull request, or (for reviews, tests and investigations) a release, commits, a repository, a patch, a document or just a task. */
+export const agentJobTargetTypeSchema = z.enum(['issue', 'pull_request', 'release', 'commits', 'repository', 'diff', 'text', 'task']);
 
 export const agentLinkedRefSchema = z.object({
     repositoryFullName: z.string().min(3),
@@ -35,6 +37,7 @@ export const agentJobTriggerSchema = z.enum([
     'mention',
     'pull_request',
     'sub_agent',
+    'ci_fix',
 ]);
 
 export const agentJobEventLevelSchema = z.enum(['debug', 'info', 'warn', 'error']);
@@ -58,7 +61,7 @@ export const agentJobSummarySchema = z.object({
     trigger: agentJobTriggerSchema,
     triggerActor: z.string().nullable(),
     role: agentRoleSchema,
-    targetType: agentTargetTypeSchema,
+    targetType: agentJobTargetTypeSchema,
     parentJobId: z.string().nullable(),
     /** The CODE repository (where the checkout, branch and pull request are). */
     repositoryFullName: z.string(),

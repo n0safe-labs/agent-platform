@@ -6,7 +6,7 @@ import { z } from 'zod';
  * decides, and a repository policy's own provider is the fallback. Empty matchers mean "any".
  * Routes: /routing/*
  */
-const roleSchema = z.enum(['issue_solver', 'code_reviewer', 'issue_triage']);
+const roleSchema = z.enum(['issue_solver', 'code_reviewer', 'issue_triage', 'qa_tester', 'investigator']);
 const kindSchema = z.enum(['issue', 'pull_request']);
 
 export const routingRuleInput = z.object({

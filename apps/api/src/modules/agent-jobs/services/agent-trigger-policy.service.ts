@@ -11,7 +11,8 @@ export type AgentJobTrigger =
     | 'retry'
     | 'mention'
     | 'pull_request'
-    | 'sub_agent';
+    | 'sub_agent'
+    | 'ci_fix';
 
 /**
  * Trigger policy evaluation. Pure and unit tested: given a GitHub event and a

@@ -15,7 +15,12 @@ import { AuthModule } from './core/auth/auth.module';
 import { AgentRuntimeModule } from './core/agent-runtime/agent-runtime.module';
 import { AgentJobsModule } from './modules/agent-jobs/agent-jobs.module';
 import { McpModule } from './modules/mcp/mcp.module';
+import { KnowledgeModule } from './modules/knowledge/knowledge.module';
 import { HarnessesPluginModule } from './plugins/harnesses/harnesses.module';
+import { ExtensionsModule } from './modules/extensions/extensions.module';
+import { AssistantModule } from './modules/assistant/assistant.module';
+import { SettingsModule } from './modules/settings/settings.module';
+import { InsightsModule } from './modules/insights/insights.module';
 import { HealthController } from './modules/health/health.controller';
 
 @Module({
@@ -34,7 +39,12 @@ import { HealthController } from './modules/health/health.controller';
         AgentRuntimeModule,
         AgentJobsModule,
         McpModule,
+        KnowledgeModule,
         HarnessesPluginModule,
+        ExtensionsModule,
+        AssistantModule,
+        SettingsModule,
+        InsightsModule,
         // oRPC serves the contract procedures declared by the feature controllers.
         // Services throw Nest HttpExceptions; translate them so callers get 400/404/409 instead of 500.
         ORPCModule.forRoot({ interceptors: [httpExceptionInterceptor] }),

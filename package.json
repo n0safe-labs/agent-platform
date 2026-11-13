@@ -13,10 +13,10 @@
         "!**/dist/**"
     ],
     "scripts": {
-        "dev": "compose-run --file docker-compose.yml --default \"up --build\"",
-        "dev:down": "compose-run --file docker-compose.yml down",
-        "dev:logs": "compose-run --file docker-compose.yml logs -f",
-        "dev:ps": "compose-run --file docker-compose.yml ps",
+        "dev": "bash scripts/compose-env.sh compose-run --file docker-compose.yml --default \"up --build\"",
+        "dev:down": "bash scripts/compose-env.sh compose-run --file docker-compose.yml down",
+        "dev:logs": "bash scripts/compose-env.sh compose-run --file docker-compose.yml logs -f",
+        "dev:ps": "bash scripts/compose-env.sh compose-run --file docker-compose.yml ps",
         "dev:tunnel": "bash scripts/dev-up.sh",
         "dev:local": "turbo run dev --filter=@agent-platform/api --filter=@agent-platform/web",
         "dev:api": "cd apps/api && bun run dev",

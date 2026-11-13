@@ -111,3 +111,60 @@ export function parseAgentMessage(raw: unknown): AgentMessage | null {
     const to = typeof value.to === 'string' && UUID.test(value.to.trim()) ? value.to.trim().toLowerCase() : 'all';
     return { to, kind: (MESSAGE_KINDS as readonly string[]).includes(String(value.kind)) ? (value.kind as MessageKind) : 'note', body };
 }
+
+// ---------------------------------------------------------------- environments
+export const MAX_ENVIRONMENTS_PER_JOB = 5;
+export const MAX_ENVIRONMENT_REQUESTS_PER_JOB = 2;
+/** Suggested kinds; any short label is accepted (`qa-eu`, `customer-demo`). */
+export const ENVIRONMENT_NOTE_KINDS = ['production', 'staging', 'preview', 'local', 'other'] as const;
+
+/** An environment an agent found or confirmed while testing. It is stored as `proposed`: a person decides whether to trust it. */
+export interface EnvironmentNote {
+    name: string;
+    /** Any label matching `^[a-z0-9][a-z0-9._-]{0,39}$`; `other` when missing or malformed. */
+    kind: string;
+    baseUrl: string;
+    apiUrl: string | null;
+    notes: string;
+    /** The agent reached it successfully just now. */
+    verified: boolean;
+}
+
+/** http(s) address with no credentials, query or fragment (no URL class here: this package builds without DOM or Node types). */
+const plainUrl = (raw: unknown): string | null => {
+    if (typeof raw !== 'string') return null;
+    const text = raw.trim();
+    const match = /^(https?):\/\/([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(:\d{1,5})?((?:\/[^\s?#@]*)?)$/.exec(text);
+    if (!match) return null;
+    const path = match[4] && match[4] !== '/' ? match[4].replace(/\/$/, '') : '';
+    return `${match[1].toLowerCase()}://${match[2].toLowerCase()}${match[3] ?? ''}${path}`;
+};
+
+export function parseEnvironmentNote(raw: unknown): EnvironmentNote | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const value = raw as Record<string, unknown>;
+    const name = clean(value.name, 40).toLowerCase();
+    const baseUrl = plainUrl(value.baseUrl ?? value.base_url);
+    if (!/^[a-z0-9][a-z0-9._-]{0,39}$/.test(name) || !baseUrl) return null;
+    return {
+        name,
+        kind: typeof value.kind === 'string' && /^[a-z0-9][a-z0-9._-]{0,39}$/.test(value.kind.trim().toLowerCase()) ? value.kind.trim().toLowerCase() : 'other',
+        baseUrl,
+        apiUrl: plainUrl(value.apiUrl ?? value.api_url),
+        notes: clean(value.notes, 600),
+        verified: value.verified === true,
+    };
+}
+
+/** "I need an environment like this to test properly." A person answers by registering one, or declines. */
+export interface EnvironmentRequestNote {
+    need: string;
+    reason: string;
+}
+
+export function parseEnvironmentRequest(raw: unknown): EnvironmentRequestNote | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const value = raw as Record<string, unknown>;
+    const need = clean(value.need, 300);
+    return need ? { need, reason: clean(value.reason, 300) } : null;
+}

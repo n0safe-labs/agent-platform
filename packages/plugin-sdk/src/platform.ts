@@ -1,3 +1,4 @@
+import type { FieldOptionsResult } from './config';
 import type { PluginContext } from './context';
 import type {
     BotIdentity,
@@ -75,6 +76,17 @@ export interface ReviewPublisher {
         number: number,
         hint?: ScopeHint,
     ): Promise<{ baseSha: string | null; headSha: string | null; patch: string; truncated: boolean }>;
+    /**
+     * The change between two points of history, or a list of commits, as one unified diff. Used to review a release, a range or
+     * a set of commits, which are not a pull request. Both ends are pinned to commits; `commits` lists what the range holds.
+     */
+    rangeDiff?(
+        repositoryFullName: string,
+        input: { base: string; head: string } | { shas: string[] },
+        hint?: ScopeHint,
+    ): Promise<{ baseSha: string | null; headSha: string | null; patch: string; truncated: boolean; commits: Array<{ sha: string; message: string; author: string }> }>;
+    /** The release published just before `tag`, to review a release against. Null when there is none. */
+    previousRelease?(repositoryFullName: string, tag: string, hint?: ScopeHint): Promise<string | null>;
     /** Post the review on the change. Never throws for a finding that cannot be attached to a line. */
     publishReview(
         repositoryFullName: string,
@@ -112,6 +124,77 @@ export interface CodeGateway {
     ): Promise<PullRequestRef>;
     /** Present when reviews can be published where they belong, instead of only as a comment. */
     review?: ReviewPublisher;
+    /** Present when the host can answer read-only questions about a repository (pull requests, commits, releases, branches, checks). */
+    insight?: CodeInsight;
+}
+
+export type InsightChecksState = 'success' | 'failure' | 'pending' | 'none';
+
+export interface InsightPullRequestSummary {
+    number: number;
+    title: string;
+    author: string;
+    state: 'open' | 'closed' | 'merged';
+    draft: boolean;
+    /** ISO time of the last update. */
+    updatedAt: string;
+    url: string;
+    headRef: string;
+    baseRef: string;
+    /** Combined state of the checks on the head commit; null when the host did not say. */
+    checks: InsightChecksState | null;
+    labels: string[];
+}
+
+export interface InsightPullRequestDetail extends InsightPullRequestSummary {
+    body: string;
+    additions: number | null;
+    deletions: number | null;
+    changedFiles: number | null;
+    commits: number | null;
+    headSha: string | null;
+    baseSha: string | null;
+    mergeable: boolean | null;
+    reviewers: string[];
+}
+
+export interface InsightCommit {
+    sha: string;
+    message: string;
+    author: string;
+    date: string;
+    url: string;
+}
+
+export interface InsightRelease {
+    tag: string;
+    name: string;
+    date: string;
+    prerelease: boolean;
+    url: string;
+}
+
+export interface InsightCheckItem {
+    name: string;
+    status: 'success' | 'failure' | 'pending' | 'skipped';
+    url: string | null;
+    summary: string | null;
+}
+
+export interface InsightChecksReport {
+    ref: string;
+    state: InsightChecksState;
+    items: InsightCheckItem[];
+}
+
+/** Read-only repository insight a code host can offer; mirrors `Insights` of the API's insights module without `codePlugin`. Single page only. */
+export interface CodeInsight {
+    listPullRequests(input: { repository: string; state?: 'open' | 'closed' | 'all'; limit?: number; author?: string; query?: string }, hint?: ScopeHint): Promise<InsightPullRequestSummary[]>;
+    getPullRequest(input: { repository: string; number: number }, hint?: ScopeHint): Promise<InsightPullRequestDetail | null>;
+    listCommits(input: { repository: string; ref?: string; limit?: number; since?: string; path?: string }, hint?: ScopeHint): Promise<InsightCommit[]>;
+    listReleases(input: { repository: string; limit?: number }, hint?: ScopeHint): Promise<InsightRelease[]>;
+    listBranches(input: { repository: string; query?: string; limit?: number }, hint?: ScopeHint): Promise<string[]>;
+    checksFor(input: { repository: string; ref: string }, hint?: ScopeHint): Promise<InsightChecksReport | null>;
 }
 
 /**
@@ -306,6 +389,23 @@ export interface CodeHostFacet {
     listBranches(ctx: PluginContext, repositoryFullName: string): Promise<string[]>;
 }
 
+/** What a platform plugin understood a link to: the work scope (and code repository) it belongs to, and the thing it points at. */
+export interface ResolvedUrl {
+    /** The work scope on this platform (`owner/repo`, a project key). */
+    scope: string;
+    /** The code repository, when it differs from the scope or the link names one. */
+    repository?: string;
+    target: {
+        type: 'ticket' | 'pull_request' | 'release' | 'range' | 'commits' | 'repository';
+        number?: number;
+        tag?: string;
+        base?: string;
+        head?: string;
+        shas?: string[];
+        ref?: string;
+    };
+}
+
 /**
  * A platform the bot has an account on (GitHub, Jira, GitLab...). It owns the account: onboarding, identity, the
  * browser routes the platform redirects to, sign-in. What it can be used for is declared in its manifest
@@ -313,6 +413,9 @@ export interface CodeHostFacet {
  */
 export interface PlatformPlugin {
     readonly manifest: PluginManifest;
+
+    /** Optional: values for a setting with dynamic options (a project, an organisation). Must not throw for ordinary problems: return `error`. */
+    fieldOptions?(ctx: PluginContext, key: string, query?: string): Promise<FieldOptionsResult>;
 
     /** Called after the platform boots and whenever the plugin's configuration changes. */
     init?(ctx: PluginContext): Promise<void>;
@@ -330,6 +433,12 @@ export interface PlatformPlugin {
     connect?: ExistingBotConnector;
     /** Optional: replace the credentials of the connected bot (a lost private key). */
     rotate?: CredentialRotation;
+    /**
+     * Optional, additive: recognise a link to something on this platform (a ticket, pull request, commit, release, compare page...).
+     * Return null for a link that is not yours. A review started from a link asks every enabled platform first, before the
+     * core's generic recogniser of well-known hosts, so a plugin for a self-hosted or unusual host can own its own URLs.
+     */
+    resolveUrl?(ctx: PluginContext, url: string): Promise<ResolvedUrl | null>;
     /** Link (or clear) the real account whose assignment hands work to the bot. */
     setAssignee?(ctx: PluginContext, personId: number | null): Promise<BotIdentity>;
 

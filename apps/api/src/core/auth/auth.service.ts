@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, Logger, NotFoundException, BadRequestException, type OnApplicationBootstrap } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { EnvService } from '@/config/env/env.module';
+import { allowedWebOrigins } from '@/config/env/web-origins';
 import { PlatformEventsService } from '@/core/events/platform-events.service';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import type { AgentAccessRequest, AgentApiToken, AgentUser } from '@/config/drizzle/schema';
@@ -86,9 +87,7 @@ export class AuthService implements OnApplicationBootstrap {
     }
 
     allowedOrigins(): string[] {
-        return [this.env.get('WEB_URL'), ...this.env.get('API_CORS_ORIGINS').split(',')]
-            .map((origin) => origin.trim().replace(/\/+$/, ''))
-            .filter(Boolean);
+        return allowedWebOrigins({ webUrl: this.env.get('WEB_URL'), corsOrigins: this.env.get('API_CORS_ORIGINS'), localWebPort: this.env.get('LOCAL_WEB_PORT') });
     }
 
     // --------------------------------------------------------- authentication

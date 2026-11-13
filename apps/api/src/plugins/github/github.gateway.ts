@@ -7,6 +7,7 @@ import { GithubRepositoriesRepository } from '@/plugins/github/github-apps.repos
 import { httpAuthEnv } from '@/core/git/git-runner';
 import { GithubSpeaker } from './github-speaker.service';
 import { GithubReviewPublisher } from './github-review.publisher';
+import { GithubInsight } from './github-insight';
 
 /**
  * Talks to GitHub on the platform's behalf.
@@ -32,6 +33,9 @@ export class GithubGateway implements RepositoryGateway {
             (repositoryFullName, hint) => this.speakingClient(repositoryFullName, hint),
         );
     }
+
+    /** Pull requests, commits, releases, branches and checks, read-only. */
+    readonly insight = new GithubInsight((repositoryFullName, hint) => this.installationClient(repositoryFullName, hint));
 
     /** Reviews (inline comments + check run), where GitHub shows them. */
     readonly review: RepositoryGateway['review'];

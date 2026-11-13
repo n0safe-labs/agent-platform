@@ -40,8 +40,30 @@ export interface WorkRef {
     labels?: string[];
 }
 
+/** How a run of checks ended (GitHub's `conclusion`; other hosts map their pipeline results onto it). */
+export type CiConclusion = 'success' | 'failure' | 'cancelled' | 'timed_out' | 'neutral' | 'skipped' | 'action_required' | 'stale' | 'startup_failure';
+
+/** A set of checks (a check suite, a workflow run, a pipeline) finished on a branch. */
+export interface CiCompletion {
+    /** Where the code lives (`owner/name`). */
+    repository: string;
+    branch: string;
+    headSha: string;
+    conclusion: CiConclusion;
+    /** Open pull requests the host associates with this run (may be empty). */
+    prNumbers: number[];
+    /** Where a person can read the run. */
+    url: string | null;
+    /** The host's event that carried it (`check_suite` | `workflow_run`). */
+    source: string;
+    /** The workflow's name, when the host says. */
+    name?: string;
+}
+
 export type HostEvent =
     | { type: 'work'; deliveryId: string; work: WorkRef; trigger: TriggerEvent }
+    /** Checks finished on a branch: the core may start a follow-up run when they failed on a pull request an agent opened. */
+    | ({ type: 'ci_completed'; deliveryId: string } & CiCompletion)
     /** Installations/repositories/people changed: the core refreshes its view and tells the dashboard. */
     | { type: 'directory-changed'; deliveryId: string; reason: string }
     | { type: 'ignored'; deliveryId: string; reason: string };

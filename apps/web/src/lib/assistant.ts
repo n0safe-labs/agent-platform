@@ -1,0 +1,522 @@
+/** Pure helpers for the assistant chat: example prompts, tool-step labels, page context, grouping. No UI. */
+
+export const EXAMPLE_PROMPTS = [
+    'Review pull request 103 of owner/repo',
+    'Test the checkout of <app> on staging with real API calls',
+    'What is running on production for <project>?',
+    'Look into why the nightly job failed',
+] as const;
+
+/** The examples, with `<app>` and `<project>` filled in when a project was picked. */
+export function examplePrompts(project?: string | null): string[] {
+    return EXAMPLE_PROMPTS.map((prompt) => fillProject(prompt, project));
+}
+
+/** `<app>` and `<project>` replaced by the picked project's name; unchanged when none is picked. */
+export function fillProject(text: string, project?: string | null): string {
+    const name = project?.trim();
+    return name ? text.replace(/<app>|<project>/g, name) : text;
+}
+
+export interface Capability {
+    id: 'review' | 'test' | 'investigate' | 'where' | 'docs' | 'remember' | 'latest' | 'failed' | 'waiting' | 'release';
+    title: string;
+    example: string;
+    prompt: string;
+}
+
+/** The tiles of the empty state: what the assistant can do, each with a sentence to start from. */
+export const CAPABILITIES: Capability[] = [
+    { id: 'latest', title: 'Review the latest pull request', example: 'Review the latest pull request of <project>', prompt: 'Review the latest pull request of <project>' },
+    { id: 'failed', title: 'What failed today?', example: 'What failed today?', prompt: 'What failed today?' },
+    { id: 'waiting', title: 'What is waiting for me?', example: 'What is waiting for me?', prompt: 'What is waiting for me?' },
+    { id: 'release', title: 'Summarize the last release', example: 'Summarize the last release', prompt: 'Summarize the last release' },
+    { id: 'review', title: 'Review a pull request', example: 'Review pull request 103 of owner/repo', prompt: 'Review pull request <number> of <owner/repo>' },
+    { id: 'test', title: 'Test an app on staging', example: 'Test the checkout of <app> on staging with real API calls', prompt: 'Test the checkout of <app> on staging with real API calls' },
+    { id: 'investigate', title: 'Investigate a failing job', example: 'Look into why the nightly job failed', prompt: 'Look into why <the nightly job> failed' },
+    { id: 'where', title: 'What runs where?', example: 'What is running on production for <project>?', prompt: 'What is running on production for <project>?' },
+    { id: 'docs', title: 'Search our docs', example: 'Search the docs for how we deploy', prompt: 'Search our docs for <topic>' },
+    { id: 'remember', title: 'Remember a convention', example: 'Remember that we squash-merge every pull request', prompt: 'Remember that <a convention to keep>' },
+];
+
+/** True while an example still has a placeholder the person must fill in. */
+export function hasPlaceholder(text: string): boolean {
+    return /<[a-z][a-z -]*>/i.test(text);
+}
+
+const TOOL_LABELS: Array<[RegExp, string]> = [
+    [/knowledge|search_docs|docs/i, 'Searched knowledge'],
+    [/memor/i, 'Checked what it remembers'],
+    [/environment/i, 'Looked up environments'],
+    [/project|scope|repositor/i, 'Looked up projects'],
+    [/review|investigat|start|launch|test/i, 'Prepared the work'],
+    [/job|run/i, 'Looked at jobs'],
+    [/pull|ticket|issue|commit|release|link|url/i, 'Looked at the change'],
+];
+
+/** "Searched knowledge", "Looked up projects": a tool step in words, never the raw tool name. */
+export function toolLabel(toolName: string | null | undefined): string {
+    const name = (toolName ?? '').trim();
+    if (!name) return 'Worked on it';
+    for (const [pattern, label] of TOOL_LABELS) if (pattern.test(name)) return label;
+    const words = name.replace(/[_.\-:]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim().toLowerCase();
+    return words ? `Used ${words}` : 'Worked on it';
+}
+
+/** The job id when the route is a job page. */
+export function jobIdFromPath(pathname: string): string | null {
+    const match = /^\/jobs\/([^/?#]+)/.exec(pathname);
+    if (!match?.[1]) return null;
+    try {
+        return decodeURIComponent(match[1]);
+    } catch {
+        return match[1];
+    }
+}
+
+/** What to tell the assistant about the page the person is on; only job pages say anything. */
+export function pageContext(pathname: string): string | undefined {
+    const jobId = jobIdFromPath(pathname);
+    return jobId ? `I am looking at job ${jobId}.` : undefined;
+}
+
+/** The context goes into the first message of a conversation only. */
+export function withContext(text: string, context: string | undefined, isFirstMessage: boolean): string {
+    return context && isFirstMessage ? `[Context: ${context}]\n\n${text}` : text;
+}
+
+export const MAX_MESSAGE = 8000;
+
+/** `?ask=` text ready to send, or null when there is nothing to send. */
+export function cleanAsk(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    const text = value.trim().slice(0, MAX_MESSAGE);
+    return text || null;
+}
+
+/** Enter sends, Shift+Enter writes a new line; never while an input method is composing. */
+export function shouldSend(event: { key: string; shiftKey: boolean; isComposing?: boolean; ctrlKey?: boolean; metaKey?: boolean }): boolean {
+    return event.key === 'Enter' && !event.shiftKey && !event.isComposing;
+}
+
+export type ThreadItem<T extends { id: string; role: string }> = { kind: 'message'; message: T } | { kind: 'steps'; messages: T[] };
+
+/** Consecutive tool messages become one collapsed group; the rest stay as they are. */
+export function groupMessages<T extends { id: string; role: string }>(messages: T[]): Array<ThreadItem<T>> {
+    const items: Array<ThreadItem<T>> = [];
+    for (const message of messages) {
+        const last = items[items.length - 1];
+        if (message.role === 'tool') {
+            if (last?.kind === 'steps') last.messages.push(message);
+            else items.push({ kind: 'steps', messages: [message] });
+        } else items.push({ kind: 'message', message });
+    }
+    return items;
+}
+
+/** What the server already sent plus what it just returned, by id, order kept. */
+export function mergeMessages<T extends { id: string }>(existing: T[], incoming: T[]): T[] {
+    const byId = new Map(existing.map((message) => [message.id, message] as const));
+    for (const message of incoming) byId.set(message.id, message);
+    return [...byId.values()];
+}
+
+/** A short title for a list row when the server gave none. */
+export function conversationTitle(title: string): string {
+    return title.trim() || 'New conversation';
+}
+
+const LAST_KEY = 'ap-assistant-last';
+
+/** The conversation the side panel and the chat page share. Storage can be blocked: then nothing is remembered. */
+export function readLastConversation(): string | null {
+    try {
+        return window.localStorage.getItem(LAST_KEY) || null;
+    } catch {
+        return null;
+    }
+}
+
+export function rememberConversation(id: string | null): void {
+    try {
+        if (id) window.localStorage.setItem(LAST_KEY, id);
+        else window.localStorage.removeItem(LAST_KEY);
+    } catch {
+        /* storage blocked */
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Chat thread view-models.
+
+/** Poll `messages` this often while the assistant is working, never otherwise. */
+export const POLL_MS = 1000;
+export const pollInterval = (busy: boolean | undefined): number | false => (busy ? POLL_MS : false);
+
+export type StepStatus = 'running' | 'ok' | 'error';
+
+/** The shape the thread needs from a message; the generated client type satisfies it. */
+export interface MessageLike {
+    id: string;
+    role: string;
+    content: string;
+    toolName: string | null;
+    createdAt: string;
+    tool: { name: string; label: string; status: StepStatus; args: Record<string, unknown>; ms: number | null; card: unknown; error: string | null } | null;
+}
+
+export interface StepView<M extends MessageLike> {
+    id: string;
+    message: M;
+    name: string;
+    label: string;
+    status: StepStatus;
+    args: Record<string, unknown>;
+    ms: number | null;
+    error: string | null;
+    card: NonNullable<M['tool']>['card'] | null;
+    startedAt: string;
+}
+
+/** One tool message as a step; messages from before tool calls carried data fall back to their tool name. */
+export function stepOf<M extends MessageLike>(message: M): StepView<M> {
+    const tool = message.tool;
+    return {
+        id: message.id,
+        message,
+        name: tool?.name ?? message.toolName ?? '',
+        label: tool?.label.trim() || toolLabel(message.toolName),
+        status: tool?.status ?? 'ok',
+        args: tool?.args ?? {},
+        ms: tool?.ms ?? null,
+        error: tool?.error ?? null,
+        card: tool?.card ?? null,
+        startedAt: message.createdAt,
+    };
+}
+
+/**
+ * One entry per thing the person sees: their message, an assistant reply with the steps that led to it, or steps without a
+ * reply (still working, stopped, or the reply failed).
+ */
+export type Turn<M extends MessageLike> = { kind: 'user'; message: M } | { kind: 'reply'; message: M; steps: Array<StepView<M>> } | { kind: 'steps'; steps: Array<StepView<M>> };
+
+export function groupTurns<M extends MessageLike>(messages: M[]): Array<Turn<M>> {
+    const turns: Array<Turn<M>> = [];
+    let steps: Array<StepView<M>> = [];
+    const flush = () => {
+        if (steps.length) turns.push({ kind: 'steps', steps });
+        steps = [];
+    };
+    for (const message of messages) {
+        if (message.role === 'tool') steps.push(stepOf(message));
+        else if (message.role === 'assistant') {
+            turns.push({ kind: 'reply', message, steps });
+            steps = [];
+        } else {
+            flush();
+            turns.push({ kind: 'user', message });
+        }
+    }
+    flush();
+    return turns;
+}
+
+/** “Used 3 tools”, “Used 1 tool · 1 failed”, “Working · 2 of 3 done”. */
+export function stepsSummary(steps: Array<{ status: StepStatus }>, live = false): string {
+    const total = steps.length;
+    const failed = steps.filter((step) => step.status === 'error').length;
+    const running = steps.filter((step) => step.status === 'running').length;
+    if (live) return total ? `Working · ${total - running} of ${total} done` : 'Working';
+    const base = `Used ${total} tool${total === 1 ? '' : 's'}`;
+    return failed ? `${base} · ${failed} failed` : base;
+}
+
+/** Short elapsed time of a step: 840 ms, 1.2 s, 1 m 5 s. */
+export function stepDuration(ms: number | null | undefined): string {
+    if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '';
+    if (ms < 1000) return `${Math.round(ms)} ms`;
+    if (ms < 10_000) return `${(ms / 1000).toFixed(1)} s`;
+    const seconds = Math.round(ms / 1000);
+    if (seconds < 60) return `${seconds} s`;
+    return `${Math.floor(seconds / 60)} m ${seconds % 60} s`;
+}
+
+/** Elapsed time of a step that has not finished: from when it appeared. */
+export function runningMs(startedAt: string, now: number): number | null {
+    const start = new Date(startedAt).getTime();
+    return Number.isNaN(start) ? null : Math.max(0, now - start);
+}
+
+/** The arguments of a call as tidy key/value rows; nested values are compact JSON, empty ones are left out. */
+export function argRows(args: Record<string, unknown>): Array<{ key: string; value: string }> {
+    const rows: Array<{ key: string; value: string }> = [];
+    for (const [key, value] of Object.entries(args)) {
+        if (value === null || value === undefined || value === '') continue;
+        const text = typeof value === 'string' ? value : typeof value === 'object' ? JSON.stringify(value) : String(value);
+        rows.push({ key: key.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2'), value: text.length > 600 ? `${text.slice(0, 600)}…` : text });
+    }
+    return rows;
+}
+
+/** Clock time for the hover title of a message; empty for a message not saved yet. */
+export function clockTime(iso: string | null | undefined): string {
+    if (!iso) return '';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+/** The last thing the person said, for the Up arrow in an empty composer. */
+export function lastUserText(messages: Array<{ role: string; content: string }>): string | null {
+    for (let index = messages.length - 1; index >= 0; index--) {
+        const message = messages[index];
+        if (message?.role === 'user') return stripContext(message.content);
+    }
+    return null;
+}
+
+/** The page context is added to a first message for the assistant; the person never typed it. */
+export function stripContext(text: string): string {
+    return text.replace(/^\[Context:[^\]]*\]\n\n/, '');
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Composer: slash commands and the character counter.
+
+export interface SlashCommand {
+    name: string;
+    title: string;
+    hint: string;
+    /** Inserted into the composer; the person completes what is in <angle brackets>. */
+    template: string;
+}
+
+export const SLASH_COMMANDS: SlashCommand[] = [
+    { name: 'review', title: 'Review a pull request', hint: 'owner/repo and number', template: 'Review pull request <number> of <owner/repo>' },
+    { name: 'test', title: 'Test an app', hint: 'app and environment', template: 'Test <what to check> of <app> on staging with real API calls' },
+    { name: 'investigate', title: 'Investigate a problem', hint: 'a job or symptom', template: 'Investigate why <job or symptom> failed' },
+    { name: 'projects', title: 'List projects', hint: 'optional filter', template: 'List the projects I can work on' },
+    { name: 'environments', title: 'Show environments', hint: 'what runs where', template: 'What runs where for <project>?' },
+];
+
+/** While the composer holds only `/word`, the commands that match it; null when it is something else. */
+export function slashMatches(draft: string): SlashCommand[] | null {
+    const match = /^\/([a-z]*)$/i.exec(draft);
+    if (!match) return null;
+    const query = (match[1] ?? '').toLowerCase();
+    return SLASH_COMMANDS.filter((command) => command.name.startsWith(query));
+}
+
+/** `/review 12 of a/b` is a command with arguments: the template with nothing to fill from them, or null. */
+export function slashCommand(draft: string): SlashCommand | null {
+    const match = /^\/([a-z]+)(?:\s|$)/i.exec(draft);
+    return SLASH_COMMANDS.find((command) => command.name === match?.[1]?.toLowerCase()) ?? null;
+}
+
+/** Text for the composer after picking a command: the template, or the template followed by what was typed after it. */
+export function expandSlash(draft: string): string {
+    const command = slashCommand(draft);
+    if (!command) return draft;
+    const rest = draft.replace(/^\/[a-z]+\s*/i, '').trim();
+    return rest ? `${command.template.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim()} ${rest}` : command.template;
+}
+
+/** The first `<placeholder>` of a template, so the composer can select it for typing over. */
+export function firstPlaceholder(text: string): { start: number; end: number } | null {
+    const match = /<[a-z][^<>]*>/i.exec(text);
+    return match ? { start: match.index, end: match.index + match[0].length } : null;
+}
+
+/** The counter appears near the limit only. */
+export function charCounter(length: number, max = MAX_MESSAGE): { show: boolean; left: number; over: boolean } {
+    return { show: length >= max * 0.8, left: max - length, over: length > max };
+}
+
+/** Why sending is not possible right now, in words; null when it is. */
+export function sendBlock(state: { ready: boolean; busy: boolean; sending: boolean; length: number }): string | null {
+    if (!state.ready) return 'The assistant is not set up yet.';
+    if (state.busy || state.sending) return 'The assistant is still working. Stop it or wait for the answer.';
+    if (state.length > MAX_MESSAGE) return `Messages are limited to ${MAX_MESSAGE.toLocaleString('en')} characters.`;
+    return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Conversation list.
+
+/** Conversations whose title or project contains every word typed. */
+export function filterConversations<T extends { title: string; scope: string | null }>(list: T[], query: string): T[] {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return list;
+    return list.filter((entry) => {
+        const haystack = `${conversationTitle(entry.title)} ${entry.scope ?? ''}`.toLowerCase();
+        return words.every((word) => haystack.includes(word));
+    });
+}
+
+/** The project part of `<platform>:<project>`. */
+export function scopeName(scope: string | null | undefined): string {
+    return scope ? scope.slice(scope.indexOf(':') + 1) : '';
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Highlighting search terms in a snippet.
+
+export interface TextPart {
+    text: string;
+    match: boolean;
+}
+
+/** Splits `text` so every word of `query` (at least 2 letters) is its own marked part. Nothing is ever turned into markup. */
+export function highlightTerms(text: string, query: string): TextPart[] {
+    const words = [...new Set(query.toLowerCase().split(/[\s,;:()"']+/).filter((word) => word.length >= 2))].sort((a, b) => b.length - a.length);
+    if (!text) return [];
+    if (!words.length) return [{ text, match: false }];
+    const pattern = new RegExp(words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi');
+    const parts: TextPart[] = [];
+    let cursor = 0;
+    for (const found of text.matchAll(pattern)) {
+        const index = found.index ?? 0;
+        if (index > cursor) parts.push({ text: text.slice(cursor, index), match: false });
+        parts.push({ text: found[0], match: true });
+        cursor = index + found[0].length;
+    }
+    if (cursor < text.length) parts.push({ text: text.slice(cursor), match: false });
+    return parts;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Conversation list: pinned group, export filename.
+
+/** Pinned conversations first (in their order), then the others (in their order). */
+export function groupConversations<T extends { pinned: boolean }>(list: T[]): { pinned: T[]; others: T[] } {
+    return { pinned: list.filter((entry) => entry.pinned), others: list.filter((entry) => !entry.pinned) };
+}
+
+/** A file name safe to save: the server's name without path parts or odd characters, `.md` guaranteed. */
+export function exportFilename(filename: string | null | undefined, fallbackTitle = 'conversation'): string {
+    const base = (filename ?? '').split(/[\\/]/).pop() ?? '';
+    const clean = base.replace(/[^\w.\- ]+/g, '-').replace(/^[.\- ]+/, '').trim();
+    const name = clean || `${fallbackTitle.replace(/[^\w.\- ]+/g, '-').trim() || 'conversation'}.md`;
+    return /\.md$/i.test(name) ? name : `${name}.md`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Message actions: suggestions, feedback, edits and what the cache holds after them.
+
+export type Feedback = 'up' | 'down';
+
+/** Clicking the selected thumb clears it; clicking the other one switches. */
+export function nextFeedback(current: Feedback | null | undefined, clicked: Feedback): Feedback | null {
+    return current === clicked ? null : clicked;
+}
+
+/** The same messages with one message's thumb changed. */
+export function withFeedback<M extends { id: string; feedback: Feedback | null }>(messages: M[], id: string, value: Feedback | null): M[] {
+    return messages.map((message) => (message.id === id ? { ...message, feedback: value } : message));
+}
+
+/** Follow-up chips: trimmed, no empty or repeated ones, at most `max`; none while the assistant works or after the person moved on. */
+export function visibleSuggestions(suggestions: readonly string[] | null | undefined, state: { busy: boolean; latest: boolean }, max = 4): string[] {
+    if (state.busy || !state.latest || !suggestions) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of suggestions) {
+        const text = raw.trim().slice(0, 200);
+        const key = text.toLowerCase();
+        if (!text || seen.has(key)) continue;
+        seen.add(key);
+        out.push(text);
+        if (out.length >= max) break;
+    }
+    return out;
+}
+
+/** Ids of the messages the actions apply to: the last assistant reply, the last thing the person said. */
+export function actionTargets(messages: Array<{ id: string; role: string }>): { lastReplyId: string | null; lastUserId: string | null } {
+    let lastReplyId: string | null = null;
+    let lastUserId: string | null = null;
+    for (const message of messages) {
+        if (message.role === 'assistant') lastReplyId = message.id;
+        else if (message.role === 'user') lastUserId = message.id;
+    }
+    return { lastReplyId, lastUserId };
+}
+
+/**
+ * The cached messages after a rewrite: an edit drops everything from the edited message on, a regenerate drops what followed
+ * the last thing the person said; what the server returned is merged on top. The next poll settles anything still off.
+ */
+export function mergeRewrite<T extends { id: string; role: string }>(existing: T[], incoming: T[], from: { editedId: string } | { regenerate: true }): T[] {
+    let cut = existing.length;
+    if ('editedId' in from) {
+        const index = existing.findIndex((message) => message.id === from.editedId);
+        if (index >= 0) cut = index;
+    } else {
+        for (let index = existing.length - 1; index >= 0; index--) {
+            if (existing[index]?.role === 'user') {
+                cut = index + 1;
+                break;
+            }
+        }
+    }
+    return mergeMessages(existing.slice(0, cut), incoming);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Composer: `@project` and `#pull request` mentions.
+
+/** `owner/name`: what a project or repository is written as in a message. */
+export const isRepositoryName = (text: string): boolean => /^[\w.-]+\/[\w.-]+$/.test(text);
+
+export type Mention =
+    | { kind: 'project'; query: string; start: number; end: number }
+    | { kind: 'pull_request'; query: string; start: number; end: number; repository: string };
+
+/**
+ * What the person is typing at the caret: `@word` (pick a project) or `#word` after `owner/name` (pick a pull request), or just
+ * `#word` when the conversation already has a repository. `start..end` is the text a pick replaces. Null otherwise.
+ */
+export function detectMention(text: string, caret: number, defaultRepository?: string | null): Mention | null {
+    const end = Math.max(0, Math.min(caret, text.length));
+    const before = text.slice(0, end);
+    const project = /(^|\s)@([\w.\-/]*)$/.exec(before);
+    if (project) {
+        const query = project[2] ?? '';
+        return { kind: 'project', query, start: end - query.length - 1, end };
+    }
+    const pull = /(^|\s)([\w.-]+\/[\w.-]+)?#([^\s#]*)$/.exec(before);
+    if (pull) {
+        const written = pull[2];
+        const query = pull[3] ?? '';
+        if (written) return { kind: 'pull_request', query, repository: written, start: end - query.length - 1 - written.length, end };
+        const fallback = defaultRepository?.trim();
+        if (fallback && isRepositoryName(fallback)) return { kind: 'pull_request', query, repository: fallback, start: end - query.length - 1, end };
+    }
+    return null;
+}
+
+/** The text and caret after a pick: the mention replaced by `replacement` and a space. */
+export function applyMention(text: string, mention: Pick<Mention, 'start' | 'end'>, replacement: string): { text: string; caret: number } {
+    const after = text.slice(mention.end);
+    const spacer = after.startsWith(' ') ? '' : ' ';
+    const next = `${text.slice(0, mention.start)}${replacement}${spacer}${after}`;
+    return { text: next, caret: mention.start + replacement.length + 1 };
+}
+
+/** Projects matching what was typed after `@`: label starts with it first, then contains it; at most `max`. */
+export function matchPlaces<T extends { label: string }>(places: T[], query: string, max = 8): T[] {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return places.slice(0, max);
+    const starts: T[] = [];
+    const contains: T[] = [];
+    for (const place of places) {
+        const label = place.label.toLowerCase();
+        if (label.startsWith(needle) || label.split('/')[1]?.startsWith(needle)) starts.push(place);
+        else if (label.includes(needle)) contains.push(place);
+    }
+    return [...starts, ...contains].slice(0, max);
+}
+
+/** `owner/name#number`, what a picked pull request becomes in the message. */
+export const pullRequestRef = (repository: string, number: number): string => `${repository}#${number}`;

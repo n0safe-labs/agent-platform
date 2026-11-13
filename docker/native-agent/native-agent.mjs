@@ -5,9 +5,12 @@
 import { WebSocketServer } from 'ws';
 import { createTools } from './tools.mjs';
 import { parseToolList, styleTools } from './tool-styles.mjs';
-import { chooseReflection, readModelSettings, runAgent } from './agent-loop.mjs';
+import { EXPLORE_TOOLS, chooseReflection, readExploreSettings, readModelSettings, runAgent } from './agent-loop.mjs';
 import { ADVISOR_SYSTEM, ADVISOR_TOOLS, VERIFIER_SYSTEM, parsePhases, runPhases } from './phases.mjs';
 import { connectMcpServers, mergeTools, parseMcpServers } from './mcp.mjs';
+import { readTestingConfig } from './env-policy.mjs';
+import { createTestingTools } from './browser-tool.mjs';
+import { readWebConfig } from './web-policy.mjs';
 
 const MODEL_API_RESOURCE = 'urn:agent-platform:model-api';
 const WORKSPACE = process.env.AGENT_WORKSPACE || '/workspace';
@@ -50,6 +53,27 @@ if (mcpServers.length) {
     tools = mergeTools(tools, mcp);
     console.log(`native agent: MCP ${mcpServers.length} server(s), ${mcp?.definitions.length ?? 0} tool(s)`);
 }
+
+// Network tools. http_request + the browser come with testing (the controller named environments in AGENT_TEST_ENVS, or turned
+// on the sandbox-only mode AGENT_TESTING=1); the browser and web_fetch also come with AGENT_WEB_MODE=allowlist|public
+// (AGENT_WEB_HOSTS lists the hosts of allowlist mode); web_search comes with AGENT_SEARCH_URL. Read-only roles get them too:
+// they change no repo files.
+const testing = readTestingConfig(process.env);
+const web = readWebConfig(process.env);
+const webOn = web.mode !== 'off';
+if (testing.enabled || webOn || web.searchUrl) {
+    tools = createTestingTools({ base: tools, environments: testing.environments, testing: testing.enabled, web: { mode: web.mode, hosts: web.hosts }, searchUrl: web.searchUrl });
+    const closeBrowser = () => tools.close?.();
+    process.once('SIGTERM', () => { Promise.resolve(closeBrowser()).finally(() => process.exit(0)); });
+    process.once('beforeExit', closeBrowser);
+    console.log(`native agent: network tools (testing ${testing.enabled ? `on, ${testing.environments.length} environment(s) + localhost sandbox` : 'off'}; web ${web.mode}${web.mode === 'allowlist' ? ` ${web.hosts.length} host(s)` : ''}; search ${web.searchUrl ? 'on' : 'off'})`);
+}
+
+// The explore sub-agent: a read-only toolbox of its own (fixed list, whatever AGENT_TOOLS says), on unless AGENT_EXPLORE=0.
+const exploreSettings = readExploreSettings(process.env);
+const exploreTools = exploreSettings.enabled
+    ? styleTools(createTools({ root: WORKSPACE, readOnly: true, enabled: EXPLORE_TOOLS }), process.env.AGENT_TOOL_STYLE)
+    : null;
 
 const wss = new WebSocketServer({
     host: '0.0.0.0',
@@ -162,14 +186,19 @@ wss.on('connection', (socket) => {
                             ...common,
                             prompt: text,
                             tools,
+                            explore: exploreTools ? { tools: exploreTools, steps: exploreSettings.steps } : null,
                             reflection,
                             // Set by the controller only for projects that let the agent ask for repositories.
                             canRequestAccess: process.env.AGENT_ACCESS_REQUESTS === '1',
+                            // Set by the API: the controller decides on capability requests and runs the task again.
+                            canRequestCapability: process.env.AGENT_CAPABILITY_REQUESTS === '1',
                             // Set by the controller for every run: it fetches the context and runs the task again.
                             canRequestContext: process.env.AGENT_CONTEXT_REQUESTS === '1',
                             // Extra comments on the ticket, and the memory / coordination tools: both set by the controller.
                             canComment: process.env.AGENT_COMMENTS === '1',
                             canShare: process.env.AGENT_SHARED === '1',
+                            // Environment notes and requests ride along with the testing tools.
+                            canTestEnvironments: testing.enabled,
                             // The most model calls the run may use (the controller sets it per project); the last one is a wrap-up.
                             maxSteps: Math.min(500, Math.max(5, Number.parseInt(process.env.AGENT_MAX_STEPS ?? '', 10) || 60)),
                             // Fully autonomous jobs are never offered the question tool.
@@ -188,6 +217,8 @@ wss.on('connection', (socket) => {
                                 remember: (note) => emit('chat/remember', { note }),
                                 claim: (claim) => emit('chat/claim', { claim }),
                                 message: (message) => emit('chat/message', { message }),
+                                environment: (environment) => emit('chat/environment', { environment }),
+                                environmentRequest: (request) => emit('chat/environment-request', { request }),
                                 questions: (questions, form) => emit('chat/questions', { questions, ...(form ? { form } : {}) }),
                                 usage: meter.report,
                             },

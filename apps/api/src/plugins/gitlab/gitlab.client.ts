@@ -56,6 +56,62 @@ export interface GitlabNote {
     system?: boolean;
 }
 
+export interface GitlabMergeRequest {
+    iid: number;
+    title: string;
+    description?: string | null;
+    state: string;
+    draft?: boolean;
+    work_in_progress?: boolean;
+    updated_at: string;
+    web_url: string;
+    source_branch: string;
+    target_branch: string;
+    labels?: string[];
+    author?: { username?: string } | null;
+    sha?: string | null;
+    merge_status?: string | null;
+    diff_refs?: { base_sha?: string; head_sha?: string } | null;
+    changes_count?: string | null;
+    user_notes_count?: number;
+    reviewers?: Array<{ username?: string }>;
+    head_pipeline?: { status?: string } | null;
+}
+
+export interface GitlabCommit {
+    id: string;
+    title?: string;
+    message?: string;
+    author_name?: string;
+    committed_date?: string;
+    created_at?: string;
+    web_url?: string;
+}
+
+export interface GitlabRelease {
+    tag_name: string;
+    name?: string | null;
+    released_at?: string | null;
+    created_at?: string;
+    upcoming_release?: boolean;
+    _links?: { self?: string };
+}
+
+export interface GitlabPipeline {
+    id: number;
+    status: string;
+    web_url?: string;
+}
+
+export interface GitlabJob {
+    name: string;
+    stage?: string;
+    status: string;
+    allow_failure?: boolean;
+    web_url?: string;
+    failure_reason?: string | null;
+}
+
 /** `issues` or `merge_requests`: GitLab numbers them separately, so every item call says which. */
 export type ItemPath = 'issues' | 'merge_requests';
 
@@ -210,5 +266,41 @@ export class GitlabClient {
 
     setStatus(path: string, sha: string, body: { state: string; name: string; description: string; target_url?: string }): Promise<unknown> {
         return this.request(`/projects/${GitlabClient.id(path)}/statuses/${sha}`, { method: 'POST', body });
+    }
+
+    // ---------------------------------------------------------------------------------------------- insight (read-only, single page)
+    private query(params: Record<string, string | number | undefined>): string {
+        const parts = Object.entries(params).filter(([, value]) => value !== undefined && value !== '').map(([key, value]) => `${key}=${encodeURIComponent(String(value))}`);
+        return parts.length ? `?${parts.join('&')}` : '';
+    }
+
+    listMergeRequests(path: string, params: { state: string; per_page: number; author_username?: string; search?: string }): Promise<GitlabMergeRequest[] | null> {
+        return this.request(`/projects/${GitlabClient.id(path)}/merge_requests${this.query({ ...params, order_by: 'updated_at', sort: 'desc' })}`, { allow404: true });
+    }
+
+    mergeRequest(path: string, iid: number): Promise<GitlabMergeRequest | null> {
+        return this.request(`/projects/${GitlabClient.id(path)}/merge_requests/${iid}`, { allow404: true });
+    }
+
+    listCommits(path: string, params: { ref_name?: string; since?: string; path?: string; per_page: number }): Promise<GitlabCommit[] | null> {
+        return this.request(`/projects/${GitlabClient.id(path)}/repository/commits${this.query(params)}`, { allow404: true });
+    }
+
+    listReleases(path: string, perPage: number): Promise<GitlabRelease[] | null> {
+        return this.request(`/projects/${GitlabClient.id(path)}/releases${this.query({ per_page: perPage, order_by: 'released_at', sort: 'desc' })}`, { allow404: true });
+    }
+
+    searchBranches(path: string, search: string | undefined, perPage: number): Promise<Array<{ name: string }> | null> {
+        return this.request(`/projects/${GitlabClient.id(path)}/repository/branches${this.query({ search, per_page: perPage })}`, { allow404: true });
+    }
+
+    /** Pipelines of a ref (or of a commit when `ref` is a full sha), newest first. */
+    listPipelines(path: string, ref: string, perPage = 1): Promise<GitlabPipeline[] | null> {
+        const key = /^[0-9a-f]{40}$/i.test(ref) ? 'sha' : 'ref';
+        return this.request(`/projects/${GitlabClient.id(path)}/pipelines${this.query({ [key]: ref, per_page: perPage, order_by: 'id', sort: 'desc' })}`, { allow404: true });
+    }
+
+    pipelineJobs(path: string, pipelineId: number): Promise<GitlabJob[] | null> {
+        return this.request(`/projects/${GitlabClient.id(path)}/pipelines/${pipelineId}/jobs?per_page=100`, { allow404: true });
     }
 }

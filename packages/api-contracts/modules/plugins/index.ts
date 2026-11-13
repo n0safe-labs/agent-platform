@@ -6,7 +6,10 @@ import { z } from 'zod';
  * is the same for every plugin, present and future.
  * Routes: /plugins/*  (administrators)
  */
-const fieldBase = { key: z.string(), label: z.string(), help: z.string().optional(), group: z.string().optional() };
+const needsSchema = z.object({ field: z.string(), capability: z.enum(['reasoning', 'tools', 'vision']) });
+const fieldBase = { key: z.string(), label: z.string(), help: z.string().optional(), group: z.string().optional(), needs: needsSchema.optional() };
+/** "The plugin can list valid values at run time": see `plugins.fieldOptions`. */
+const dynamicOptionsSchema = z.object({ from: z.literal('dynamic'), search: z.boolean().optional(), allowCustom: z.boolean().optional() });
 const optionSchema = z.object({ value: z.string(), label: z.string(), hint: z.string().optional() });
 
 export const configFieldSchema = z.discriminatedUnion('type', [
@@ -22,9 +25,10 @@ export const configFieldSchema = z.discriminatedUnion('type', [
         maxLength: z.number().optional(),
         pattern: z.string().optional(),
         patternHint: z.string().optional(),
+        options: dynamicOptionsSchema.optional(),
     }),
-    z.object({ ...fieldBase, type: z.literal('select'), required: z.boolean().optional(), default: z.string().optional(), options: z.array(optionSchema) }),
-    z.object({ ...fieldBase, type: z.literal('multiselect'), required: z.boolean().optional(), default: z.array(z.string()).optional(), options: z.array(optionSchema), minItems: z.number().optional(), maxItems: z.number().optional() }),
+    z.object({ ...fieldBase, type: z.literal('select'), required: z.boolean().optional(), default: z.string().optional(), options: z.array(optionSchema), dynamicOptions: dynamicOptionsSchema.optional() }),
+    z.object({ ...fieldBase, type: z.literal('multiselect'), required: z.boolean().optional(), default: z.array(z.string()).optional(), options: z.array(optionSchema), dynamicOptions: dynamicOptionsSchema.optional(), minItems: z.number().optional(), maxItems: z.number().optional() }),
     z.object({ ...fieldBase, type: z.literal('toggle'), default: z.boolean().optional() }),
     z.object({ ...fieldBase, type: z.literal('number'), required: z.boolean().optional(), default: z.number().optional(), min: z.number(), max: z.number(), step: z.number().optional(), integer: z.boolean().optional(), unit: z.string().optional() }),
     z.object({
@@ -37,17 +41,29 @@ export const configFieldSchema = z.discriminatedUnion('type', [
         itemHint: z.string().optional(),
         itemMaxLength: z.number().optional(),
         suggestions: z.array(z.string()).optional(),
+        options: dynamicOptionsSchema.optional(),
     }),
 ]);
 
 /** What one setting can hold: text, a number, on/off, or a list of strings. */
 export const configValueSchema = z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]);
 
-export const modelInfoSchema = z.object({ id: z.string(), label: z.string() });
+/** What a provider really knows about a model; a missing fact is unknown, not false. */
+export const modelFactsSchema = z.object({
+    reasoning: z.boolean().optional(),
+    reasoningEfforts: z.array(z.string()).optional(),
+    contextWindow: z.number().optional(),
+    tools: z.boolean().optional(),
+    vision: z.boolean().optional(),
+    description: z.string().optional(),
+});
+export const modelInfoSchema = z.object({ id: z.string(), label: z.string(), /** Who serves or owns it, for grouping. */ group: z.string().optional() }).extend(modelFactsSchema.shape);
+
+export const fieldOptionSchema = z.object({ value: z.string(), label: z.string(), hint: z.string().optional(), group: z.string().optional(), facts: modelFactsSchema.optional() });
 
 export const pluginSchema = z.object({
     id: z.string(),
-    kind: z.enum(['platform', 'agent-provider', 'notifier', 'harness']),
+    kind: z.enum(['platform', 'agent-provider', 'notifier', 'harness', 'knowledge', 'extension']),
     /** Platforms: what they can be used for (a source of work, a place code lives). */
     provides: z.array(z.enum(['work-source', 'code-host'])),
     /** Source-of-work platforms: the ways they group work (project, board, epic…), in their own words. */
@@ -110,6 +126,14 @@ export const pluginsContract = oc.tag('Plugins').prefix('/plugins-admin').router
         .route({ method: 'GET', path: '/models', summary: 'Models of an enabled agent provider (for policies)' })
         .input(z.object({ pluginId: z.string() }))
         .output(z.object({ models: z.array(modelInfoSchema), /** Why the list is empty, when the provider could not answer. */ error: z.string().nullable() })),
+    fieldOptions: oc
+        .route({ method: 'GET', path: '/field-options', summary: 'Values a setting with dynamic options can take, listed by the plugin (a model, a project…)' })
+        .input(z.object({ pluginId: z.string(), key: z.string(), query: z.string().max(200).optional() }))
+        .output(z.object({
+            options: z.array(fieldOptionSchema),
+            /** Why the list could not be loaded (the options may still hold part of it); null when it loaded. */
+            error: z.string().nullable(),
+        })),
     providers: oc
         .route({ method: 'GET', path: '/providers', summary: 'Enabled agent providers a policy may choose from' })
         .input(z.object({}))

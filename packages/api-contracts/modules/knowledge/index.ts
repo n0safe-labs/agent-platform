@@ -1,0 +1,125 @@
+import { oc } from '@orpc/contract';
+import { z } from 'zod';
+import { configFieldSchema } from '../plugins';
+
+/**
+ * External knowledge bases agents can search: pages people write by hand, websites, and whatever a knowledge plugin connects
+ * (a wiki, a runbook repository, a ticket archive). A source belongs to the whole organisation (`global`) or one project.
+ * Routes: /knowledge/*
+ */
+export const knowledgeSourceKindSchema = z.enum(['text', 'web', 'plugin']);
+
+export const knowledgeSourceSchema = z.object({
+    id: z.string(),
+    /** `global` or `<platform>:<project>`. */
+    scope: z.string(),
+    name: z.string(),
+    kind: knowledgeSourceKindSchema,
+    /** For `plugin` sources: the plugin id. */
+    plugin: z.string().nullable(),
+    /** What the person filled in (URLs, a space key...). Never holds a secret: credentials are plugin settings. */
+    config: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
+    enabled: z.boolean(),
+    /** Plugin sources in live mode keep no copy: they are searched on demand. */
+    live: z.boolean(),
+    status: z.enum(['idle', 'syncing', 'error']),
+    error: z.string().nullable(),
+    docCount: z.number(),
+    chunkCount: z.number(),
+    /** Re-sync automatically every this many hours; 0 = only by hand. */
+    intervalHours: z.number(),
+    lastSyncAt: z.string().nullable(),
+    createdAt: z.string(),
+});
+
+export const knowledgeDocSchema = z.object({
+    id: z.string(),
+    sourceId: z.string(),
+    uri: z.string(),
+    title: z.string(),
+    url: z.string().nullable(),
+    chars: z.number(),
+    /** `agent:<jobId>`, `user`, or null (older or synced pages). */
+    author: z.string().nullable().optional(),
+    updatedAt: z.string(),
+});
+
+export const knowledgeHitSchema = z.object({
+    sourceId: z.string(),
+    sourceName: z.string(),
+    uri: z.string(),
+    title: z.string(),
+    url: z.string().nullable(),
+    snippet: z.string(),
+    score: z.number(),
+});
+
+export const knowledgePluginInfoSchema = z.object({
+    id: z.string(),
+    name: z.string(),
+    description: z.string(),
+    enabled: z.boolean(),
+    ready: z.boolean(),
+    /** Which modes it offers. */
+    modes: z.array(z.enum(['index', 'live'])),
+    /** The form asked when a source of this plugin is added. */
+    sourceConfig: z.array(configFieldSchema),
+});
+
+const sourceInput = z.object({
+    scope: z.string().trim().min(1).max(200).default('global'),
+    name: z.string().trim().min(1).max(80),
+    kind: knowledgeSourceKindSchema,
+    plugin: z.string().max(60).optional(),
+    config: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).default({}),
+    intervalHours: z.number().int().min(0).max(24 * 30).default(24),
+    live: z.boolean().default(false),
+});
+
+export const knowledgeContract = oc.tag('Knowledge').prefix('/knowledge').router({
+    overview: oc
+        .route({ method: 'GET', path: '/overview', summary: 'Every source, and the plugins that can add more' })
+        .input(z.object({}))
+        .output(z.object({ sources: z.array(knowledgeSourceSchema), plugins: z.array(knowledgePluginInfoSchema) })),
+    createSource: oc
+        .route({ method: 'POST', path: '/sources/create', summary: 'Add a source (and index it)' })
+        .input(sourceInput)
+        .output(z.object({ source: knowledgeSourceSchema })),
+    updateSource: oc
+        .route({ method: 'POST', path: '/sources/update', summary: 'Rename, re-configure, enable or disable a source' })
+        .input(
+            z.object({
+                id: z.string(),
+                name: z.string().trim().min(1).max(80).optional(),
+                config: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional(),
+                intervalHours: z.number().int().min(0).max(24 * 30).optional(),
+                live: z.boolean().optional(),
+                enabled: z.boolean().optional(),
+            }),
+        )
+        .output(z.object({ source: knowledgeSourceSchema })),
+    removeSource: oc
+        .route({ method: 'POST', path: '/sources/remove', summary: 'Delete a source and everything indexed from it' })
+        .input(z.object({ id: z.string() }))
+        .output(z.object({ removed: z.boolean() })),
+    syncSource: oc
+        .route({ method: 'POST', path: '/sources/sync', summary: 'Index a source now' })
+        .input(z.object({ id: z.string() }))
+        .output(z.object({ source: knowledgeSourceSchema })),
+    docs: oc
+        .route({ method: 'GET', path: '/docs', summary: 'The pages of one source' })
+        .input(z.object({ sourceId: z.string(), limit: z.coerce.number().int().min(1).max(500).default(100) }))
+        .output(z.object({ docs: z.array(knowledgeDocSchema) })),
+    addText: oc
+        .route({ method: 'POST', path: '/docs/add', summary: 'Write a page into a text source' })
+        .input(z.object({ sourceId: z.string(), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(200_000) }))
+        .output(z.object({ doc: knowledgeDocSchema })),
+    removeDoc: oc
+        .route({ method: 'POST', path: '/docs/remove', summary: 'Delete one page' })
+        .input(z.object({ id: z.string() }))
+        .output(z.object({ removed: z.boolean() })),
+    search: oc
+        .route({ method: 'POST', path: '/search', summary: 'Search the way an agent would (to try a source out)' })
+        .input(z.object({ query: z.string().trim().min(1).max(500), scope: z.string().max(200).optional(), limit: z.number().int().min(1).max(20).default(8) }))
+        .output(z.object({ hits: z.array(knowledgeHitSchema) })),
+});

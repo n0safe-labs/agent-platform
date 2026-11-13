@@ -8,6 +8,8 @@ import { ProjectAccessService } from './project-access.service';
 import { SimilarIssuesService } from './similar-issues.service';
 import { SharedMemoryService } from './shared-memory.service';
 import { ActivityService } from './activity.service';
+import { EnvironmentsService } from './environments.service';
+import { renderEnvironments } from '../utils/environments';
 import { renderSharedContext } from '../utils/shared-context';
 
 const PER_ITEM = 4000;
@@ -29,6 +31,7 @@ export class ContextRequestsService {
         private readonly access: ProjectAccessService,
         private readonly memory: SharedMemoryService,
         private readonly activity: ActivityService,
+        private readonly environments: EnvironmentsService,
     ) {}
 
     async fulfil(job: AgentJob, config: { scopeRepositories?: string[] | null; useInstallationId?: number | null } | null, requests: readonly ContextRequest[], current: Issue): Promise<{ note: string; found: string[]; refused: string[] }> {
@@ -87,6 +90,10 @@ export class ContextRequestsService {
                 const messages = await this.activity.messagesFor(job, new Date(Date.now() - 24 * 3_600_000)).catch(() => []);
                 found.push('activity');
                 sections.push(renderSharedContext({ others, messages }) || '### Other agents\nNo other agent is working in this project, and nobody has written to you.');
+            } else if (request.kind === 'environments') {
+                const rows = await this.environments.forJob(job).catch(() => []);
+                found.push('environments');
+                sections.push(renderEnvironments(rows) || '### Known environments\nNone is registered for this project or the organisation yet. Say what you need with request_environment, or record one you reached with register_environment.');
             } else if (request.kind === 'project') {
                 const grants = await this.access.grantsFor(job, config as never).catch(() => []);
                 const reach = await this.links.reachable(subject).catch(() => []);

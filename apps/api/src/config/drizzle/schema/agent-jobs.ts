@@ -44,6 +44,7 @@ export const agentJobTriggerEnum = pgEnum('agent_job_trigger', [
     'mention',
     'pull_request',
     'sub_agent',
+    'ci_fix',
 ]);
 
 export const agentJobEventLevelEnum = pgEnum('agent_job_event_level', ['debug', 'info', 'warn', 'error']);
@@ -94,6 +95,8 @@ export const agentJobs = pgTable(
         role: text('role').notNull().default('issue_solver'),
         /** The kind of work item: issue or pull_request. */
         targetType: text('target_type').notNull().default('issue'),
+        /** For reviews and test runs of something other than one ticket or pull request: a release, a commit list, a range. */
+        target: jsonb('target').$type<Record<string, unknown>>(),
         /** Parent job when this job was spawned as a sub-agent. */
         parentJobId: uuid('parent_job_id'),
         /** Cross-repository references the job may read/write (scoped). */
@@ -594,6 +597,161 @@ export type AgentMessageRow = typeof agentMessages.$inferSelect;
 export type AgentOrchestratorLogRow = typeof agentOrchestratorLog.$inferSelect;
 export type AgentScopeRepository = typeof agentScopeRepositories.$inferSelect;
 export type AgentRepoAccessRequest = typeof agentRepoAccessRequests.$inferSelect;
+
+// ==========================================
+// ENVIRONMENTS AND TEST RUNS
+// ==========================================
+
+/**
+ * Where a project's software runs (staging, production, a preview...) and how to reach it. People register them; agents that
+ * discover one record it as `proposed` until a person confirms. Production is only ever read, never written to.
+ * `scope` is `global` (the whole organisation), a project (`<platform>:<scope>`) or a repository (`repo:<platform>:<repository>`).
+ */
+export const agentEnvironments = pgTable(
+    'agent_environments',
+    {
+        id: uuid('id').primaryKey().defaultRandom(),
+        scope: text('scope').notNull(),
+        name: text('name').notNull(),
+        /** Any label (production, staging, qa-eu...). Only `production` and `protected` decide what a run may do. */
+        kind: text('kind').notNull().default('staging'),
+        baseUrl: text('base_url').notNull(),
+        apiUrl: text('api_url'),
+        /** More places to reach it: web, API, admin console, docs... */
+        endpoints: jsonb('endpoints').$type<Array<{ name: string; url: string; type: string; notes: string }>>().notNull().default([]),
+        /** Free key/values an agent can read (region, owner, login hint). */
+        facts: jsonb('facts').$type<Record<string, string>>().notNull().default({}),
+        /** Other projects (`<platform>:<project>`) or repositories (`repo:<platform>:<owner/name>`) this environment also serves. */
+        appliesTo: jsonb('applies_to').$type<string[]>().notNull().default([]),
+        /** Never written to, whatever else is set. Production is protected without it. */
+        protected: boolean('protected').notNull().default(false),
+        /** How to reach and authenticate, conventions (never a secret). */
+        notes: text('notes').notNull().default(''),
+        /** Whether tests may change data there. Never true for production. */
+        allowWrites: boolean('allow_writes').notNull().default(false),
+        /** proposed | confirmed | retired */
+        status: text('status').notNull().default('proposed'),
+        /** `user:<name>` or `agent`. */
+        source: text('source').notNull().default('user'),
+        sourceJobId: uuid('source_job_id'),
+        lastVerifiedAt: timestamp('last_verified_at'),
+        /** pass | fail | unknown, from the latest test run. */
+        lastResult: text('last_result').notNull().default('unknown'),
+        createdAt: timestamp('created_at').notNull().defaultNow(),
+        updatedAt: timestamp('updated_at').notNull().defaultNow(),
+    },
+    (table) => ({ scopeName: unique('agent_environments_scope_name_unique').on(table.scope, table.name), scopeIdx: index('agent_environments_scope_idx').on(table.scope) }),
+);
+
+/** What is attached to an environment: a note written by a person, a knowledge source or page, a memory. */
+export const agentEnvironmentLinks = pgTable(
+    'agent_environment_links',
+    {
+        id: uuid('id').primaryKey().defaultRandom(),
+        environmentId: uuid('environment_id').notNull(),
+        /** note | knowledge_source | knowledge_doc | memory */
+        targetKind: text('target_kind').notNull(),
+        /** The source, page or memory id; null for a note. */
+        targetId: text('target_id'),
+        title: text('title').notNull().default(''),
+        body: text('body').notNull().default(''),
+        createdAt: timestamp('created_at').notNull().defaultNow(),
+    },
+    (table) => ({ environmentIdx: index('agent_environment_links_environment_idx').on(table.environmentId) }),
+);
+
+/** An agent saying "I need an environment like this to test properly": a person answers by registering one (or declines). */
+export const agentEnvironmentRequests = pgTable(
+    'agent_environment_requests',
+    {
+        id: uuid('id').primaryKey().defaultRandom(),
+        scope: text('scope').notNull(),
+        jobId: uuid('job_id'),
+        need: text('need').notNull(),
+        reason: text('reason').notNull().default(''),
+        /** open | resolved | declined */
+        status: text('status').notNull().default('open'),
+        resolvedBy: text('resolved_by'),
+        resolvedEnvironmentId: uuid('resolved_environment_id'),
+        createdAt: timestamp('created_at').notNull().defaultNow(),
+        resolvedAt: timestamp('resolved_at'),
+    },
+    (table) => ({ statusIdx: index('agent_environment_requests_status_idx').on(table.status) }),
+);
+
+/** What a testing run checked and found, so the team (and the next run) can see the state of an environment. */
+export const agentTestRuns = pgTable(
+    'agent_test_runs',
+    {
+        id: uuid('id').primaryKey().defaultRandom(),
+        jobId: uuid('job_id').notNull(),
+        scope: text('scope').notNull(),
+        environmentName: text('environment_name').notNull().default(''),
+        environmentId: uuid('environment_id'),
+        summary: text('summary').notNull().default(''),
+        checks: jsonb('checks').$type<Array<{ name: string; status: 'pass' | 'fail' | 'skipped'; detail: string; evidence?: string }>>().notNull().default([]),
+        passed: integer('passed').notNull().default(0),
+        failed: integer('failed').notNull().default(0),
+        skipped: integer('skipped').notNull().default(0),
+        createdAt: timestamp('created_at').notNull().defaultNow(),
+    },
+    (table) => ({ jobIdx: index('agent_test_runs_job_idx').on(table.jobId), createdIdx: index('agent_test_runs_created_idx').on(table.createdAt) }),
+);
+
+export type AgentEnvironmentRow = typeof agentEnvironments.$inferSelect;
+export type AgentEnvironmentLinkRow = typeof agentEnvironmentLinks.$inferSelect;
+export type AgentEnvironmentRequestRow = typeof agentEnvironmentRequests.$inferSelect;
+export type AgentTestRunRow = typeof agentTestRuns.$inferSelect;
+
+// ==========================================
+// CAPABILITY REQUESTS AND GRANTS
+// ==========================================
+
+/** What an agent asked for to finish its work (more web hosts, steps or time, a credential, a tool, a bigger worker, an approval). */
+export const agentCapabilityRequests = pgTable(
+    'agent_capability_requests',
+    {
+        id: uuid('id').primaryKey().defaultRandom(),
+        jobId: uuid('job_id').notNull(),
+        /** The project (`<platform>:<scope>`) the job belongs to: what a "project" grant applies to. */
+        scope: text('scope').notNull(),
+        /** web_host | budget | secret | tool | approval | resources */
+        kind: text('kind').notNull(),
+        payload: jsonb('payload').$type<Record<string, unknown>>().notNull().default({}),
+        reason: text('reason').notNull().default(''),
+        /** pending | approved | denied */
+        status: text('status').notNull().default('pending'),
+        /** A person, `rule` (an operator rule approved it) or `autonomous mode`. */
+        decidedBy: text('decided_by'),
+        /** job | week | project */
+        duration: text('duration'),
+        note: text('note').notNull().default(''),
+        createdAt: timestamp('created_at').notNull().defaultNow(),
+        decidedAt: timestamp('decided_at'),
+    },
+    (table) => ({ jobIdx: index('agent_capability_requests_job_idx').on(table.jobId), statusIdx: index('agent_capability_requests_status_idx').on(table.status) }),
+);
+
+/** What was granted: to one job, or to a whole project until it expires. */
+export const agentCapabilityGrants = pgTable(
+    'agent_capability_grants',
+    {
+        id: uuid('id').primaryKey().defaultRandom(),
+        scope: text('scope').notNull(),
+        /** Set for a grant to one job; null for a project grant. */
+        jobId: uuid('job_id'),
+        kind: text('kind').notNull(),
+        payload: jsonb('payload').$type<Record<string, unknown>>().notNull().default({}),
+        grantedBy: text('granted_by').notNull(),
+        requestId: uuid('request_id'),
+        expiresAt: timestamp('expires_at'),
+        createdAt: timestamp('created_at').notNull().defaultNow(),
+    },
+    (table) => ({ scopeIdx: index('agent_capability_grants_scope_idx').on(table.scope), jobIdx: index('agent_capability_grants_job_idx').on(table.jobId) }),
+);
+
+export type AgentCapabilityRequestRow = typeof agentCapabilityRequests.$inferSelect;
+export type AgentCapabilityGrantRow = typeof agentCapabilityGrants.$inferSelect;
 
 // ==========================================
 // RELATIONS

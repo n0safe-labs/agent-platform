@@ -1,0 +1,342 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { ArrowUpIcon, AtSignIcon, CheckIcon, ChevronsUpDownIcon, FolderGit2Icon, GitPullRequestIcon, SlashIcon, SquareIcon, XIcon } from 'lucide-react';
+import { Button } from '@n0safe-labs/ui/components/shadcn/button';
+import { Popover, PopoverContent, PopoverTrigger } from '@n0safe-labs/ui/components/shadcn/popover';
+import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
+import { Spinner } from '@/components/app/kit';
+import { orpc } from '@/lib/api';
+import { applyMention, charCounter, detectMention, expandSlash, firstPlaceholder, matchPlaces, pullRequestRef, sendBlock, shouldSend, slashCommand, slashMatches } from '@/lib/assistant';
+import { cn } from '@/lib/utils';
+
+export interface Place {
+    key: string;
+    label: string;
+    group: string;
+}
+
+/** The draft and its textarea, shared by the thread (tiles, project cards) and the composer (slash commands). */
+export function useDraft() {
+    const [draft, setDraft] = useState('');
+    const input = useRef<HTMLTextAreaElement>(null);
+    const fill = useCallback((text: string) => {
+        setDraft(text);
+        requestAnimationFrame(() => {
+            const node = input.current;
+            if (!node) return;
+            node.focus();
+            const hole = firstPlaceholder(text);
+            if (hole) node.setSelectionRange(hole.start, hole.end);
+            else node.setSelectionRange(text.length, text.length);
+        });
+    }, []);
+    return { draft, setDraft, input, fill };
+}
+
+function ScopePicker({ places, value, onChange }: { places: Place[]; value: string; onChange: (key: string) => void }) {
+    const [open, setOpen] = useState(false);
+    const [filter, setFilter] = useState('');
+    const chosen = places.find((place) => place.key === value);
+    const shown = places.filter((place) => `${place.group} ${place.label}`.toLowerCase().includes(filter.trim().toLowerCase()));
+    return (
+        <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setFilter(''); }}>
+            <PopoverTrigger asChild>
+                <button type="button" className={cn('inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', chosen ? 'border-primary/40 bg-primary/5 text-foreground' : 'text-muted-foreground')} aria-label={chosen ? `Project: ${chosen.label}. Change` : 'Pick a project (optional)'}>
+                    <FolderGit2Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{chosen ? chosen.label : 'No project'}</span>
+                    <ChevronsUpDownIcon className="size-3 shrink-0 opacity-60" aria-hidden="true" />
+                </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="w-72 gap-2 p-2">
+                <input
+                    autoFocus
+                    value={filter}
+                    onChange={(event) => setFilter(event.target.value)}
+                    placeholder="Find a project…"
+                    aria-label="Find a project"
+                    className="h-8 w-full rounded-md border bg-transparent px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                />
+                <ul className="max-h-56 overflow-y-auto" role="listbox" aria-label="Projects">
+                    <li>
+                        <button type="button" role="option" aria-selected={!chosen} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-muted-foreground hover:bg-muted" onClick={() => { onChange(''); setOpen(false); }}>
+                            <XIcon className="size-3.5" aria-hidden="true" />No particular project
+                        </button>
+                    </li>
+                    {shown.map((place) => (
+                        <li key={place.key}>
+                            <button type="button" role="option" aria-selected={place.key === value} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted" onClick={() => { onChange(place.key); setOpen(false); }}>
+                                <span className="min-w-0 flex-1 truncate">{place.label}</span>
+                                {place.group ? <span className="shrink-0 text-xs text-muted-foreground">{place.group}</span> : null}
+                                {place.key === value ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
+                            </button>
+                        </li>
+                    ))}
+                    {!shown.length ? <li className="px-2 py-3 text-center text-xs text-muted-foreground">No project matches.</li> : null}
+                </ul>
+            </PopoverContent>
+        </Popover>
+    );
+}
+
+/** The value after `delay` ms of not changing; keeps the picker from asking the code host on every keystroke. */
+function useDebounced<T>(value: T, delay = 250): T {
+    const [debounced, setDebounced] = useState(value);
+    useEffect(() => {
+        const id = window.setTimeout(() => setDebounced(value), delay);
+        return () => window.clearTimeout(id);
+    }, [value, delay]);
+    return debounced;
+}
+
+interface PickerOption {
+    key: string;
+    title: string;
+    hint: string;
+    /** What replaces the typed `@…` or `#…`. */
+    insert: string;
+    icon: 'project' | 'pull_request';
+}
+
+export interface ComposerProps {
+    draft: string;
+    setDraft: (value: string) => void;
+    inputRef: RefObject<HTMLTextAreaElement | null>;
+    fill: (text: string) => void;
+    onSubmit: (text: string) => void;
+    ready: boolean;
+    busy: boolean;
+    sending: boolean;
+    onStop: () => void;
+    stopping: boolean;
+    /** The last thing the person said, for the Up arrow. */
+    recall: string | null;
+    compact?: boolean | undefined;
+    /** Project picker (a new conversation) or the fixed project of an existing one. */
+    places: Place[];
+    /** Where `@` looks (every project the person can reach, even in a conversation that already has one). */
+    mentionPlaces?: Place[] | undefined;
+    /** The repository `#` means when none is written before it (the conversation's or the picked project). */
+    defaultRepository?: string | null | undefined;
+    scope: string;
+    onScope: (key: string) => void;
+    fixedScope?: string | null | undefined;
+    model?: string | null | undefined;
+}
+
+export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, busy, sending, onStop, stopping, recall, compact, places, mentionPlaces = [], defaultRepository = null, scope, onScope, fixedScope, model }: ComposerProps) {
+    const menuId = useId();
+    const [active, setActive] = useState(0);
+    const [menuClosed, setMenuClosed] = useState(false);
+    const matches = slashMatches(draft);
+    const menu = !menuClosed && matches && matches.length > 0 ? matches : null;
+    const [caret, setCaret] = useState(0);
+    const [closedAt, setClosedAt] = useState<number | null>(null);
+    const mention = !menu ? detectMention(draft, Math.min(caret, draft.length), defaultRepository) : null;
+    const mentionOpen = mention && closedAt !== mention.start ? mention : null;
+    useEffect(() => {
+        if (!mention) setClosedAt(null);
+    }, [mention]);
+    // Pull requests come from the code host: asked after a short pause, and any failure just means no list.
+    const prRepository = mentionOpen?.kind === 'pull_request' ? mentionOpen.repository : '';
+    const prQuery = useDebounced(mentionOpen?.kind === 'pull_request' ? mentionOpen.query : '');
+    const prs = useQuery({
+        ...orpc.insights.pullRequests.queryOptions({ input: { repository: prRepository, state: 'open', limit: 10, ...(prQuery ? { query: prQuery } : {}) } }),
+        enabled: Boolean(prRepository),
+        retry: false,
+        staleTime: 15_000,
+    });
+    const options: PickerOption[] = !mentionOpen
+        ? []
+        : mentionOpen.kind === 'project'
+          ? matchPlaces(mentionPlaces, mentionOpen.query).map((place) => ({ key: place.key, title: place.label, hint: place.group, insert: place.label, icon: 'project' as const }))
+          : prs.isError || prs.data?.error
+            ? []
+            : (prs.data?.items ?? []).slice(0, 10).map((item) => ({ key: String(item.number), title: `#${item.number} ${item.title}`, hint: item.author, insert: pullRequestRef(mentionOpen.repository, item.number), icon: 'pull_request' as const }));
+    const picker = options.length > 0 ? options : null;
+    const counter = charCounter(draft.length);
+    const block = sendBlock({ ready, busy, sending, length: draft.length });
+    const canSend = !block && draft.trim().length > 0;
+
+    useEffect(() => setActive(0), [draft, caret]);
+    useEffect(() => {
+        if (!draft.startsWith('/')) setMenuClosed(false);
+    }, [draft]);
+
+    // Browsers without `field-sizing` need the height set by hand.
+    useLayoutEffect(() => {
+        const node = inputRef.current;
+        if (!node || (typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content'))) return;
+        node.style.height = 'auto';
+        node.style.height = `${Math.min(node.scrollHeight, compact ? 144 : 208)}px`;
+    }, [draft, compact, inputRef]);
+
+    const send = () => {
+        if (!canSend) return;
+        onSubmit(slashCommand(draft) ? expandSlash(draft) : draft);
+    };
+
+    const pick = (index: number) => {
+        const command = menu?.[index];
+        if (command) fill(command.template);
+    };
+
+    const pickMention = (index: number) => {
+        const option = picker?.[index];
+        if (!option || !mentionOpen) return;
+        const next = applyMention(draft, mentionOpen, option.insert);
+        setDraft(next.text);
+        setCaret(next.caret);
+        requestAnimationFrame(() => {
+            const node = inputRef.current;
+            if (!node) return;
+            node.focus();
+            node.setSelectionRange(next.caret, next.caret);
+        });
+    };
+
+    return (
+        <div className="grid gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+                {fixedScope ? (
+                    <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground" title="This conversation is about this project">
+                        <FolderGit2Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{fixedScope}</span>
+                    </span>
+                ) : places.length ? (
+                    <ScopePicker places={places} value={scope} onChange={onScope} />
+                ) : null}
+            </div>
+            <form
+                className={cn('relative rounded-2xl border bg-card shadow-xs transition-shadow focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40', !ready && 'opacity-70')}
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    send();
+                }}
+            >
+                {menu ? (
+                    <ul id={menuId} role="listbox" aria-label="Quick commands" className="absolute right-0 bottom-full left-0 z-10 mb-2 overflow-hidden rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
+                        {menu.map((command, index) => (
+                            <li key={command.name} role="option" aria-selected={index === active}>
+                                <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    className={cn('flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm', index === active ? 'bg-muted' : 'hover:bg-muted/60')}
+                                    onMouseEnter={() => setActive(index)}
+                                    onMouseDown={(event) => {
+                                        event.preventDefault();
+                                        pick(index);
+                                    }}
+                                >
+                                    <span className="grid size-6 shrink-0 place-items-center rounded-md bg-primary/10 text-primary"><SlashIcon className="size-3" aria-hidden="true" /></span>
+                                    <span className="font-mono text-[13px]">/{command.name}</span>
+                                    <span className="min-w-0 flex-1 truncate text-muted-foreground">{command.title}</span>
+                                    <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">{command.hint}</span>
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                ) : null}
+                {picker ? (
+                    <ul id={`${menuId}-mention`} role="listbox" aria-label={mentionOpen?.kind === 'project' ? 'Projects' : 'Pull requests'} className="absolute right-0 bottom-full left-0 z-10 mb-2 max-h-64 overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
+                        {picker.map((option, index) => (
+                            <li key={option.key} role="option" aria-selected={index === active}>
+                                <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    className={cn('flex w-full items-center gap-3 rounded-lg px-2.5 py-1.5 text-left text-sm', index === active ? 'bg-muted' : 'hover:bg-muted/60')}
+                                    onMouseEnter={() => setActive(index)}
+                                    onMouseDown={(event) => {
+                                        event.preventDefault();
+                                        pickMention(index);
+                                    }}
+                                >
+                                    <span className="grid size-6 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">{option.icon === 'project' ? <AtSignIcon className="size-3" aria-hidden="true" /> : <GitPullRequestIcon className="size-3" aria-hidden="true" />}</span>
+                                    <span className="min-w-0 flex-1 truncate">{option.title}</span>
+                                    {option.hint ? <span className="shrink-0 text-xs text-muted-foreground">{option.hint}</span> : null}
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                ) : null}
+                <Textarea
+                    ref={inputRef}
+                    rows={compact ? 1 : 2}
+                    value={draft}
+                    disabled={!ready}
+                    placeholder={ready ? 'Describe what you want, or type / for commands…' : 'The assistant is not ready'}
+                    aria-label="Message to the assistant"
+                    aria-autocomplete={menu || picker ? 'list' : undefined}
+                    aria-controls={menu ? menuId : picker ? `${menuId}-mention` : undefined}
+                    aria-expanded={menu || picker ? true : undefined}
+                    aria-invalid={counter.over || undefined}
+                    className={cn('min-h-0 resize-none rounded-2xl border-0 bg-transparent px-3.5 pt-3 pb-1 shadow-none focus-visible:ring-0 dark:bg-transparent', compact ? 'max-h-36' : 'max-h-52')}
+                    onChange={(event) => {
+                        setDraft(event.target.value);
+                        setCaret(event.target.selectionStart);
+                    }}
+                    onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+                    onKeyDown={(event) => {
+                        if (picker && mentionOpen) {
+                            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                                event.preventDefault();
+                                setActive((value) => (value + (event.key === 'ArrowDown' ? 1 : picker.length - 1)) % picker.length);
+                                return;
+                            }
+                            if ((event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) || event.key === 'Tab') {
+                                event.preventDefault();
+                                pickMention(Math.min(active, picker.length - 1));
+                                return;
+                            }
+                            if (event.key === 'Escape') {
+                                event.preventDefault();
+                                setClosedAt(mentionOpen.start);
+                                return;
+                            }
+                        }
+                        if (menu) {
+                            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                                event.preventDefault();
+                                setActive((value) => (value + (event.key === 'ArrowDown' ? 1 : menu.length - 1)) % menu.length);
+                                return;
+                            }
+                            if ((event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) || event.key === 'Tab') {
+                                event.preventDefault();
+                                pick(active);
+                                return;
+                            }
+                            if (event.key === 'Escape') {
+                                event.preventDefault();
+                                setMenuClosed(true);
+                                return;
+                            }
+                        }
+                        if (event.key === 'ArrowUp' && !draft && recall && !event.shiftKey) {
+                            event.preventDefault();
+                            fill(recall);
+                            return;
+                        }
+                        if (shouldSend({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing })) {
+                            event.preventDefault();
+                            send();
+                        }
+                    }}
+                />
+                <div className="flex items-center gap-2 px-2.5 pb-2">
+                    <p className={cn('min-w-0 flex-1 truncate text-xs', block && ready ? 'text-warning' : 'text-muted-foreground')} id={`${menuId}-help`} aria-live="polite">
+                        {block && ready ? block : <><kbd className="font-sans">/</kbd> commands · <kbd className="font-sans">@</kbd> project · <kbd className="font-sans">#</kbd> pull request · Enter to send<span className="hidden sm:inline"> · Shift+Enter for a new line</span>{model ? <span className="hidden lg:inline"> · {model}</span> : null}</>}
+                    </p>
+                    {counter.show ? <span className={cn('shrink-0 text-xs tabular-nums', counter.over ? 'font-medium text-destructive' : 'text-muted-foreground')} aria-label={`${counter.left} characters left`}>{counter.left.toLocaleString('en')}</span> : null}
+                    {busy ? (
+                        <Button type="button" size="icon" variant="outline" className="size-8 rounded-full" aria-label="Stop the assistant" title="Stop (Esc)" onClick={onStop} disabled={stopping}>
+                            {stopping ? <Spinner /> : <SquareIcon className="fill-current" />}
+                        </Button>
+                    ) : null}
+                    <Button type="submit" size="icon" className="size-8 rounded-full" aria-label="Send" aria-describedby={`${menuId}-help`} disabled={!canSend}>
+                        {sending ? <Spinner /> : <ArrowUpIcon />}
+                    </Button>
+                </div>
+            </form>
+        </div>
+    );
+}
+

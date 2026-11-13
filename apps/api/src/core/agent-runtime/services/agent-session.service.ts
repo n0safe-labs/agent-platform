@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { AgentHostClient } from '../ahp/ahp-client';
 import type { AhpActionEnvelope, AhpSessionState } from '../ahp/ahp.types';
-import { formLabels, parseAgentComment, parseAgentMessage, parseMemoryNote, parsePresentCard, parseQuestionForm, parseWorkClaim, type QuestionForm } from '@agent-platform/api-contracts';
+import { formLabels, parseAgentComment, parseAgentMessage, parseEnvironmentNote, parseEnvironmentRequest, parseMemoryNote, parsePresentCard, parseQuestionForm, parseWorkClaim, type QuestionForm } from '@agent-platform/api-contracts';
 import { redactSecrets } from '../utils/redaction';
 
 export interface AgentSessionEvent {
@@ -507,6 +507,16 @@ export class AgentSessionService {
             case 'chat/claim': {
                 const claim = parseWorkClaim(action.claim);
                 if (claim) await emit({ type: 'claim', payload: { claim } });
+                break;
+            }
+            case 'chat/environment': {
+                const environment = parseEnvironmentNote(action.environment ?? action);
+                if (environment) await emit({ type: 'environment', payload: { environment } });
+                break;
+            }
+            case 'chat/environment-request': {
+                const request = parseEnvironmentRequest(action.request ?? action);
+                if (request) await emit({ type: 'environment_request', payload: { request } });
                 break;
             }
             case 'chat/message': {

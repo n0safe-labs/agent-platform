@@ -9,6 +9,7 @@ import { renderChildren, renderRefusal, renderStatus, type StatusInput } from '.
 import { AgentJobsRepository } from '../repositories/agent-jobs.repository';
 import { PlatformLinksService } from './platform-links.service';
 import { WorkGateways } from './repository-gateway';
+import { ExtensionEventsService } from '@/modules/extensions/extension-events.service';
 
 export const jobMarker = (jobId: string) => `<!-- agent-platform:job:${jobId} -->`;
 const refusalMarker = (source: string, scope: string, number: number) => `<!-- agent-platform:refused:${source}:${scope}#${number} -->`;
@@ -37,6 +38,7 @@ export class FollowUpService {
         @Optional() private readonly notices?: NoticeService,
         @Optional() private readonly jobsRepository?: AgentJobsRepository,
         @Optional() private readonly links?: PlatformLinksService,
+        @Optional() private readonly extensionEvents?: ExtensionEventsService,
     ) {}
 
     /**
@@ -97,6 +99,10 @@ export class FollowUpService {
         subject: WorkLocation & { jobId?: string; role?: string; provider?: string | null; model?: string | null },
         extra: { summary?: string | null; pullRequestUrl?: string | null; failure?: string | null; reason?: string | null } = {},
     ): Promise<void> {
+        // Extensions with the `events` permission hear about the job too (refusals have no job: nothing to report).
+        if (this.extensionEvents && subject.jobId && type !== 'job.refused') {
+            this.extensionEvents.emit({ type, at: new Date().toISOString(), jobId: subject.jobId, project: `${subject.source}:${subject.scope}`, repository: subject.scope, role: subject.role ?? '', summary: extra.summary ?? extra.failure ?? null });
+        }
         if (!this.notices) return;
         const { botName, web } = await this.identity(subject.source);
         const gateway = this.work.for(subject.source);
@@ -133,6 +139,8 @@ export class FollowUpService {
     }
 
     private async safely(label: string, job: { id: string }, action: () => Promise<unknown>): Promise<void> {
+        // A review of a release or a list of commits belongs to no ticket: there is nowhere to comment (notifiers still hear about it).
+        if (label !== 'notify' && (job as { issueNumber?: number }).issueNumber !== undefined && (job as { issueNumber?: number }).issueNumber! <= 0) return;
         try {
             await action();
         } catch (error) {
@@ -141,6 +149,7 @@ export class FollowUpService {
     }
 
     private async post(job: AgentJob, extra: Partial<StatusInput> & Pick<StatusInput, 'state'>): Promise<void> {
+        if (job.issueNumber <= 0) return;
         let level = this.levelOf(job);
         // A review or triage IS its comment: silencing follow-up must not hide the deliverable.
         if (level === 'off' && extra.state === 'succeeded' && job.role !== 'issue_solver') level = 'status';
@@ -233,6 +242,17 @@ export class FollowUpService {
                 '',
                 `An administrator can approve or deny this in the dashboard.${web ? ` ${web}/jobs/${job.id}` : ''}`,
             ].join('\n');
+            await this.work.for(at.source).upsertComment(at.scope, at.number, jobMarker(job.id), body, undefined, at.kind);
+        });
+    }
+
+    /** The agent asked for something that needs a decision (more web, a credential, a tool, an approval): say what, where it asked. */
+    async needsCapability(job: AgentJob, lines: string[]): Promise<void> {
+        if (this.levelOf(job) === 'off') return;
+        await this.safely('needs_capability', job, async () => {
+            const at = this.locationOf(job);
+            const { web } = await this.identity(at.source);
+            const body = ['The agent is waiting for a decision on what it asked for:', '', ...lines.map((line) => `- ${line}`), '', `An administrator can approve or deny this in the dashboard.${web ? ` ${web}/requests` : ''}`].join('\n');
             await this.work.for(at.source).upsertComment(at.scope, at.number, jobMarker(job.id), body, undefined, at.kind);
         });
     }

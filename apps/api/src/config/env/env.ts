@@ -82,6 +82,8 @@ export const envSchema = z.object({
     PUBLIC_API_URL: z.string().optional().default(''),
     /** Extra browser origins allowed to call the API (comma separated). WEB_URL is always allowed. */
     API_CORS_ORIGINS: z.string().optional().default(''),
+    /** The dashboard's published port on this machine (compose sets it): `localhost` and `127.0.0.1` on it are always allowed origins. */
+    LOCAL_WEB_PORT: z.coerce.number().int().min(1).max(65535).optional(),
 
     DATABASE_URL: z.string().min(1),
 
@@ -101,6 +103,10 @@ export const envSchema = z.object({
 
     // Agent platform
     AGENT_ENABLED: envBoolean(false),
+    /** Provider (plugin id) the dashboard assistant chats with. Empty = the first enabled provider that can chat. */
+    AGENT_ASSISTANT_PROVIDER: z.string().optional().default(''),
+    /** Model the dashboard assistant uses. Empty = the provider's default model. */
+    AGENT_ASSISTANT_MODEL: z.string().optional().default(''),
     /** Scopes worker containers/services to this controller so several controllers can share one engine. */
     AGENT_INSTANCE_ID: z.string().optional().default('default'),
     AGENT_WORKER_RUNTIME: z.enum(['fake', 'docker', 'swarm']).default('fake'),
@@ -114,6 +120,22 @@ export const envSchema = z.object({
     /** Worker image for providers that use the built-in agent (9router, OpenAI-compatible APIs). */
     AGENT_WORKER_IMAGE_NATIVE: z.string().default('agent-platform-worker:native'),
     AGENT_WORKER_NETWORK: z.string().optional(),
+    /**
+     * What the built-in agent may reach on the web: `off` (default), `allowlist` (only AGENT_WEB_HOSTS and their subdomains) or
+     * `public` (any public address; private, loopback and cloud-metadata addresses are always refused). Environments people
+     * registered for testing are reachable whatever this says.
+     */
+    AGENT_WEB_MODE: z.enum(['off', 'allowlist', 'public']).default('off'),
+    /** Comma separated hostnames for the `allowlist` mode (docs sites, package registries...). */
+    AGENT_WEB_HOSTS: z.string().optional().default(''),
+    /** A SearXNG-compatible search endpoint (its JSON API) that turns on the agent's web_search tool. Empty = no search. */
+    AGENT_SEARCH_URL: z.string().optional().default(''),
+    /** `0` turns off the read-only explorer sub-agent the built-in agent can delegate searches to. */
+    AGENT_EXPLORE: envBoolean(true),
+    /** Names of credentials an agent may ASK for (comma separated). Each value is read from the controller's own environment under that name; an administrator must approve every request. */
+    AGENT_REQUESTABLE_SECRETS: z.string().optional().default(''),
+    /** Kinds of request approved without a person, within safe limits: web_host, budget, resources (comma separated). Default: budget. */
+    AGENT_AUTO_APPROVE: z.string().optional().default('budget'),
     AGENT_HOST_PORT: z.coerce.number().int().min(1).max(65535).default(8790),
     AGENT_HOST_TOKEN: z.string().optional(),
     AGENT_AHP_PROTOCOL_VERSIONS: z.string().default('1.0.0'),
@@ -157,6 +179,8 @@ export const envSchema = z.object({
     AGENT_SCHEDULER_INTERVAL_MS: z.coerce.number().int().min(500).max(60000).default(5000),
     AGENT_PUBLISH_DRAFT_PR: envBoolean(true),
     AGENT_WORKSPACE_ROOT: z.string().default('/tmp/agent-platform-workspaces'),
+    /** Where workers reach this API for the platform MCP endpoint (`/mcp/platform`). */
+    AGENT_PLATFORM_URL: z.string().optional().default('http://api:3005'),
 });
 
 export type Env = z.infer<typeof envSchema>;

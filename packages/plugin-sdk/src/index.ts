@@ -8,3 +8,5 @@ export * from './harness';
 export * from './platform';
 export * from './notifier';
 export * from './define';
+export * from './knowledge';
+export * from './extension';

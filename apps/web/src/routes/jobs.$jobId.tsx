@@ -13,6 +13,8 @@ import { orpc, invalidateRouters } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { JobOutcome } from '@/components/job-outcome';
 import { SessionView } from '@/components/session-chat';
+import { PanelFrame } from '@/components/extensions/panel-frame';
+import { TellAgent } from '@/components/tell-agent';
 import { RetryDialog } from '@/components/session/retry-dialog';
 import { toTone } from '@/components/session/summary';
 import { useJobSession, type JobDetail } from '@/components/session/use-job-session';
@@ -155,6 +157,8 @@ function JobDetailPage() {
                 </CardContent>
             </Card>
 
+            {!finished ? <TellAgent jobId={jobId} canWrite={canWrite} /> : null}
+
             <JobOutcome job={job} session={session} live={sessionLive} onOpenSession={openSession} />
 
             {eventsQuery.isError ? (
@@ -170,6 +174,8 @@ function JobDetailPage() {
                 <SpawnSubAgent job={job} canWrite={canWrite} />
             </div>
 
+            <JobPanels jobId={jobId} />
+
             <Sheet open={sessionOpen} onOpenChange={(open) => (open ? openSession() : closeSession())}>
                 <SheetContent className="w-full gap-0 p-0 data-[side=right]:sm:max-w-3xl">
                     <SheetHeader className="border-b pr-12">
@@ -181,6 +187,27 @@ function JobDetailPage() {
                     </div>
                 </SheetContent>
             </Sheet>
+        </div>
+    );
+}
+
+/** Pages that extensions add to a job, one card each. Nothing is shown when no extension adds any. */
+function JobPanels({ jobId }: { jobId: string }) {
+    const panels = useQuery({ ...orpc.extensions.panels.queryOptions({ input: {} }), select: (data) => data.panels.filter((panel) => panel.placement === 'job') });
+    if (!panels.data?.length) return null;
+    return (
+        <div className="grid gap-6">
+            {panels.data.map((panel) => (
+                <Card key={`${panel.extensionId}:${panel.id}`}>
+                    <CardHeader>
+                        <CardTitle>{panel.title}</CardTitle>
+                        <CardDescription>From the extension {panel.extensionName}, shown in a sandbox.</CardDescription>
+                    </CardHeader>
+                    <CardContent>
+                        <PanelFrame extensionId={panel.extensionId} panelId={panel.id} jobId={jobId} title={`${panel.extensionName}: ${panel.title}`} className="h-[70svh]" />
+                    </CardContent>
+                </Card>
+            ))}
         </div>
     );
 }

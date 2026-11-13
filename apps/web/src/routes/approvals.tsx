@@ -30,7 +30,7 @@ function ApprovalsPage() {
     return (
         <div>
             <PageHeader
-                title="Approvals"
+                title="Repository access"
                 description="Repositories an agent asked for and why. Nothing is granted until an administrator decides, and the agent can never use a repository that is not granted."
             />
             <Tabs defaultValue="pending">

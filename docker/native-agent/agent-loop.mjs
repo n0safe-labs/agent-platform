@@ -83,6 +83,33 @@ export function generationBody({ temperature, maxTokens, reasoningEffort } = {})
 }
 
 /** Offered to the model on every run; handled by the loop itself, never by the tool dispatcher. */
+
+/** Tools of the read-only explorer (internal names): no web, no writes, no shell, and no `explore` of its own. */
+export const EXPLORE_TOOLS = ['list_files', 'read_file', 'search', 'find_files', 'outline', 'git_log', 'git_show', 'git_blame'];
+export const EXPLORE_MAX_ANSWER = 4000;
+export const DEFAULT_EXPLORE_STEPS = 12;
+
+/** AGENT_EXPLORE / AGENT_EXPLORE_STEPS -> { enabled, steps }. On unless AGENT_EXPLORE=0. */
+export function readExploreSettings(env = process.env) {
+    const steps = Number.parseInt(env.AGENT_EXPLORE_STEPS ?? '', 10);
+    return { enabled: String(env.AGENT_EXPLORE ?? '').trim() !== '0', steps: Number.isFinite(steps) ? Math.min(40, Math.max(3, steps)) : DEFAULT_EXPLORE_STEPS };
+}
+
+export const EXPLORE = {
+    type: 'function',
+    function: {
+        name: 'explore',
+        description:
+            'Ask a read-only sub-agent to investigate the repository and answer a question ("where is X handled?", "how does Y flow from A to B?", "which tests cover Z?"). ' +
+            'It reads and searches with its own fresh context and returns a short answer with file paths, so a large search does not fill yours. It cannot change anything or use the web. Ask one focused question per call.',
+        parameters: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'], additionalProperties: false },
+    },
+};
+
+export const EXPLORE_SYSTEM = `You are a code explorer helping a colleague who works in the git checkout at /workspace.
+You can only read (list, read, search, outline, git history). You cannot change anything and must not try.
+Answer the question you were asked, nothing else: find the relevant code with your tools, then reply with a short, concrete answer (under 400 words) that cites real paths and line numbers you actually saw. Say plainly what you could not find. Do not paste long code, do not pad.`;
+
 export const REQUEST_INFORMATION = {
     type: 'function',
     function: {
@@ -177,6 +204,49 @@ export const REQUEST_ACCESS = {
     },
 };
 
+/** Offered only when the platform can decide on capability requests (AGENT_CAPABILITY_REQUESTS=1). Handled by the loop: the turn ends on the request. */
+export const REQUEST_CAPABILITY = {
+    type: 'function',
+    function: {
+        name: 'request_capability',
+        description:
+            'Ask the team for something you lack and cannot finish without: network access to a host, a bigger step/time budget, a secret, an MCP tool server, approval for a risky action, permission to use a sensitive platform tool (kind action, when a tool answered needs_approval), or more memory/CPU. ' +
+            'Use it only when you truly cannot finish otherwise, and ask for the minimum (few hosts, the smallest budget or resources that would do). ' +
+            'It ends your turn: the platform will run the job again after a decision, with a note saying what was granted or refused. Do it EARLY, and do not ask for something you can work around.',
+        parameters: {
+            type: 'object',
+            properties: {
+                requests: {
+                    type: 'array',
+                    minItems: 1,
+                    maxItems: 4,
+                    items: {
+                        type: 'object',
+                        properties: {
+                            kind: { type: 'string', enum: ['web_host', 'budget', 'secret', 'tool', 'approval', 'resources', 'action'] },
+                            hosts: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string' }, description: 'web_host: bare hostnames (pypi.org), no scheme, path or port.' },
+                            steps: { type: 'integer', minimum: 1, maximum: 200, description: 'budget: model steps wanted.' },
+                            minutes: { type: 'integer', minimum: 1, maximum: 120, description: 'budget: minutes wanted.' },
+                            name: { type: 'string', description: 'secret: the variable name, for example NPM_TOKEN.' },
+                            server: { type: 'string', description: 'tool: the MCP server name.' },
+                            action: { type: 'string', maxLength: 300, description: 'approval: what you want to do.' },
+                            risk: { type: 'string', maxLength: 300, description: 'approval: what could go wrong.' },
+                            tool: { type: 'string', description: 'action: the platform tool that answered needs_approval (ticket_create, knowledge_write...).' },
+                            target: { type: 'string', maxLength: 200, description: 'action: what it is aimed at, as the needs_approval message says (github:acme/app, global).' },
+                            memoryMb: { type: 'integer', minimum: 1, maximum: 8192, description: 'resources: memory in MB.' },
+                            cpus: { type: 'integer', minimum: 1, maximum: 4, description: 'resources: CPU count.' },
+                            reason: { type: 'string', maxLength: 300, description: 'One sentence: why the task needs it.' },
+                        },
+                        required: ['kind', 'reason'],
+                    },
+                },
+            },
+            required: ['requests'],
+            additionalProperties: false,
+        },
+    },
+};
+
 /** Show something to the people following the session, without ending the turn (status, findings, a table, a checklist). */
 export const PRESENT = {
     type: 'function',
@@ -203,7 +273,7 @@ export const PRESENT = {
     },
 };
 
-const CONTEXT_KINDS = ['ticket', 'parent', 'similar', 'project', 'memory', 'activity'];
+const CONTEXT_KINDS = ['ticket', 'parent', 'similar', 'project', 'memory', 'activity', 'environments'];
 
 /** Offered when the controller can fetch more context for the agent (the turn ends; the task runs again with it). */
 export const REQUEST_CONTEXT = {
@@ -223,7 +293,7 @@ export const REQUEST_CONTEXT = {
                     items: {
                         type: 'object',
                         properties: {
-                            kind: { type: 'string', enum: CONTEXT_KINDS, description: 'ticket: another ticket (give ref). parent: the epic/parent of this ticket. similar: similar past tickets. project: what this project can reach and its rules. memory: what earlier runs learned (give ref as the search words). activity: what other agents are doing right now and what was said to you.' },
+                            kind: { type: 'string', enum: CONTEXT_KINDS, description: 'ticket: another ticket (give ref). parent: the epic/parent of this ticket. similar: similar past tickets. project: what this project can reach and its rules. memory: what earlier runs learned (give ref as the search words). activity: what other agents are doing right now and what was said to you. environments: the environments the platform knows about (URLs, how to reach them, notes from earlier runs).' },
                             ref: { type: 'string', description: 'For kind ticket: the reference as people write it, with the platform id when it is not this one (for example "jira:PORTAL-12").' },
                             reason: { type: 'string', description: 'One sentence: why you need it.' },
                         },
@@ -322,6 +392,96 @@ function sharingDefinitions({ canComment, canShare, emit }) {
         .map((entry) => entry.definition);
 }
 
+
+const ENVIRONMENT_KINDS = ['production', 'staging', 'preview', 'local', 'other'];
+// Any short label is a valid kind (`qa-eu`, `customer-demo`); the five above are only suggestions.
+const ENVIRONMENT_KIND_LABEL = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+const ENVIRONMENT_NAME = /^[a-z0-9._-]{1,40}$/;
+const MAX_ENVIRONMENT_NOTES = 600;
+const MAX_NEED_CHARS = 300;
+
+/** An http(s) URL without credentials, as written; null when it is anything else. */
+function plainWebUrl(value) {
+    if (typeof value !== 'string') return null;
+    try {
+        const url = new URL(value.trim());
+        return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password ? value.trim().slice(0, 500) : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The arguments of register_environment as the platform receives them, or `{error}` for the model. Notes are cut at
+ * 600 characters; everything else that is wrong is refused so the model fixes it.
+ */
+export function normalizeEnvironment(args) {
+    const input = args && typeof args === 'object' ? args : {};
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (!ENVIRONMENT_NAME.test(name)) return { error: 'name must be 1-40 characters: lowercase letters, digits, dot, dash, underscore' };
+    if (typeof input.kind !== 'string' || !ENVIRONMENT_KIND_LABEL.test(input.kind)) return { error: `kind must be a short lowercase label (letters, digits, dot, dash, underscore), for example ${ENVIRONMENT_KINDS.join(', ')}` };
+    const baseUrl = plainWebUrl(input.base_url);
+    if (!baseUrl) return { error: 'base_url must be an http(s) URL without user:pass@' };
+    let apiUrl;
+    if (input.api_url !== undefined && input.api_url !== null && input.api_url !== '') {
+        apiUrl = plainWebUrl(input.api_url);
+        if (!apiUrl) return { error: 'api_url must be an http(s) URL without user:pass@' };
+    }
+    if (typeof input.notes !== 'string' || !input.notes.trim()) return { error: 'notes is required: how to reach and authenticate, and conventions (never put secrets in it)' };
+    return {
+        environment: {
+            name,
+            kind: input.kind,
+            base_url: baseUrl,
+            ...(apiUrl ? { api_url: apiUrl } : {}),
+            notes: input.notes.trim().slice(0, MAX_ENVIRONMENT_NOTES),
+            verified: input.verified === true,
+        },
+    };
+}
+
+/** The arguments of request_environment, or `{error}`. */
+export function normalizeEnvironmentRequest(args) {
+    const need = typeof args?.need === 'string' ? args.need.trim().slice(0, MAX_NEED_CHARS) : '';
+    if (!need) return { error: 'need is required: which environment you are missing (what kind, for what)' };
+    return { request: { need, reason: typeof args?.reason === 'string' ? args.reason.trim().slice(0, MAX_NEED_CHARS) : '' } };
+}
+
+/**
+ * Offered with the testing tools: tell the platform what was learned about an environment, or that one is missing. Like
+ * the sharing tools they only send a message and never end the turn; the loop caps them per run.
+ */
+export const ENVIRONMENT_TOOLS = {
+    register_environment: {
+        emit: 'environment',
+        max: 5,
+        definition: tool(
+            'register_environment',
+            'Tell the platform about an environment you found or confirmed (its URL, how to reach and authenticate, conventions), so the team and later runs see it. Say verified=true only if you just reached it successfully. Never put secrets in the notes. At most 5 per run.',
+            { name: { type: 'string', description: '1-40 characters: a-z, 0-9, dot, dash, underscore.' }, kind: { type: 'string', description: `A short lowercase label: ${ENVIRONMENT_KINDS.join(', ')}, or your own (qa-eu, customer-demo).` }, base_url: { type: 'string' }, api_url: { type: 'string' }, notes: { type: 'string', description: 'Up to 600 characters: how to reach/authenticate, conventions.' }, verified: { type: 'boolean', description: 'Did you just reach it successfully?' } },
+            ['name', 'kind', 'base_url', 'notes', 'verified'],
+        ),
+        normalize: normalizeEnvironment,
+        done: 'Noted, the platform will show it to the team. Continue with the task.',
+    },
+    request_environment: {
+        emit: 'environmentRequest',
+        max: 2,
+        definition: tool(
+            'request_environment',
+            'Ask the team for an environment you need to test against but were not given (for example a staging URL). It does not stop you: carry on with what you can verify otherwise. At most 2 per run.',
+            { need: { type: 'string', description: 'Up to 300 characters: what environment you need.' }, reason: { type: 'string', description: 'Up to 300 characters: why.' } },
+            ['need', 'reason'],
+        ),
+        normalize: normalizeEnvironmentRequest,
+        done: 'Noted, the platform will show it to the team. Continue with the task.',
+    },
+};
+
+function environmentDefinitions({ canTestEnvironments, emit }) {
+    return canTestEnvironments ? Object.values(ENVIRONMENT_TOOLS).filter((entry) => typeof emit[entry.emit] === 'function').map((entry) => entry.definition) : [];
+}
+
 /** What `present` was given, reduced to "is there anything to show"; the controller validates the card itself. */
 export function hasPresentation(args) {
     return Boolean(args && typeof args === 'object' && ['title', 'body', 'facts', 'progress', 'checklist', 'table', 'links', 'html'].some((key) => args[key] !== undefined && args[key] !== null && args[key] !== ''));
@@ -345,6 +505,75 @@ export function buildAccessRequest(args) {
     if (!requests.length) return { count: 0, summary: '' };
     const lines = requests.map((request) => `- \`${request.repository}\` (${request.access})${request.reason ? `: ${request.reason}` : ''}`);
     const summary = ['I need access to more repositories before I can continue:', '', ...lines, '', '```agent-access', JSON.stringify({ requests }), '```'].join('\n');
+    return { count: requests.length, summary };
+}
+
+const HOSTNAME = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+const CAPABILITY_KINDS = ['web_host', 'budget', 'secret', 'tool', 'approval', 'resources', 'action'];
+const boundedInt = (value, max) => (Number.isInteger(value) && value >= 1 && value <= max ? value : null);
+
+/**
+ * The answer that asks for capabilities: a plain explanation of what the agent is waiting for, then the one fenced block
+ * the controller parses. Strict: any invalid request rejects the whole call (`error`), nothing is dropped silently.
+ */
+export function buildCapabilityRequest(args) {
+    const list = args?.requests;
+    if (!Array.isArray(list) || !list.length) return { count: 0, summary: '', error: 'give 1 to 4 requests' };
+    if (list.length > 4) return { count: 0, summary: '', error: 'at most 4 requests' };
+    const requests = [];
+    const lines = [];
+    for (const [index, entry] of list.entries()) {
+        const where = `request ${index + 1}`;
+        const fail = (message) => ({ count: 0, summary: '', error: `${where}: ${message}` });
+        if (!entry || typeof entry !== 'object' || !CAPABILITY_KINDS.includes(entry.kind)) return fail(`kind must be one of ${CAPABILITY_KINDS.join(', ')}`);
+        const reason = typeof entry.reason === 'string' ? entry.reason.trim() : '';
+        if (!reason || reason.length > 300) return fail('reason is required, up to 300 characters');
+        let request;
+        let line;
+        if (entry.kind === 'web_host') {
+            const hosts = Array.isArray(entry.hosts) ? entry.hosts.map((host) => (typeof host === 'string' ? host.trim().toLowerCase() : '')) : [];
+            if (!hosts.length || hosts.length > 8 || hosts.some((host) => !HOSTNAME.test(host))) return fail('hosts needs 1 to 8 bare hostnames (letters, digits, dots, dashes: no scheme, path or port)');
+            request = { kind: 'web_host', hosts: [...new Set(hosts)], reason };
+            line = `network access to ${request.hosts.map((host) => `\`${host}\``).join(', ')}`;
+        } else if (entry.kind === 'budget') {
+            const steps = entry.steps === undefined ? null : boundedInt(entry.steps, 200);
+            const minutes = entry.minutes === undefined ? null : boundedInt(entry.minutes, 120);
+            if ((entry.steps !== undefined && steps === null) || (entry.minutes !== undefined && minutes === null) || (steps === null && minutes === null)) return fail('budget needs steps (1-200) and/or minutes (1-120)');
+            request = { kind: 'budget', ...(steps ? { steps } : {}), ...(minutes ? { minutes } : {}), reason };
+            line = `a bigger budget (${[steps ? `${steps} steps` : '', minutes ? `${minutes} minutes` : ''].filter(Boolean).join(', ')})`;
+        } else if (entry.kind === 'secret') {
+            if (typeof entry.name !== 'string' || !/^[A-Z][A-Z0-9_]{1,63}$/.test(entry.name)) return fail('secret name must match ^[A-Z][A-Z0-9_]{1,63}$');
+            request = { kind: 'secret', name: entry.name, reason };
+            line = `the secret \`${entry.name}\``;
+        } else if (entry.kind === 'tool') {
+            if (typeof entry.server !== 'string' || !/^[A-Za-z0-9._-]{1,64}$/.test(entry.server)) return fail('tool server must match ^[A-Za-z0-9._-]{1,64}$');
+            request = { kind: 'tool', server: entry.server, reason };
+            line = `the tool server \`${entry.server}\``;
+        } else if (entry.kind === 'approval') {
+            const action = typeof entry.action === 'string' ? entry.action.trim() : '';
+            const risk = typeof entry.risk === 'string' ? entry.risk.trim() : '';
+            if (!action || action.length > 300) return fail('approval action is required, up to 300 characters');
+            if (entry.risk !== undefined && (typeof entry.risk !== 'string' || risk.length > 300)) return fail('approval risk is up to 300 characters');
+            request = { kind: 'approval', action, ...(risk ? { risk } : {}), reason };
+            line = `approval to ${action}`;
+        } else if (entry.kind === 'action') {
+            const tool = typeof entry.tool === 'string' ? entry.tool.trim() : '';
+            const target = typeof entry.target === 'string' ? entry.target.trim() : '';
+            if (!/^[a-z][a-z0-9_]{1,63}$/.test(tool)) return fail('action needs the tool name, for example ticket_create');
+            if (target.length > 200) return fail('action target is up to 200 characters');
+            request = { kind: 'action', tool, ...(target ? { target } : {}), reason };
+            line = `permission to use \`${tool}\`${target ? ` on \`${target}\`` : ''}`;
+        } else {
+            const memoryMb = entry.memoryMb === undefined ? null : boundedInt(entry.memoryMb, 8192);
+            const cpus = entry.cpus === undefined ? null : boundedInt(entry.cpus, 4);
+            if ((entry.memoryMb !== undefined && memoryMb === null) || (entry.cpus !== undefined && cpus === null) || (memoryMb === null && cpus === null)) return fail('resources needs memoryMb (up to 8192) and/or cpus (up to 4)');
+            request = { kind: 'resources', ...(memoryMb ? { memoryMb } : {}), ...(cpus ? { cpus } : {}), reason };
+            line = `more resources (${[memoryMb ? `${memoryMb} MB memory` : '', cpus ? `${cpus} CPUs` : ''].filter(Boolean).join(', ')})`;
+        }
+        requests.push(request);
+        lines.push(`- ${line}: ${reason}`);
+    }
+    const summary = ['I cannot continue without the following, and I am waiting for a decision:', '', ...lines, '', '```agent-capability', JSON.stringify({ requests }), '```'].join('\n');
     return { count: requests.length, summary };
 }
 
@@ -515,12 +744,14 @@ async function complete({ baseUrl, apiKey, body, fetchImpl, signal, requestTimeo
  * @param {string} options.baseUrl  OpenAI-compatible base URL (ends with /v1)
  * @param {string} [options.apiKey]
  * @param {'off'|'brief'|'full'} [options.reflection]  how much model reasoning to stream (default 'brief')
+ * @param {{tools: {definitions: object[], call: Function}, steps?: number} | null} [options.explore]  offers the `explore` tool: a read-only sub-loop over these tools. Never passed to the sub-loop itself or to advisor/verifier phases.
  * @param {{definitions: object[], call: (name: string, args: string) => Promise<{ok: boolean, output: string}>}} options.tools
  * @param {{usage?: (usage: {prompt: number, completion: number, total: number, requests: number}) => void, delta: (text: string) => void, reasoning?: (text: string) => void, toolStart: (id: string, name: string, input: string) => void, toolEnd: (id: string, ok: boolean, output: string) => void, questions?: (questions: string[]) => void}} options.emit
  */
-export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 60, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestContext = false, canComment = false, canShare = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT }) {
+export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 60, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null }) {
     // Fully autonomous: nobody answers, so the agent is not offered the question tool at all.
-    const definitions = [...tools.definitions, ...(autonomous ? [] : [REQUEST_INFORMATION]), ...(canRequestAccess ? [REQUEST_ACCESS] : []), ...(canRequestContext ? [REQUEST_CONTEXT] : []), ...(typeof emit.present === 'function' ? [PRESENT] : []), ...sharingDefinitions({ canComment, canShare, emit })];
+    const definitions = [...tools.definitions, ...(autonomous ? [] : [REQUEST_INFORMATION]), ...(canRequestAccess ? [REQUEST_ACCESS] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), ...(canRequestContext ? [REQUEST_CONTEXT] : []), ...(typeof emit.present === 'function' ? [PRESENT] : []), ...sharingDefinitions({ canComment, canShare, emit }), ...environmentDefinitions({ canTestEnvironments, emit }), ...(explore?.tools ? [EXPLORE] : [])];
+    const environmentSent = {};
     const messages = [
         { role: 'system', content: system },
         { role: 'user', content: prompt },
@@ -593,6 +824,19 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 emit.delta(summary);
                 return { summary, steps: step };
             }
+            if (name === 'request_capability' && canRequestCapability) {
+                const { count, summary, error } = buildCapabilityRequest(parseArguments(call.function?.arguments));
+                if (!count) {
+                    const problem = `ERROR: ${error ?? 'invalid request'}. Allowed kinds: web_host (hosts), budget (steps and/or minutes), secret (name), tool (server), approval (action, risk), resources (memoryMb and/or cpus), action (tool, target); each with a reason`;
+                    emit.toolEnd(id, false, problem);
+                    messages.push({ role: 'tool', tool_call_id: id, content: problem });
+                    continue;
+                }
+                // The turn ends on the request: the controller decides (or a person does) and runs the job again with a note.
+                emit.toolEnd(id, true, `Asked for ${count} capabilit${count === 1 ? 'y' : 'ies'}.`);
+                emit.delta(summary);
+                return { summary, steps: step };
+            }
             if (name === 'request_context' && canRequestContext) {
                 const { count, summary } = buildContextRequest(parseArguments(call.function?.arguments));
                 if (!count) {
@@ -618,6 +862,21 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 emit[sharing.emit](args);
                 emit.toolEnd(id, true, 'Sent.');
                 messages.push({ role: 'tool', tool_call_id: id, content: sharing.done });
+                continue;
+            }
+            const environmentTool = ENVIRONMENT_TOOLS[name];
+            if (environmentTool && canTestEnvironments && typeof emit[environmentTool.emit] === 'function') {
+                const normalized = environmentTool.normalize(parseArguments(call.function?.arguments));
+                const problem = normalized.error ? `ERROR: ${normalized.error}` : (environmentSent[name] ?? 0) >= environmentTool.max ? `ERROR: at most ${environmentTool.max} ${name} calls per run; carry on with the task` : '';
+                if (problem) {
+                    emit.toolEnd(id, false, problem);
+                    messages.push({ role: 'tool', tool_call_id: id, content: problem });
+                    continue;
+                }
+                environmentSent[name] = (environmentSent[name] ?? 0) + 1;
+                emit[environmentTool.emit](normalized.environment ?? normalized.request);
+                emit.toolEnd(id, true, 'Sent.');
+                messages.push({ role: 'tool', tool_call_id: id, content: environmentTool.done });
                 continue;
             }
             if (name === 'present' && typeof emit.present === 'function') {
@@ -651,6 +910,43 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 emit.toolEnd(id, true, 'Asked the requester for information.');
                 if (typeof emit.questions === 'function') emit.questions(questions, form);
                 return { summary: '', steps: step, questions, form };
+            }
+            if (name === 'explore' && explore?.tools) {
+                const question = String(parseArguments(call.function?.arguments).question ?? '').trim();
+                if (!question) {
+                    const problem = 'ERROR: give a question to investigate';
+                    emit.toolEnd(id, false, problem);
+                    messages.push({ role: 'tool', tool_call_id: id, content: problem });
+                    continue;
+                }
+                let outcome;
+                let subUsed = { prompt: 0, completion: 0, total: 0, requests: 0 };
+                try {
+                    const sub = await runAgent({
+                        prompt: question.slice(0, 4000),
+                        model, baseUrl, apiKey, fetchImpl, signal, requestTimeoutMs, maxRetries, generation,
+                        system: EXPLORE_SYSTEM,
+                        tools: explore.tools,
+                        reflection: 'off',
+                        autonomous: true,
+                        // No `explore` here: the explorer cannot start explorers.
+                        maxSteps: Math.max(3, explore.steps ?? DEFAULT_EXPLORE_STEPS),
+                        emit: {
+                            delta() {},
+                            toolStart() {},
+                            toolEnd() {},
+                            usage: (u) => { subUsed = u; if (typeof emit.usage === 'function') emit.usage({ prompt: used.prompt + u.prompt, completion: used.completion + u.completion, total: used.total + u.total, requests: used.requests + u.requests }); },
+                        },
+                    });
+                    outcome = { ok: true, output: clip(redact(sub.summary, apiKey), EXPLORE_MAX_ANSWER) };
+                } catch (error) {
+                    if (signal?.aborted) throw error;
+                    outcome = { ok: false, output: `The explorer could not finish: ${clip(String(error?.message ?? error), 300)}` };
+                }
+                for (const key of Object.keys(used)) used[key] += subUsed[key] ?? 0;
+                emit.toolEnd(id, outcome.ok, outcome.output);
+                messages.push({ role: 'tool', tool_call_id: id, content: outcome.ok ? outcome.output : `ERROR: ${outcome.output}` });
+                continue;
             }
             const outcome = await tools.call(name, call.function?.arguments);
             // A tool may ask for a card to be shown (the plan); the controller validates it like any other.

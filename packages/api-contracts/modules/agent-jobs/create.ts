@@ -17,7 +17,7 @@ export const agentJobCreateInput = z.object({
     prompt: z.string().max(20000).optional(),
     agentProvider: z.string().max(64).optional(),
     /** What the agent does; defaults from the kind (issues are solved, pull requests reviewed). */
-    role: z.enum(['issue_solver', 'code_reviewer', 'issue_triage']).optional(),
+    role: z.enum(['issue_solver', 'code_reviewer', 'issue_triage', 'qa_tester', 'investigator']).optional(),
     /** Deduplicates retried submissions from clients. */
     idempotencyKey: z.string().max(255).optional(),
 });

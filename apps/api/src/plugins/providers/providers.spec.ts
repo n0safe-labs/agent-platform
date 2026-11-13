@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginContext } from '@agent-platform/plugin-sdk';
-import { MODEL_API_RESOURCE, createOpenAiCompatibleProvider, isLoopback } from './openai-compatible';
+import { MODEL_API_RESOURCE, createOpenAiCompatibleProvider, isLoopback, parseModelList } from './openai-compatible';
 import { nineRouterProvider, openAiCompatibleProvider } from './providers.module';
 import { claudeCodeProvider, codexCliProvider, copilotCliProvider, providerPluginId } from './vscode-host';
 
@@ -156,5 +156,101 @@ describe('a model API on this machine (the 127.0.0.1 trap inside Docker)', () =>
         expect(launch.env.AGENT_MODEL_BASE_URL).toBe('http://host.docker.internal:20128/v1');
         // A worker address that is itself a loopback is just as wrong.
         await expect(nineRouterProvider.prepare(ctx({ ...base, workerBaseUrl: 'http://localhost:20128/v1' }), { jobId: 'j', repositoryFullName: 'a/b' })).rejects.toThrow('Address as seen from workers');
+    });
+});
+
+describe('provider chat (direct conversation with tools)', () => {
+    const completion = (message: Record<string, unknown>, extra: Record<string, unknown> = {}, status = 200) =>
+        vi.fn(async () => new Response(JSON.stringify({ model: 'm-1', choices: [{ message }], usage: { prompt_tokens: 11, completion_tokens: 5 }, ...extra }), { status })) as unknown as typeof fetch;
+    const sent = (fetchImpl: typeof fetch) => {
+        const [url, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0];
+        return { url: url as string, init: init as RequestInit, body: JSON.parse(String((init as RequestInit).body)) as Record<string, any> };
+    };
+
+    it('posts messages and tools in the OpenAI shape with the key, and maps a text answer', async () => {
+        const fetchImpl = completion({ role: 'assistant', content: 'Hello' });
+        const c = ctx({ baseUrl: 'http://r/v1/', defaultModel: 'fast', temperature: 0.3, maxOutputTokens: 1024, reasoningEffort: 'high' }, { apiKey: 'sk-secret' }, fetchImpl);
+        const result = await nineRouterProvider.chat!(c, {
+            messages: [
+                { role: 'system', content: 'be brief' },
+                { role: 'user', content: 'hi' },
+                { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'find_projects', arguments: '{"query":"x"}' }] },
+                { role: 'tool', content: 'none', toolCallId: 'c1' },
+            ],
+            tools: [{ name: 'find_projects', description: 'find', parameters: { type: 'object', properties: {} } }],
+        });
+        const { url, init, body } = sent(fetchImpl);
+        expect(url).toBe('http://r/v1/chat/completions');
+        expect(init.method).toBe('POST');
+        expect(init.headers).toMatchObject({ authorization: 'Bearer sk-secret' });
+        expect(body).toMatchObject({ model: 'fast', stream: false, temperature: 0.3, max_tokens: 1024, reasoning_effort: 'high', tool_choice: 'auto' });
+        expect(body.tools[0]).toEqual({ type: 'function', function: { name: 'find_projects', description: 'find', parameters: { type: 'object', properties: {} } } });
+        expect(body.messages[2]).toEqual({ role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'find_projects', arguments: '{"query":"x"}' } }] });
+        expect(body.messages[3]).toEqual({ role: 'tool', tool_call_id: 'c1', content: 'none' });
+        expect(result).toEqual({ message: { role: 'assistant', content: 'Hello' }, model: 'm-1', usage: { inputTokens: 11, outputTokens: 5 } });
+    });
+
+    it('maps tool calls, and sends nothing for settings that are not set', async () => {
+        const fetchImpl = completion({ role: 'assistant', content: null, tool_calls: [{ id: 'a', type: 'function', function: { name: 'list_jobs', arguments: '{"limit":3}' } }, { function: { name: 'get_job', arguments: '{}' } }] });
+        const result = await nineRouterProvider.chat!(ctx({ baseUrl: 'http://r/v1', reasoningEffort: 'default' }, {}, fetchImpl), { model: 'chosen', messages: [{ role: 'user', content: 'x' }] });
+        const { body, init } = sent(fetchImpl);
+        expect(body.model).toBe('chosen');
+        for (const key of ['temperature', 'max_tokens', 'reasoning_effort', 'tools', 'tool_choice']) expect(body).not.toHaveProperty(key);
+        expect(init.headers).not.toHaveProperty('authorization');
+        expect(result.message.toolCalls).toEqual([
+            { id: 'a', name: 'list_jobs', arguments: '{"limit":3}' },
+            { id: 'call_1', name: 'get_job', arguments: '{}' },
+        ]);
+    });
+
+    it('errors clearly without a model, and never leaks the key', async () => {
+        await expect(nineRouterProvider.chat!(ctx({ baseUrl: 'http://r/v1' }), { messages: [] })).rejects.toThrow('no model chosen');
+        const refused = completion({}, {}, 401);
+        await expect(nineRouterProvider.chat!(ctx({ baseUrl: 'http://r/v1', defaultModel: 'm' }, { apiKey: 'sk-secret' }, refused), { messages: [] })).rejects.toThrow('refused the API key');
+        const broken = vi.fn(async () => new Response(JSON.stringify({ error: { message: 'bad key sk-secret' } }), { status: 500 })) as unknown as typeof fetch;
+        const error = await nineRouterProvider.chat!(ctx({ baseUrl: 'http://r/v1', defaultModel: 'm' }, { apiKey: 'sk-secret' }, broken), { messages: [] }).catch((e: Error) => e);
+        expect((error as Error).message).toContain('500');
+        expect((error as Error).message).not.toContain('sk-secret');
+        const down = vi.fn(async () => { throw new TypeError('fetch failed'); }) as unknown as typeof fetch;
+        await expect(nineRouterProvider.chat!(ctx({ baseUrl: 'http://r/v1', defaultModel: 'm' }, { apiKey: 'sk-secret' }, down), { messages: [] })).rejects.toThrow('Cannot reach');
+    });
+});
+
+describe('model listing', () => {
+    const answer = (data: unknown[]) => vi.fn(async () => new Response(JSON.stringify({ data }), { status: 200 })) as unknown as typeof fetch;
+
+    it('keeps only what a plain OpenAI-style answer says: the id and who owns it', async () => {
+        const models = await openAiCompatibleProvider.models(ctx({ baseUrl: 'http://x/v1' }, {}, answer([{ id: 'gpt-x', object: 'model', owned_by: 'openai' }])));
+        expect(models).toEqual([{ id: 'gpt-x', label: 'gpt-x', group: 'openai' }]);
+    });
+
+    it('maps gateway fields when present and never invents the rest', () => {
+        const models = parseModelList({
+            data: [
+                { id: 'b', name: 'Model B', context_length: 128000, description: ' Fast. ', supported_parameters: ['tools', 'reasoning'], architecture: { input_modalities: ['text', 'image'] } },
+                { id: 'a', supported_parameters: ['temperature'], architecture: { input_modalities: ['text'] } },
+                { id: 'c' },
+                { id: 'a' },
+                { id: '' },
+                { nope: true },
+            ],
+        });
+        expect(models.map((m) => m.id)).toEqual(['a', 'b', 'c']);
+        expect(models[1]).toEqual({ id: 'b', label: 'Model B', contextWindow: 128000, description: 'Fast.', tools: true, reasoning: true, vision: true });
+        expect(models[0]).toEqual({ id: 'a', label: 'a', tools: false, reasoning: false, vision: false });
+        expect(models[2]).toEqual({ id: 'c', label: 'c' });
+    });
+
+    it('survives garbage', () => {
+        expect(parseModelList(null)).toEqual([]);
+        expect(parseModelList({ data: 'x' })).toEqual([]);
+        expect(parseModelList({ data: [{ id: 'z', context_length: -4 }] })).toEqual([{ id: 'z', label: 'z' }]);
+    });
+
+    it('declares the default model as a dynamic, custom-friendly picker and reasoning effort as model-dependent', () => {
+        const fields = nineRouterProvider.manifest.config;
+        const modelField = fields.find((f) => f.key === 'defaultModel');
+        expect(modelField).toMatchObject({ type: 'text', options: { from: 'dynamic', allowCustom: true } });
+        expect(fields.find((f) => f.key === 'reasoningEffort')?.needs).toEqual({ field: 'defaultModel', capability: 'reasoning' });
     });
 });

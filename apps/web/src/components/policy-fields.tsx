@@ -2,6 +2,8 @@ import { useId, useState, type ReactNode } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { CheckboxGroup, Field, SelectField } from '@/components/app/kit';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
+import { FactsLine } from '@/components/platforms/plugin-fields';
+import { OptionPicker } from '@/components/typed/option-picker';
 import { TagInput } from '@/components/typed/tag-input';
 import { orpc } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -73,18 +75,20 @@ export function ProviderFields({ provider, model, onChange, inherit, disabled, a
                 hint={list.find((entry) => entry.id === effective)?.detail}
             />
             {effective ? (
-                <SelectField
-                    label="Model"
-                    value={model ?? INHERIT}
-                    disabled={disabled}
-                    options={[
-                        { value: INHERIT, label: inherit ? inheritLabel : 'Provider default' },
-                        ...modelList.map((entry) => ({ value: entry.id, label: entry.label })),
-                        ...(model && !modelList.some((entry) => entry.id === model) ? [{ value: model, label: model }] : []),
-                    ]}
-                    onChange={(value) => onChange({ provider, model: value === INHERIT || value === '' ? null : value })}
-                    hint={models.data?.error ?? undefined}
-                />
+                <Field label="Model" hint={models.data?.error ?? (models.isLoading ? 'Loading the provider’s models…' : undefined)}>
+                    <OptionPicker
+                        options={modelList.map((entry) => ({ value: entry.id, label: entry.label, hint: entry.label !== entry.id ? entry.id : undefined, group: entry.group, facts: entry }))}
+                        loading={models.isLoading}
+                        value={model ? [model] : []}
+                        disabled={disabled}
+                        allowCustom
+                        placeholder={inherit ? inheritLabel : 'Provider default'}
+                        clearLabel={inherit ? inheritLabel : 'Provider default'}
+                        onChange={(next) => onChange({ provider, model: next[0] ?? null })}
+                        aria-label="Model"
+                    />
+                    <FactsLine facts={modelList.find((entry) => entry.id === model)} />
+                </Field>
             ) : null}
         </>
     );

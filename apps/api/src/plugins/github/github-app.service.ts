@@ -155,7 +155,8 @@ export class GitHubAppService {
         // A generated secret must reach GitHub; a supplied one only needs pushing when the URL is being re-pointed too.
         if (generated || canSync) {
             try {
-                await client.octokit.request('PATCH /app/hook/config', { content_type: 'json', secret: webhookSecret, ...(canSync ? { url: webhookUrl } : {}) });
+                // The fields go in `data`: a bare `url` option would replace the request address (Octokit treats it as the route's URL).
+                await client.octokit.request('PATCH /app/hook/config', { data: { content_type: 'json', secret: webhookSecret, ...(canSync ? { url: webhookUrl } : {}) } });
             } catch (error) {
                 if (generated) {
                     // The App may have no webhook at all. The secret is stored, so show it once: the operator sets the same value on GitHub.
@@ -314,7 +315,8 @@ export class GitHubAppService {
         const url = `${this.apiBaseUrl()}/webhooks/github`;
         const client = await this.appClient();
         // `secret` is omitted on purpose: GitHub keeps the existing one.
-        await client.octokit.request('PATCH /app/hook/config', { url, content_type: 'json' });
+        // In `data`, not as options: `url` as an option would replace the request address and the call would leave GitHub's /app/hook/config.
+        await client.octokit.request('PATCH /app/hook/config', { data: { url, content_type: 'json' } });
         this.logger.log(`GitHub App webhook URL set to ${url}`);
         return url;
     }

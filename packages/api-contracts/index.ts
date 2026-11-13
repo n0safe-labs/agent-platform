@@ -11,6 +11,14 @@ import { projectsContract } from './modules/projects';
 import { linksContract } from './modules/links';
 import { scopesContract } from './modules/scopes';
 import { orchestratorContract } from './modules/orchestrator';
+import { environmentsContract } from './modules/environments';
+import { reviewsContract } from './modules/reviews';
+import { capabilitiesContract } from './modules/capabilities';
+import { knowledgeContract } from './modules/knowledge';
+import { extensionsContract } from './modules/extensions';
+import { assistantContract } from './modules/assistant';
+import { insightsContract } from './modules/insights';
+import { settingsContract } from './modules/settings';
 
 /**
  * Agent Platform - main API contract.
@@ -40,6 +48,22 @@ export const appContract = oc.router({
     scopes: scopesContract,
     /** The global orchestrator and the shared memory */
     orchestrator: orchestratorContract,
+    /** Environments, and the test runs that checked them */
+    environments: environmentsContract,
+    /** Reviews and test runs of tickets, releases and commits */
+    reviews: reviewsContract,
+    /** What agents ask for to finish their work, and the decisions on it */
+    capabilities: capabilitiesContract,
+    /** External knowledge bases agents can search */
+    knowledge: knowledgeContract,
+    /** Extension plugins: tools, pages, listeners, and feature usage */
+    extensions: extensionsContract,
+    /** Plain-language chat that starts reviews, tests and investigations */
+    assistant: assistantContract,
+    /** What the code host can tell about a repository (pull requests, commits, releases, branches, checks) */
+    insights: insightsContract,
+    /** Platform-wide settings: registry, effective values, audit */
+    settings: settingsContract,
 });
 
 export type AppContract = typeof appContract;

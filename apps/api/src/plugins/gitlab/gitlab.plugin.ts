@@ -26,6 +26,7 @@ import { httpAuthEnv } from '@/core/git/git-runner';
 import { safeEqual } from '@/core/auth/token';
 import { isPublicUrl } from '@/core/net/public-url';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
+import { GitlabInsight } from './gitlab-insight';
 import { GitlabClient, GitlabError, normaliseBase, type GitlabCredentials, type GitlabUser, type ItemPath } from './gitlab.client';
 import { associationOf, parseGitlabWebhook } from './webhook-parser';
 
@@ -153,6 +154,7 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
                 return { number: created.iid, url: created.web_url };
             },
             review: this.reviewPublisher(),
+            insight: new GitlabInsight(async () => (await this.client()).client),
         };
         this.codeHost = {
             gateway: code,

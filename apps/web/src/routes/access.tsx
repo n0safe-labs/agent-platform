@@ -40,7 +40,7 @@ function AccessPage() {
     }
     return (
         <div>
-            <PageHeader title="Access" description="Who can sign in to this dashboard, and what they can do. Nobody types a login: people ask, you approve." />
+            <PageHeader title="People" description="Who can sign in to this dashboard, and what they can do. Nobody types a login: people ask, you approve." />
             <div className="grid gap-5">
                 <Requests />
                 <People />

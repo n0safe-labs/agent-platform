@@ -254,7 +254,7 @@ function JobsTable({ jobs, childCounts }: { jobs: JobRow[]; childCounts: Map<str
     );
 }
 
-const ROLE_TEXT: Record<string, string> = { issue_solver: 'Solve it', code_reviewer: 'Review it', issue_triage: 'Triage it' };
+const ROLE_TEXT: Record<string, string> = { issue_solver: 'Solve it', code_reviewer: 'Review it', issue_triage: 'Triage it', qa_tester: 'Test it' };
 
 /**
  * Hand work to the bot from the dashboard: pick a repository, then a real open issue or PR (no typing).

@@ -1,0 +1,78 @@
+import { Controller } from '@nestjs/common';
+import { Implement, implement } from '@orpc/nest';
+import { assistantContract } from '@agent-platform/api-contracts';
+import { AssistantService } from './assistant.service';
+
+/**
+ * The dashboard assistant. Any signed-in member may talk to it (viewers are blocked from POSTs by the default guard). A
+ * conversation belongs to the person who started it: nobody else reads it, administrators included.
+ */
+@Controller()
+export class AssistantController {
+    constructor(private readonly assistant: AssistantService) {}
+
+    @Implement(assistantContract.status)
+    status() {
+        return implement(assistantContract.status).handler(async () => await this.assistant.status());
+    }
+
+    @Implement(assistantContract.conversations)
+    conversations() {
+        return implement(assistantContract.conversations).handler(async () => ({ conversations: await this.assistant.conversations() }));
+    }
+
+    @Implement(assistantContract.messages)
+    messages() {
+        return implement(assistantContract.messages).handler(async ({ input }) => await this.assistant.messages(input.conversationId));
+    }
+
+    @Implement(assistantContract.send)
+    send() {
+        return implement(assistantContract.send).handler(async ({ input }) => await this.assistant.send({ conversationId: input.conversationId, text: input.text, scope: input.scope }));
+    }
+
+    @Implement(assistantContract.stop)
+    stop() {
+        return implement(assistantContract.stop).handler(async ({ input }) => ({ stopped: await this.assistant.stop(input.conversationId) }));
+    }
+
+    @Implement(assistantContract.remove)
+    remove() {
+        return implement(assistantContract.remove).handler(async ({ input }) => ({ removed: await this.assistant.remove(input.conversationId) }));
+    }
+
+    @Implement(assistantContract.rename)
+    rename() {
+        return implement(assistantContract.rename).handler(async ({ input }) => ({ conversation: await this.assistant.rename(input.conversationId, input.title) }));
+    }
+
+    @Implement(assistantContract.pin)
+    pin() {
+        return implement(assistantContract.pin).handler(async ({ input }) => ({ conversation: await this.assistant.pin(input.conversationId, input.pinned) }));
+    }
+
+    @Implement(assistantContract.feedback)
+    feedback() {
+        return implement(assistantContract.feedback).handler(async ({ input }) => ({ ok: await this.assistant.feedback(input.messageId, input.value) }));
+    }
+
+    @Implement(assistantContract.regenerate)
+    regenerate() {
+        return implement(assistantContract.regenerate).handler(async ({ input }) => await this.assistant.regenerate(input.conversationId));
+    }
+
+    @Implement(assistantContract.edit)
+    edit() {
+        return implement(assistantContract.edit).handler(async ({ input }) => await this.assistant.edit(input.messageId, input.text));
+    }
+
+    @Implement(assistantContract.decide)
+    decide() {
+        return implement(assistantContract.decide).handler(async ({ input }) => await this.assistant.decide(input.messageId, input.decision));
+    }
+
+    @Implement(assistantContract.exportMarkdown)
+    exportMarkdown() {
+        return implement(assistantContract.exportMarkdown).handler(async ({ input }) => await this.assistant.exportMarkdown(input.conversationId));
+    }
+}

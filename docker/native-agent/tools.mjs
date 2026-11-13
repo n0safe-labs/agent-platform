@@ -65,9 +65,120 @@ export function commandEnv(source = process.env) {
     const allowed = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TERM', 'TZ', 'NODE_ENV', 'CI'];
     const env = {};
     for (const key of allowed) if (source[key]) env[key] = source[key];
+    // Credentials a person approved for this run (AGENT_GRANTED_SECRETS lists their names): available to commands, nothing else is.
+    for (const key of String(source.AGENT_GRANTED_SECRETS ?? '').split(',')) {
+        const name = key.trim();
+        if (/^[A-Z][A-Z0-9_]{1,63}$/.test(name) && !name.startsWith('AGENT_') && source[name]) env[name] = source[name];
+    }
     env.CI = env.CI ?? '1';
     env.GIT_TERMINAL_PROMPT = '0';
     return env;
+}
+
+
+/** git without a shell: arguments are an array, so nothing a model writes is ever parsed as shell or (before `--`) as an option. */
+function git(args, { cwd, env, timeoutMs = 30_000 }) {
+    return new Promise((resolve) => {
+        const child = execFile('git', ['--no-pager', '-c', 'core.quotepath=false', ...args], { cwd, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...env, GIT_PAGER: 'cat', GIT_TERMINAL_PROMPT: '0' } }, (error, stdout, stderr) => {
+            resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout: String(stdout ?? ''), stderr: String(stderr ?? '') });
+        });
+        child.stdin?.end();
+    });
+}
+
+const REV_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/@~^+-]*$/;
+const SINCE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 .:+-]{0,39}$/;
+
+/** A ref or revision that cannot be read as an option and carries no revision-range or path syntax beyond the safe set. */
+export function validRev(rev) {
+    return typeof rev === 'string' && rev.length <= 200 && REV_PATTERN.test(rev) && !rev.includes('..');
+}
+
+const intArg = (value, name, { min = 1, max = 1_000_000, fallback } = {}) => {
+    if (value === undefined || value === null || value === '') return fallback;
+    if (!Number.isInteger(value) || value < min || value > max) throw new ToolError(`${name} must be an integer between ${min} and ${max}`);
+    return value;
+};
+
+const OUTLINE_LANGUAGES = {
+    js: ['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts'],
+    py: ['py', 'pyi'],
+    go: ['go'],
+    java: ['java', 'kt', 'scala'],
+    cs: ['cs'],
+    rb: ['rb'],
+    rs: ['rs'],
+    php: ['php'],
+};
+const MODS = '(?:(?:public|private|protected|internal|static|abstract|final|sealed|partial|override|virtual|async|synchronized|readonly|open|data|default|native)\\s+)';
+const OUTLINE_RULES = {
+    js: [
+        ['class', /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/],
+        ['function', /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/],
+        ['function', /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=>/],
+        ['type', /^\s*(?:export\s+)?(?:declare\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)/],
+        ['export', /^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)/],
+        ['export', /^\s*export\s+default\s+(?!class|function|async)([A-Za-z_$][\w$]*)/],
+        ['method', /^\s{2,}(?:(?:public|private|protected|static|async|override|get|set|readonly)\s+)*([A-Za-z_$#][\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::\s*[^{;=]+)?\{\s*$/],
+    ],
+    py: [
+        ['class', /^\s*class\s+([A-Za-z_]\w*)/],
+        ['function', /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/],
+    ],
+    go: [
+        ['function', /^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/],
+        ['type', /^\s*type\s+([A-Za-z_]\w*)\s+(?:struct|interface)/],
+        ['type', /^type\s+([A-Za-z_]\w*)\s/],
+    ],
+    java: [
+        ['class', new RegExp(`^\\s*${MODS}*(?:class|interface|enum|record|object|trait)\\s+([A-Za-z_]\\w*)`)],
+        ['function', new RegExp(`^\\s*${MODS}+(?:<[^>]+>\\s*)?[\\w<>\\[\\],.? ]+?\\s+([A-Za-z_]\\w*)\\s*\\([^;]*$`)],
+        ['function', /^\s*(?:override\s+)?(?:private\s+|protected\s+|internal\s+)?fun\s+(?:<[^>]+>\s*)?(?:[\w.]+\.)?([A-Za-z_]\w*)/],
+        ['function', /^\s*(?:override\s+)?def\s+([A-Za-z_]\w*)/],
+    ],
+    cs: [
+        ['class', new RegExp(`^\\s*${MODS}*(?:class|interface|enum|record|struct)\\s+([A-Za-z_]\\w*)`)],
+        ['function', new RegExp(`^\\s*${MODS}+(?:<[^>]+>\\s*)?[\\w<>\\[\\],.? ]+?\\s+([A-Za-z_]\\w*)\\s*\\([^;]*$`)],
+    ],
+    rb: [
+        ['class', /^\s*(?:class|module)\s+([\w:]+)/],
+        ['function', /^\s*def\s+((?:self\.)?[A-Za-z_]\w*[?!=]?)/],
+    ],
+    rs: [
+        ['function', /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)/],
+        ['type', /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|union|mod|type)\s+([A-Za-z_]\w*)/],
+        ['impl', /^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+([^{]+?)\s*\{?\s*$/],
+    ],
+    php: [
+        ['class', /^\s*(?:abstract\s+|final\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)/],
+        ['function', /^\s*(?:(?:public|private|protected|static|abstract|final)\s+)*function\s+&?([A-Za-z_]\w*)/],
+    ],
+};
+const NOT_SYMBOLS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'else', 'function', 'with', 'do', 'try', 'new', 'await', 'typeof', 'throw', 'foreach', 'when', 'using', 'lock']);
+
+export function outlineLanguage(file) {
+    const ext = path.extname(String(file)).slice(1).toLowerCase();
+    return Object.keys(OUTLINE_LANGUAGES).find((language) => OUTLINE_LANGUAGES[language].includes(ext)) ?? null;
+}
+
+/** Symbols of a source text by regex heuristics: [{line, kind, name, text}] in file order. Not a parser: a map, not a promise. */
+export function outlineSource(text, language) {
+    const rules = OUTLINE_RULES[language];
+    if (!rules) return [];
+    const out = [];
+    const lines = String(text).split('\n');
+    for (let index = 0; index < lines.length && out.length < 500; index++) {
+        const line = lines[index];
+        if (line.length > 400) continue;
+        for (const [kind, pattern] of rules) {
+            const match = pattern.exec(line);
+            if (!match || NOT_SYMBOLS.has(match[1])) continue;
+            // An exported arrow function matches both the function and the export rule: first rule wins.
+            out.push({ line: index + 1, kind, name: match[1], text: line.trimEnd() });
+            break;
+        }
+    }
+    return out;
 }
 
 /** Tools that change files: not offered to a read-only run (a review, a triage). */
@@ -143,6 +254,31 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             name: 'git_diff',
             description: 'The changes you made so far as a diff (read-only), optionally for one path. Use it to review your own work before finishing.',
             parameters: { type: 'object', properties: { path: { type: 'string' }, stat_only: { type: 'boolean', description: 'Only the per-file summary.' } } },
+        },
+        {
+            name: 'git_log',
+            description: 'Commit history (read-only): hash, date, author, subject. Optionally for one path, limited to `limit` commits (max 30) and a `since` date such as "2 weeks ago" or "2024-01-01".',
+            parameters: { type: 'object', properties: { path: { type: 'string' }, limit: { type: 'integer' }, since: { type: 'string' } } },
+        },
+        {
+            name: 'git_show',
+            description: 'One commit (read-only): message, the per-file stat and the patch, optionally for one path. rev is a hash, branch, tag or HEAD~2.',
+            parameters: { type: 'object', properties: { rev: { type: 'string' }, path: { type: 'string' } }, required: ['rev'] },
+        },
+        {
+            name: 'git_blame',
+            description: 'Who last changed each line of a file (read-only), optionally for the lines start..end (at most 400 lines; default the first 200).',
+            parameters: { type: 'object', properties: { path: { type: 'string' }, start: { type: 'integer' }, end: { type: 'integer' } }, required: ['path'] },
+        },
+        {
+            name: 'read_many_files',
+            description: 'Read up to 12 text files in one call, each cut to max_chars_each characters (default 4000, at most 20000). Use read_file with a line range for the rest of a large file.',
+            parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, maxItems: 12 }, max_chars_each: { type: 'integer' } }, required: ['paths'] },
+        },
+        {
+            name: 'outline',
+            description: 'The symbols of a source file with line numbers (classes, functions, methods, types, exports) for js/ts, py, go, java/kt, cs, rb, rs and php. Heuristic, not a parser. Cheaper than reading the whole file.',
+            parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
         },
         {
             name: 'todo_write',
@@ -256,6 +392,84 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             const target = args.path ? (await confine(root, args.path)).relative : '.';
             const result = await run(`git diff ${args.stat_only ? '--stat ' : ''}-- "$TARGET"`, { cwd: root, timeoutMs: 30_000, env: { ...env, TARGET: target } });
             return result.output.trim() || 'No changes yet (new, untracked files show in git_status, not here)';
+        },
+
+        async git_log(args) {
+            const limit = intArg(args.limit, 'limit', { min: 1, max: 30, fallback: 15 });
+            const extra = [];
+            if (args.since !== undefined && args.since !== '') {
+                if (typeof args.since !== 'string' || !SINCE_PATTERN.test(args.since)) throw new ToolError('since must look like "2024-01-01" or "2 weeks ago"');
+                extra.push(`--since=${args.since}`);
+            }
+            const target = args.path ? (await confine(root, args.path)).relative : '.';
+            const result = await git(['log', '--no-color', '--date=short', '--format=%h %ad %an: %s', `--max-count=${limit}`, ...extra, '--', target], { cwd: root, env });
+            if (result.code !== 0) throw new ToolError(truncate(result.stderr.trim() || 'git log failed', 500));
+            return truncate(result.stdout.trim() || 'No commits');
+        },
+
+        async git_show(args) {
+            if (!validRev(args.rev)) throw new ToolError('rev must be a hash, branch, tag or relative ref like HEAD~2');
+            const paths = args.path ? [(await confine(root, args.path)).relative] : [];
+            const result = await git(['show', '--no-color', '--no-ext-diff', '--no-textconv', '--stat', '--patch', '--format=%h %ad %an%n%s%n%n%b', '--date=short', args.rev, '--', ...paths], { cwd: root, env });
+            if (result.code !== 0) throw new ToolError(truncate(result.stderr.trim() || 'git show failed', 500));
+            return truncate(result.stdout.trim() || 'Nothing to show');
+        },
+
+        async git_blame(args) {
+            const { relative, resolved } = await confine(root, args.path);
+            const stat = await fs.stat(resolved).catch(() => null);
+            if (!stat?.isFile()) throw new ToolError('Not a file');
+            const start = intArg(args.start, 'start', { fallback: 1 });
+            const end = intArg(args.end, 'end', { fallback: start + 199 });
+            if (end < start) throw new ToolError('end must not be before start');
+            if (end - start >= 400) throw new ToolError('At most 400 lines at a time');
+            const result = await git(['blame', '--date=short', '-L', `${start},${end}`, '--', relative], { cwd: root, env });
+            if (result.code !== 0) throw new ToolError(truncate(result.stderr.trim() || 'git blame failed', 500));
+            return truncate(result.stdout.trimEnd() || 'No lines');
+        },
+
+        async read_many_files(args) {
+            if (!Array.isArray(args.paths) || !args.paths.length) throw new ToolError('paths must be a non-empty list');
+            if (args.paths.length > 12) throw new ToolError('At most 12 files at a time');
+            const each = intArg(args.max_chars_each, 'max_chars_each', { min: 200, max: 20_000, fallback: 4000 });
+            const parts = [];
+            for (const input of args.paths) {
+                try {
+                    const { resolved, relative } = await confine(root, input);
+                    const stat = await fs.stat(resolved);
+                    if (!stat.isFile()) throw new ToolError('Not a file');
+                    const handle = await fs.open(resolved, 'r');
+                    let text;
+                    try {
+                        const buffer = Buffer.alloc(Math.min(stat.size, each * 4));
+                        const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+                        text = buffer.subarray(0, bytesRead).toString('utf8');
+                    } finally {
+                        await handle.close();
+                    }
+                    if (text.includes('\0')) throw new ToolError('Binary file');
+                    const cut = text.length > each || stat.size > Buffer.byteLength(text);
+                    parts.push(`=== ${relative} ===\n${text.slice(0, each)}${cut ? `\n... [cut at ${each} characters of ${stat.size} bytes; read_file with start_line/end_line for more]` : ''}`);
+                } catch (error) {
+                    parts.push(`=== ${String(input).slice(0, 200)} ===\n[${error instanceof ToolError ? error.message : error?.code === 'ENOENT' ? 'No such file' : 'Could not be read'}]`);
+                }
+            }
+            return truncate(parts.join('\n\n'), 100_000);
+        },
+
+        async outline(args) {
+            const { resolved, relative } = await confine(root, args.path);
+            const stat = await fs.stat(resolved).catch(() => null);
+            if (!stat?.isFile()) throw new ToolError('Not a file');
+            const language = outlineLanguage(relative);
+            if (!language) throw new ToolError('No outline for this file type (supported: js/ts, py, go, java/kt, cs, rb, rs, php); use read_file or search');
+            if (stat.size > MAX_READ_BYTES) throw new ToolError(`File is ${stat.size} bytes; too large to outline`);
+            const text = await fs.readFile(resolved, 'utf8');
+            if (text.includes('\0')) throw new ToolError('Binary file');
+            const symbols = outlineSource(text, language);
+            if (!symbols.length) return `${relative}: no symbols found (${text.split('\n').length} lines)`;
+            const indentOf = (line) => (/^\s*/.exec(line)[0].replace(/\t/g, '    ').length >> 1);
+            return truncate(`${relative} (${text.split('\n').length} lines)\n${symbols.map((symbol) => `${symbol.line}: ${'  '.repeat(Math.min(indentOf(symbol.text), 6))}${symbol.kind} ${symbol.name}`).join('\n')}`);
         },
 
         async todo_write(args) {

@@ -113,3 +113,45 @@ describe('unknown settings and the manifest', () => {
         expect(() => parseManifest({ ...manifest, config: [{ type: 'number', key: 'n', label: 'N', min: 1 }] })).toThrow();
     });
 });
+
+describe('settings with dynamic options', () => {
+    const model: ConfigField = { type: 'text', key: 'defaultModel', label: 'Model', options: { from: 'dynamic', search: true } };
+    const strict: ConfigField = { type: 'text', key: 'project', label: 'Project', options: { from: 'dynamic', allowCustom: false } };
+
+    it('accepts listed and custom values when custom values are allowed (the default for text)', () => {
+        const listed = { listed: { defaultModel: ['a', 'b'] }, secretsSet: [] };
+        expect(validateConfig([model], { defaultModel: 'a' }, listed)).toEqual({ ok: true, values: { defaultModel: 'a' } });
+        expect(validateConfig([model], { defaultModel: 'my-combo' }, listed)).toEqual({ ok: true, values: { defaultModel: 'my-combo' } });
+    });
+
+    it('refuses an unlisted value only when custom values are off and the list is known', () => {
+        expect(issues([strict], { project: 'x' })).toEqual([]);
+        const listed = { listed: { project: ['p1'] }, secretsSet: [] };
+        const result = validateConfig([strict], { project: 'x' }, listed);
+        expect(result.ok).toBe(false);
+        expect(validateConfig([strict], { project: 'p1' }, listed).ok).toBe(true);
+    });
+
+    it('only warns about a stored value that is no longer listed', () => {
+        const result = validateConfig([strict], { project: 'old' }, { secretsSet: [], listed: { project: ['p1'] }, stored: { project: 'old' } });
+        expect(result.ok).toBe(true);
+        expect(result.ok && result.warnings).toEqual([{ key: 'project', message: '“old” is not in the list any more' }]);
+    });
+
+    it('works for lists and selects with a dynamic list', () => {
+        const list: ConfigField = { type: 'list', key: 'repos', label: 'Repos', options: { from: 'dynamic', allowCustom: false } };
+        const listed = { secretsSet: [], listed: { repos: ['a/b'] } };
+        expect(validateConfig([list], { repos: ['a/b'] }, listed).ok).toBe(true);
+        expect(validateConfig([list], { repos: ['a/b', 'c/d'] }, listed).ok).toBe(false);
+        const select: ConfigField = { type: 'select', key: 's', label: 'S', options: [{ value: 'x', label: 'X' }], dynamicOptions: { from: 'dynamic', allowCustom: true } };
+        expect(validateConfig([select], { s: 'anything' }).ok).toBe(true);
+        const staticSelect: ConfigField = { ...select, dynamicOptions: undefined };
+        expect(issues([staticSelect], { s: 'anything' })).toEqual(['s: Not one of the allowed options']);
+    });
+
+    it('rejects a manifest whose setting needs one that does not exist', () => {
+        const base = { id: 'pp', kind: 'agent-provider', name: 'P', description: 'd', version: '1', sdk: SDK_VERSION };
+        expect(() => parseManifest({ ...base, config: [{ type: 'text', key: 'e', label: 'E', needs: { field: 'nope', capability: 'reasoning' } }] })).toThrow(/unknown setting/);
+        expect(parseManifest({ ...base, config: [model, { type: 'text', key: 'e', label: 'E', needs: { field: 'defaultModel', capability: 'reasoning' } }] }).config).toHaveLength(2);
+    });
+});

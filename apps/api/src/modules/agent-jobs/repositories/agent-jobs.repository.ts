@@ -188,6 +188,11 @@ export class AgentJobsRepository {
     }
 
     /** Queued jobs whose backoff window has elapsed, oldest first. */
+    /** Reviews and test runs, newest first. */
+    async listReviews(limit = 40): Promise<AgentJob[]> {
+        return await this.db.select().from(agentJobs).where(inArray(agentJobs.role, ['code_reviewer', 'issue_triage', 'qa_tester', 'investigator'])).orderBy(desc(agentJobs.createdAt)).limit(limit);
+    }
+
     async listClaimable(limit: number): Promise<AgentJob[]> {
         const now = new Date();
         return await this.db
@@ -241,6 +246,16 @@ export class AgentJobsRepository {
             .from(agentJobs)
             .where(eq(agentJobs.parentJobId, parentJobId));
         return Number(rows[0]?.count ?? 0);
+    }
+
+    /** Jobs that published this branch of this repository, newest first. */
+    async findByBranch(repositoryFullName: string, branchName: string): Promise<AgentJob[]> {
+        return await this.db
+            .select()
+            .from(agentJobs)
+            .where(and(eq(agentJobs.repositoryFullName, repositoryFullName), eq(agentJobs.branchName, branchName)))
+            .orderBy(desc(agentJobs.createdAt))
+            .limit(20);
     }
 
     async listChildren(parentJobId: string): Promise<AgentJob[]> {

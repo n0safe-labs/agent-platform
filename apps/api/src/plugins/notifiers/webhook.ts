@@ -3,6 +3,8 @@ import {
     SDK_VERSION,
     defineNotifier,
     parseManifest,
+    type FieldOption,
+    type FieldOptionsCapable,
     type NotifierCheck,
     type NotifierPlugin,
     type PlatformNotice,
@@ -100,7 +102,9 @@ const manifest = parseManifest({
             group: 'What to send',
             key: 'repositories',
             label: 'Only these projects',
-            help: 'Names or patterns, for example acme/*. Empty = every project.',
+            help: 'Names or patterns, for example acme/*. Empty = every project. Pick from the projects the platforms can see, or type a pattern.',
+            // The projects and repositories the enabled platforms list; a pattern such as acme/* is not in that list, so it stays allowed.
+            options: { from: 'dynamic', search: true, allowCustom: true },
             maxItems: 30,
             itemMaxLength: 120,
             itemPattern: '[A-Za-z0-9_.*/#-]+',
@@ -248,8 +252,19 @@ async function send(ctx: PluginContext, notice: PlatformNotice): Promise<void> {
     if (!response.ok) throw new Error(`the endpoint answered ${response.status}`);
 }
 
-export const webhookNotifier: NotifierPlugin = defineNotifier({
+/**
+ * Where the list of projects a notifier can be limited to comes from. The notifier cannot reach the platforms itself:
+ * the module that registers it plugs this in (see `NotifiersPluginModule`). Until then the list is empty.
+ */
+export const projectSource: { list: () => Promise<FieldOption[]> } = { list: async () => [] };
+
+export const webhookNotifier: NotifierPlugin & FieldOptionsCapable = defineNotifier({
     manifest,
+
+    async fieldOptions(_ctx, key) {
+        if (key !== 'repositories') return { options: [], error: `“${key}” has no list of values` };
+        return { options: await projectSource.list() };
+    },
 
     async check(ctx): Promise<NotifierCheck> {
         if (!endpointOf(ctx)) return { ready: false, detail: ctx.config.requireHttps !== false ? 'Set a valid https webhook URL (plain http is refused unless it is a local address)' : 'Set a valid http(s) webhook URL' };
