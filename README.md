@@ -647,6 +647,37 @@ including AHP tokens; SSE cursor resumption (no gaps/duplicates); AHP client and
 host that mirrors the real one (`?tkn=` auth, `copilotcli`, `authenticate`, readiness race, host loss);
 worker security baselines for both runtimes.
 
+### Check the API against its contract
+
+`bun run smoke` walks the whole API contract, calls every read-only (`GET`) procedure on a **running** API and checks each
+response against its output schema. It catches the case where a handler's answer no longer fits the contract (the dashboard
+then shows a 500 on that page) and unit tests do not, because nothing else exercises the real HTTP surface.
+
+1. Get an admin token: dashboard, People, API tokens, create one with the admin role (shown once). Or from a shell:
+   `docker compose exec -T api bun run --cwd apps/api cli mint-token smoke admin 1 | tail -1`.
+2. Run it:
+
+```bash
+export SMOKE_TOKEN=<token>                    # SMOKE_API_URL defaults to http://localhost:9005
+bun run smoke                                 # from the repository root, against a locally running API
+docker compose exec -e SMOKE_TOKEN=<token> api bun run smoke   # inside the container (API on localhost:9005 there)
+bun run smoke -- --only agentJobs,knowledge   # only these routers/procedures (prefixes)
+bun run smoke -- --skip-external              # leave out procedures that reach the code host or other outside systems
+bun run smoke -- --json --base-url http://host:9005 --timeout 20000
+```
+
+Reading the output: one line per procedure with its status, HTTP code and time, then a summary.
+`ok` is fine; `http-error` shows the status and the first 200 characters of the body; `schema-mismatch` lists up to five
+issues as `path: message` (for example `jobs.3.trigger: Invalid option`), which is the exact field the handler got wrong;
+`network-error` is a timeout or refused connection; `skipped` says why. Procedures that reach the code host or other outside
+systems are marked `*` and listed in the summary. A procedure whose input needs an id (a job, a source...) is called with
+the first one an earlier call returned (list, then get); if there is none yet it is skipped as "needs input". The exit
+code is 1 when anything is an `http-error`, `schema-mismatch` or `network-error`. A 401 stops the run and prints the steps
+to get a working token.
+
+It is **read-only**: only `GET` procedures are called. Every `POST` is listed as skipped ("not safe"), and the token is only
+sent as `Authorization: Bearer`.
+
 ## Swarm
 
 Set `AGENT_WORKER_RUNTIME=swarm`. Each worker is a single-replica service (`RestartPolicy: none`, `dnsrr`, tmpfs

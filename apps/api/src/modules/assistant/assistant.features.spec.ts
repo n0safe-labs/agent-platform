@@ -221,7 +221,7 @@ describe('proposals: decide', () => {
     it('confirm runs the stored request with the decider\'s rights, updates the card and appends the job card and a short message', async () => {
         const ctx = await withProposal(async (name) => ({ text: `Started job ${JOB}.`, actions: [{ kind: 'job_started', label: 'Review of pull request #12 in o/n', jobId: JOB, href: `/jobs/${JOB}` }], card: { type: 'job', intent: 'review', job: { id: JOB, title: 'Review', state: 'QUEUED', role: 'reviewer', href: `/jobs/${JOB}`, summary: null, repository: 'o/n' } } }));
         const out = await as(() => ctx.service.decide(ctx.id, 'confirm'), 'viewer');
-        expect(ctx.forSend).toHaveBeenCalledWith({ actor: 'sam', role: 'viewer', scope: 'github:o/n' });
+        expect(ctx.forSend).toHaveBeenCalledWith({ actor: 'sam', role: 'viewer', scope: 'github:o/n', conversationId: ctx.conversation.id });
         expect(ctx.exec).toHaveBeenCalledWith('start_review', request.args);
         const proposal = out.messages[0]!;
         expect(proposal.tool!.card).toMatchObject({ type: 'proposal', status: 'confirmed', jobId: JOB, error: null });

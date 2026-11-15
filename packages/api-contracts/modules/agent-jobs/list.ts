@@ -10,6 +10,10 @@ export const agentJobListInput = z.object({
     repositoryFullName: z.string().optional(),
     projectId: z.string().uuid().optional(),
     issueNumber: z.coerce.number().int().positive().optional(),
+    /** Free text over the title, source ref and repository. */
+    query: z.string().trim().max(120).optional(),
+    /** Only jobs the assistant started from this conversation. */
+    conversationId: z.string().optional(),
     state: agentJobStateSchema.optional(),
     trigger: agentJobTriggerSchema.optional(),
     limit: z.coerce.number().int().min(1).max(100).default(20),

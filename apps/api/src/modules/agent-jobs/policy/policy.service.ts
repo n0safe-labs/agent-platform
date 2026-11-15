@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { AgentJobsRepository } from '../repositories/agent-jobs.repository';
@@ -18,6 +18,7 @@ import {
     type Subject,
     type TargetKind,
 } from './policy';
+import { CostsService } from '@/modules/costs/costs.service';
 import { routeProvider, type RoutingRule } from './routing';
 import type { AgentRole } from '../utils/roles';
 
@@ -49,6 +50,7 @@ export class PolicyService {
         private readonly registry: PluginRegistry,
         private readonly bindings: BindingService,
         private readonly rules: AgentProviderRulesRepository,
+        @Optional() private readonly costs?: CostsService,
     ) {}
 
     async repositoryPolicy(where: WorkScope): Promise<EffectivePolicy> {
@@ -183,6 +185,9 @@ export class PolicyService {
             const used = await this.jobs.countCreatedSince(where.source, where.scope, new Date(Date.now() - 30 * DAY_MS));
             if (used >= policy.monthlyJobLimit) return refuse(policy, 'disabled', `The monthly limit of ${policy.monthlyJobLimit} jobs for ${where.scope} is reached`, target);
         }
+        // A reached monthly budget set to "block" refuses new work; a costs error never blocks a job.
+        const budgetReason = await this.costs?.blockReason(`${where.source}:${where.scope}`).catch(() => null);
+        if (budgetReason) return refuse(policy, 'disabled', budgetReason, target);
         return { policy, result: eligibility, target };
     }
 }

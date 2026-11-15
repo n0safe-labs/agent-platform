@@ -1,6 +1,7 @@
 import { parseEnvironmentNote, parseMemoryNote, type EnvironmentNote, type MemoryNote } from '@agent-platform/api-contracts';
 import { parseTicketRef } from '../agent-jobs/utils/context-requests';
 import { actionGranted } from '../agent-jobs/utils/capability-requests';
+import { READ_ONLY_ROLES, type AgentRole } from '../agent-jobs/utils/roles';
 import { PROJECT_NOTES_NAME, TEAM_KNOWLEDGE_NAME, MAX_AGENT_WRITES_PER_JOB, WRITE_MODES, type WriteMode } from '../knowledge/utils/notes';
 import { toolAllowed, toolSpec, type ToolboxContext } from './platform-mcp-toolbox';
 import { cap } from './util';
@@ -176,6 +177,10 @@ export async function runPlatformTool(name: string, args: Record<string, unknown
                 target = source.scope === 'global' ? 'global' : `source:${source.name}`;
             }
             if (source.kind !== 'text') return fail(`"${source.name}" is not a notes source: only text sources can be written to`);
+            // Read-only roles may keep findings, but only in this project's notes; other sources change shared knowledge.
+            if (READ_ONLY_ROLES.includes(job.role as AgentRole) && target !== 'project') {
+                return fail(`This role is read-only: knowledge_write can only write to this project's "Project notes", not "${source.name}".`);
+            }
             if (!body.trim()) return fail('body is required');
             if (sensitive && !actionGranted(await ports.grants(), 'knowledge_write', target)) return needsApproval('knowledge_write', target, `Writing to "${source.name}"`);
             if (!ports.counters.take('knowledge_write', MAX_AGENT_WRITES_PER_JOB)) return fail(`At most ${MAX_AGENT_WRITES_PER_JOB} knowledge writes per job`);

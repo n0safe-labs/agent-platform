@@ -9,6 +9,7 @@ import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@n0safe-labs/ui/components/shadcn/tabs';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { EmptyState, Field, ListSkeleton, Notice, PageHeader, SelectField, SwitchField, toast } from '@/components/app/kit';
+import { ObservabilityDashboard } from '@/components/observability/dashboard';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 
@@ -51,7 +52,7 @@ function OrchestratorPage() {
         <div>
             <PageHeader
                 title="Orchestrator"
-                description="What every agent is doing right now, what they told each other, what the orchestrator noticed and did, and what the platform remembers between runs."
+                description="The observability dashboard for every agent run: live work, recent outcomes, failure clusters, evaluation cases, prompt A/B experiments, tool analytics, cost forecast and side-by-side comparisons. Below it: what the agents told each other, what the orchestrator noticed, and what the platform remembers."
             />
             {overview.isError ? <Notice tone="err" title="Could not load the orchestrator">{overview.error.message}</Notice> : null}
             <div className="grid gap-6">
@@ -65,13 +66,18 @@ function OrchestratorPage() {
                     </CardContent>
                 </Card>
 
-                <Tabs defaultValue="activity">
+                <Tabs defaultValue="overview">
                     <TabsList>
+                        <TabsTrigger value="overview">Overview</TabsTrigger>
                         <TabsTrigger value="activity">Activity{data ? ` (${data.active.length})` : ''}</TabsTrigger>
                         <TabsTrigger value="messages">Messages</TabsTrigger>
                         <TabsTrigger value="log">What it did</TabsTrigger>
                         <TabsTrigger value="memory">Memory{memories.data ? ` (${memories.data.memories.length})` : ''}</TabsTrigger>
                     </TabsList>
+
+                    <TabsContent value="overview">
+                        <ObservabilityDashboard enabled={ready} active={data?.active ?? []} />
+                    </TabsContent>
 
                     <TabsContent value="activity" className="grid gap-3">
                         {!mounted || overview.isLoading ? <ListSkeleton rows={3} /> : !data?.active.length ? (

@@ -78,6 +78,8 @@ export const hostStatusSchema = z.object({
     installUrl: z.string().nullable(),
     installed: z.boolean(),
     appUrl: z.string().nullable(),
+    /** Where the App's own settings (permissions, keys) live; organization Apps use the org settings page. */
+    appSettingsUrl: z.string().nullable().optional(),
     setupUrl: z.string().nullable().optional(),
     installations: z.array(
         z.object({
@@ -108,6 +110,11 @@ export const hostStatusSchema = z.object({
     warnings: z.array(z.string()),
     /** What to say about registering the webhook, in the platform's own words (null when it has nothing to add). */
     webhookHint: z.string().nullable(),
+    /** Effective App permissions and events, when the platform can report them (GitHub). */
+    appPermissions: z.record(z.string(), z.string()).nullable().optional(),
+    appEvents: z.array(z.string()).nullable().optional(),
+    /** Optional feature packs requested for this bot. */
+    features: z.array(z.string()).nullable().optional(),
     /**
      * The address to register on the platform so it announces new work. Null when the platform cannot reach this
      * server, because a webhook pointing at localhost is never delivered.
@@ -141,6 +148,98 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
         .route({ method: 'GET', path: '/status', summary: 'A platform: bot, installations, repositories, work scopes' })
         .input(platformInput)
         .output(hostStatusSchema),
+    operations: oc
+        .route({ method: 'GET', path: '/operations', summary: 'Optional operational surfaces of one repository (Actions, deployments, releases, security)' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
+        .output(
+            z
+                .object({
+                    repository: z.string(),
+                    actions: z.array(z.object({ id: z.number(), name: z.string(), status: z.string(), conclusion: z.string().nullable(), url: z.string().nullable(), createdAt: z.string(), /** GitHub `run_attempt`: 1 for the first try. */ attempt: z.number() })),
+                    deployments: z.array(z.object({ id: z.number(), environment: z.string(), ref: z.string(), state: z.string(), url: z.string().nullable(), createdAt: z.string() })),
+                    releases: z.array(z.object({ tag: z.string(), name: z.string(), publishedAt: z.string().nullable(), url: z.string() })),
+                    security: z.object({ dependabot: z.number().nullable(), codeScanning: z.number().nullable(), secretScanning: z.number().nullable(), notes: z.array(z.string()), dependabotAlerts: z.array(z.object({ number: z.number(), packageName: z.string(), severity: z.string(), summary: z.string(), url: z.string().nullable() })), codeScanningAlerts: z.array(z.object({ number: z.number(), rule: z.string(), severity: z.string(), description: z.string(), url: z.string().nullable() })), secretScanningAlerts: z.array(z.object({ number: z.number(), secretType: z.string(), validity: z.string(), url: z.string().nullable() })) }),
+                })
+                .nullable(),
+        ),
+    operationAction: oc
+        .route({ method: 'POST', path: '/operations/action', summary: 'Re-run or cancel one Actions workflow run' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), action: z.enum(['rerun', 'rerun_failed', 'cancel']), runId: z.number().int().positive() }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    runJobs: oc
+        .route({ method: 'GET', path: '/operations/run-jobs', summary: 'Jobs and steps of one Actions workflow run' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), runId: z.coerce.number().int().positive() }))
+        .output(
+            z
+                .object({
+                    jobs: z.array(
+                        z.object({
+                            id: z.number(),
+                            name: z.string(),
+                            status: z.string(),
+                            conclusion: z.string().nullable(),
+                            startedAt: z.string().nullable(),
+                            completedAt: z.string().nullable(),
+                            url: z.string().nullable(),
+                            steps: z.array(z.object({ number: z.number(), name: z.string(), status: z.string(), conclusion: z.string().nullable() })),
+                        }),
+                    ),
+                })
+                .nullable(),
+        ),
+    checks: oc
+        .route({ method: 'GET', path: '/operations/checks', summary: 'Check runs on a ref (a branch, tag, commit SHA or a pull request head)' })
+        // Optional: the contract smoke calls every GET without input, and an unspecified ref only means "nothing to list".
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300).optional(), ref: z.string().trim().min(1).max(300).optional() }))
+        .output(z.object({ ref: z.string(), checks: z.array(z.object({ name: z.string(), state: z.string(), conclusion: z.string().nullable(), url: z.string().nullable(), summary: z.string().nullable() })) }).nullable()),
+    pullRequestReviews: oc
+        .route({ method: 'GET', path: '/operations/reviews', summary: 'Reviews on the most recently updated pull requests' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300).optional(), limit: z.coerce.number().int().min(1).max(20).default(5) }))
+        .output(
+            z
+                .object({
+                    reviews: z.array(
+                        z.object({ number: z.number(), title: z.string(), author: z.string(), state: z.string(), submittedAt: z.string().nullable(), body: z.string(), url: z.string() }),
+                    ),
+                })
+                .nullable(),
+        ),
+    issueLabel: oc
+        .route({ method: 'POST', path: '/operations/labels', summary: 'Add or remove one label on an issue or pull request' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), issueNumber: z.number().int().positive(), label: z.string().trim().min(1).max(200), action: z.enum(['add', 'remove']) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    resolveSecretScanningAlert: oc
+        .route({ method: 'POST', path: '/operations/secret-scanning/resolve', summary: 'Resolve one secret-scanning alert' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), alertNumber: z.number().int().positive(), resolution: z.enum(['false_positive', 'wont_fix', 'revoked', 'used_in_tests']) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    dismissCodeScanningAlert: oc
+        .route({ method: 'POST', path: '/operations/code-scanning/dismiss', summary: 'Dismiss one code-scanning alert' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), alertNumber: z.number().int().positive(), reason: z.enum(['false positive', "won't fix", 'used in tests']) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    dismissDependabotAlert: oc
+        .route({ method: 'POST', path: '/operations/dependabot/dismiss', summary: 'Dismiss one Dependabot alert' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), alertNumber: z.number().int().positive(), reason: z.enum(['fix_started', 'inaccurate', 'no_bandwidth', 'not_used', 'tolerable_risk']) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    investigateRun: oc
+        .route({ method: 'POST', path: '/operations/investigate-run', summary: 'Start an investigator job for one Actions workflow run' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), runId: z.number().int().positive(), name: z.string().max(200).optional(), url: z.string().url().optional() }))
+        .output(z.object({ jobId: z.string(), created: z.boolean() })),
+    discussions: oc
+        .route({ method: 'GET', path: '/discussions', summary: 'Recent discussions of one repository' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
+        .output(z.object({ discussions: z.array(z.object({ number: z.number(), title: z.string(), url: z.string(), category: z.string(), comments: z.number(), answered: z.boolean(), updatedAt: z.string() })) }).nullable()),
+    discussionCategories: oc
+        .route({ method: 'GET', path: '/discussions/categories', summary: 'Categories a new discussion can use' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
+        .output(z.object({ categories: z.array(z.object({ id: z.string(), name: z.string() })) }).nullable()),
+    createDiscussion: oc
+        .route({ method: 'POST', path: '/discussions/create', summary: 'Start a repository discussion as the bot' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), categoryId: z.string().min(1).max(200), title: z.string().trim().min(3).max(300), body: z.string().trim().min(1).max(20_000) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable(), url: z.string().nullable() })),
+    replyToDiscussion: oc
+        .route({ method: 'POST', path: '/discussions/reply', summary: 'Reply in a repository discussion as the bot' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), discussionNumber: z.number().int().positive(), body: z.string().trim().min(1).max(20_000) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
     scopes: oc
         .route({ method: 'GET', path: '/scopes', summary: 'Work scopes (repositories, projects) of every source-of-work platform' })
         .input(z.object({}))
@@ -155,7 +254,15 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
         .output(z.object({ ok: z.boolean(), slug: z.string().optional(), reason: z.string().optional(), available: z.boolean().optional() })),
     startRegistration: oc
         .route({ method: 'POST', path: '/registration/start', summary: 'Start registering the bot on the host' })
-        .input(platformInput.extend({ botName: z.string().max(60), features: z.array(z.enum(['projects'])).optional() }))
+        .input(
+            platformInput.extend({
+                botName: z.string().max(60),
+                /** Optional organization/user login under which to create the App; omitted = the signed-in account. */
+                owner: z.string().trim().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/, 'Use a GitHub organization or user login').optional(),
+                /** Optional capability packs to request in the App manifest. */
+                features: z.array(z.string().trim().regex(/^[a-z][a-z0-9-]{1,30}$/)).max(20).optional(),
+            }),
+        )
         .output(z.object({ kind: z.literal('form-post'), action: z.string(), fields: z.record(z.string(), z.string()), state: z.string() })),
     connectExisting: oc
         .route({ method: 'POST', path: '/registration/connect', summary: 'Use a bot that already exists on the host (credentials are verified first)' })

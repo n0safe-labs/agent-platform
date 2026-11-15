@@ -4,51 +4,68 @@ import { useNavigate } from '@tanstack/react-router';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@n0safe-labs/ui/components/shadcn/dialog';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
-import { LoadingButton, SwitchField, toast } from '@/components/app/kit';
+import { Field, LoadingButton, SwitchField, toast } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
+import { composeRetryFeedback } from '@/lib/hitl';
 
 /**
- * Retry a finished job, optionally with feedback ("use the other API: the first attempt did X") and for this run only as
- * fully autonomous. The feedback becomes part of what the new run is told; the new run opens straight away.
+ * Retry a finished job with structured feedback (what failed, a constraint, what to do differently) and for this
+ * run only as fully autonomous. The feedback becomes part of what the new run is told; the new run opens straight away.
  */
-export function RetryDialog({ jobId, children, size = 'default' }: { jobId: string; children?: ReactNode; size?: 'default' | 'sm' }) {
+export function RetryDialog({ jobId, children, size = 'default', defaultNote = '', defaultFailed = '', defaultConstraint = '', variant = 'outline', className }: { jobId: string; children?: ReactNode; size?: 'default' | 'sm' | 'xs'; /** Starts the "do differently" box (a suggestion the person can edit). */ defaultNote?: string; /** Starts the "what failed" box, usually the run's failure message. */ defaultFailed?: string; defaultConstraint?: string; variant?: 'outline' | 'default' | 'secondary'; className?: string }) {
     const { canWrite } = useAuth();
     const queryClient = useQueryClient();
     const navigate = useNavigate();
     const [open, setOpen] = useState(false);
-    const [note, setNote] = useState('');
+    const [failed, setFailed] = useState(defaultFailed);
+    const [constraint, setConstraint] = useState(defaultConstraint);
+    const [differently, setDifferently] = useState(defaultNote);
     const [autonomous, setAutonomous] = useState(false);
+    const reset = () => {
+        setFailed(defaultFailed);
+        setConstraint(defaultConstraint);
+        setDifferently(defaultNote);
+        setAutonomous(false);
+    };
     const retry = useMutation(
         orpc.agentJobs.retry.mutationOptions({
             onSuccess: ({ job }) => {
                 toast.success('Retry queued');
                 setOpen(false);
-                setNote('');
-                setAutonomous(false);
+                reset();
                 void invalidateRouters(queryClient, 'agentJobs');
                 void navigate({ to: '/jobs/$jobId', params: { jobId: job.id } });
             },
             onError: (error) => toast.error(error.message),
         }),
     );
+    const note = composeRetryFeedback({ failed, constraint, differently });
     return (
         <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
-                <Button variant="outline" size={size} disabled={!canWrite}>{children ?? 'Retry'}</Button>
+                <Button variant={variant} size={size} className={className} disabled={!canWrite}>{children ?? 'Retry'}</Button>
             </DialogTrigger>
             <DialogContent className="sm:max-w-lg">
                 <DialogHeader>
                     <DialogTitle>Retry this job</DialogTitle>
-                    <DialogDescription>A new run starts from the same ticket. Tell it what went wrong, or what to do differently, and it will act on that.</DialogDescription>
+                    <DialogDescription>A new run starts from the same ticket. Tell it what went wrong, any constraint, and what to do differently; it will act on that.</DialogDescription>
                 </DialogHeader>
                 <div className="grid gap-4">
-                    <Textarea aria-label="Feedback for the next run" rows={5} maxLength={4000} value={note} placeholder="Optional: for example, “Use the v2 payment API; the first attempt changed the old one.”" onChange={(event) => setNote(event.target.value)} />
+                    <Field label="What failed" hint="The error, the wrong result, or the step that got stuck.">
+                        <Textarea aria-label="What failed" rows={2} maxLength={1200} value={failed} placeholder="For example: the test suite timed out after the migration ran." onChange={(event) => setFailed(event.target.value)} />
+                    </Field>
+                    <Field label="Constraint" hint="Something the next run must respect.">
+                        <Textarea aria-label="Constraint" rows={2} maxLength={800} value={constraint} placeholder="For example: do not change the legacy payment client." onChange={(event) => setConstraint(event.target.value)} />
+                    </Field>
+                    <Field label="Do differently" hint="The change that should make the next attempt succeed.">
+                        <Textarea aria-label="Do differently" rows={3} maxLength={1800} value={differently} placeholder="For example: use the v2 payment API and add a test for the timeout path." onChange={(event) => setDifferently(event.target.value)} />
+                    </Field>
                     <SwitchField checked={autonomous} onChange={setAutonomous} label="Run fully autonomous this time" hint="For this run only: it decides alone and never waits for an answer or an approval, whatever the project says." />
                 </div>
                 <DialogFooter>
                     <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
-                    <LoadingButton loading={retry.isPending} onClick={() => retry.mutate({ jobId, ...(note.trim() ? { note: note.trim() } : {}), ...(autonomous ? { autonomy: 'autonomous' as const } : {}) })}>Retry</LoadingButton>
+                    <LoadingButton loading={retry.isPending} onClick={() => retry.mutate({ jobId, ...(note ? { note } : {}), ...(autonomous ? { autonomy: 'autonomous' as const } : {}) })}>Retry</LoadingButton>
                 </DialogFooter>
             </DialogContent>
         </Dialog>

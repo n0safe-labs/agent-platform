@@ -11,22 +11,35 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccessRouteImport } from './routes/access'
+import { Route as AgentDocsRouteImport } from './routes/agent-docs'
 import { Route as ApprovalsRouteImport } from './routes/approvals'
 import { Route as BotRouteImport } from './routes/bot'
+import { Route as CapacityRouteImport } from './routes/capacity'
 import { Route as ChatRouteImport } from './routes/chat'
 import { Route as EnvironmentsRouteImport } from './routes/environments'
 import { Route as ExtensionsRouteImport } from './routes/extensions'
+import { Route as GovernanceRouteImport } from './routes/governance'
+import { Route as JobCompareRouteImport } from './routes/job-compare'
 import { Route as KnowledgeRouteImport } from './routes/knowledge'
+import { Route as LabsRouteImport } from './routes/labs'
 import { Route as LinksRouteImport } from './routes/links'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as OrchestratorRouteImport } from './routes/orchestrator'
+import { Route as PlaybooksRouteImport } from './routes/playbooks'
 import { Route as PluginsRouteImport } from './routes/plugins'
+import { Route as QualityRouteImport } from './routes/quality'
+import { Route as ReleasesCenterRouteImport } from './routes/releases-center'
 import { Route as RepositoriesRouteImport } from './routes/repositories'
 import { Route as RequestsRouteImport } from './routes/requests'
 import { Route as ReviewsRouteImport } from './routes/reviews'
 import { Route as RoutingRouteImport } from './routes/routing'
+import { Route as SafetyRouteImport } from './routes/safety'
+import { Route as SchedulesRouteImport } from './routes/schedules'
 import { Route as ScopesRouteImport } from './routes/scopes'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as TimeTravelRouteImport } from './routes/time-travel'
+import { Route as ToolCatalogRouteImport } from './routes/tool-catalog'
+import { Route as WorkflowRunsRouteImport } from './routes/workflow-runs'
 import { Route as JobsJobIdRouteImport } from './routes/jobs.$jobId'
 import { Route as XExtensionIdPanelIdRouteImport } from './routes/x.$extensionId.$panelId'
 
@@ -40,6 +53,11 @@ const AccessRoute = AccessRouteImport.update({
   path: '/access',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AgentDocsRoute = AgentDocsRouteImport.update({
+  id: '/agent-docs',
+  path: '/agent-docs',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApprovalsRoute = ApprovalsRouteImport.update({
   id: '/approvals',
   path: '/approvals',
@@ -48,6 +66,11 @@ const ApprovalsRoute = ApprovalsRouteImport.update({
 const BotRoute = BotRouteImport.update({
   id: '/bot',
   path: '/bot',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CapacityRoute = CapacityRouteImport.update({
+  id: '/capacity',
+  path: '/capacity',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChatRoute = ChatRouteImport.update({
@@ -65,9 +88,24 @@ const ExtensionsRoute = ExtensionsRouteImport.update({
   path: '/extensions',
   getParentRoute: () => rootRouteImport,
 } as any)
+const GovernanceRoute = GovernanceRouteImport.update({
+  id: '/governance',
+  path: '/governance',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const JobCompareRoute = JobCompareRouteImport.update({
+  id: '/job-compare',
+  path: '/job-compare',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const KnowledgeRoute = KnowledgeRouteImport.update({
   id: '/knowledge',
   path: '/knowledge',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LabsRoute = LabsRouteImport.update({
+  id: '/labs',
+  path: '/labs',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LinksRoute = LinksRouteImport.update({
@@ -85,9 +123,24 @@ const OrchestratorRoute = OrchestratorRouteImport.update({
   path: '/orchestrator',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PlaybooksRoute = PlaybooksRouteImport.update({
+  id: '/playbooks',
+  path: '/playbooks',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PluginsRoute = PluginsRouteImport.update({
   id: '/plugins',
   path: '/plugins',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const QualityRoute = QualityRouteImport.update({
+  id: '/quality',
+  path: '/quality',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ReleasesCenterRoute = ReleasesCenterRouteImport.update({
+  id: '/releases-center',
+  path: '/releases-center',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RepositoriesRoute = RepositoriesRouteImport.update({
@@ -110,6 +163,16 @@ const RoutingRoute = RoutingRouteImport.update({
   path: '/routing',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SafetyRoute = SafetyRouteImport.update({
+  id: '/safety',
+  path: '/safety',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SchedulesRoute = SchedulesRouteImport.update({
+  id: '/schedules',
+  path: '/schedules',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ScopesRoute = ScopesRouteImport.update({
   id: '/scopes',
   path: '/scopes',
@@ -118,6 +181,21 @@ const ScopesRoute = ScopesRouteImport.update({
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TimeTravelRoute = TimeTravelRouteImport.update({
+  id: '/time-travel',
+  path: '/time-travel',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ToolCatalogRoute = ToolCatalogRouteImport.update({
+  id: '/tool-catalog',
+  path: '/tool-catalog',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WorkflowRunsRoute = WorkflowRunsRouteImport.update({
+  id: '/workflow-runs',
+  path: '/workflow-runs',
   getParentRoute: () => rootRouteImport,
 } as any)
 const JobsJobIdRoute = JobsJobIdRouteImport.update({
@@ -134,44 +212,70 @@ const XExtensionIdPanelIdRoute = XExtensionIdPanelIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/access': typeof AccessRoute
+  '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
   '/bot': typeof BotRoute
+  '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
   '/environments': typeof EnvironmentsRoute
   '/extensions': typeof ExtensionsRoute
+  '/governance': typeof GovernanceRoute
+  '/job-compare': typeof JobCompareRoute
   '/knowledge': typeof KnowledgeRoute
+  '/labs': typeof LabsRoute
   '/links': typeof LinksRoute
   '/mcp': typeof McpRoute
   '/orchestrator': typeof OrchestratorRoute
+  '/playbooks': typeof PlaybooksRoute
   '/plugins': typeof PluginsRoute
+  '/quality': typeof QualityRoute
+  '/releases-center': typeof ReleasesCenterRoute
   '/repositories': typeof RepositoriesRoute
   '/requests': typeof RequestsRoute
   '/reviews': typeof ReviewsRoute
   '/routing': typeof RoutingRoute
+  '/safety': typeof SafetyRoute
+  '/schedules': typeof SchedulesRoute
   '/scopes': typeof ScopesRoute
   '/settings': typeof SettingsRoute
+  '/time-travel': typeof TimeTravelRoute
+  '/tool-catalog': typeof ToolCatalogRoute
+  '/workflow-runs': typeof WorkflowRunsRoute
   '/jobs/$jobId': typeof JobsJobIdRoute
   '/x/$extensionId/$panelId': typeof XExtensionIdPanelIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/access': typeof AccessRoute
+  '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
   '/bot': typeof BotRoute
+  '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
   '/environments': typeof EnvironmentsRoute
   '/extensions': typeof ExtensionsRoute
+  '/governance': typeof GovernanceRoute
+  '/job-compare': typeof JobCompareRoute
   '/knowledge': typeof KnowledgeRoute
+  '/labs': typeof LabsRoute
   '/links': typeof LinksRoute
   '/mcp': typeof McpRoute
   '/orchestrator': typeof OrchestratorRoute
+  '/playbooks': typeof PlaybooksRoute
   '/plugins': typeof PluginsRoute
+  '/quality': typeof QualityRoute
+  '/releases-center': typeof ReleasesCenterRoute
   '/repositories': typeof RepositoriesRoute
   '/requests': typeof RequestsRoute
   '/reviews': typeof ReviewsRoute
   '/routing': typeof RoutingRoute
+  '/safety': typeof SafetyRoute
+  '/schedules': typeof SchedulesRoute
   '/scopes': typeof ScopesRoute
   '/settings': typeof SettingsRoute
+  '/time-travel': typeof TimeTravelRoute
+  '/tool-catalog': typeof ToolCatalogRoute
+  '/workflow-runs': typeof WorkflowRunsRoute
   '/jobs/$jobId': typeof JobsJobIdRoute
   '/x/$extensionId/$panelId': typeof XExtensionIdPanelIdRoute
 }
@@ -179,22 +283,35 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/access': typeof AccessRoute
+  '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
   '/bot': typeof BotRoute
+  '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
   '/environments': typeof EnvironmentsRoute
   '/extensions': typeof ExtensionsRoute
+  '/governance': typeof GovernanceRoute
+  '/job-compare': typeof JobCompareRoute
   '/knowledge': typeof KnowledgeRoute
+  '/labs': typeof LabsRoute
   '/links': typeof LinksRoute
   '/mcp': typeof McpRoute
   '/orchestrator': typeof OrchestratorRoute
+  '/playbooks': typeof PlaybooksRoute
   '/plugins': typeof PluginsRoute
+  '/quality': typeof QualityRoute
+  '/releases-center': typeof ReleasesCenterRoute
   '/repositories': typeof RepositoriesRoute
   '/requests': typeof RequestsRoute
   '/reviews': typeof ReviewsRoute
   '/routing': typeof RoutingRoute
+  '/safety': typeof SafetyRoute
+  '/schedules': typeof SchedulesRoute
   '/scopes': typeof ScopesRoute
   '/settings': typeof SettingsRoute
+  '/time-travel': typeof TimeTravelRoute
+  '/tool-catalog': typeof ToolCatalogRoute
+  '/workflow-runs': typeof WorkflowRunsRoute
   '/jobs/$jobId': typeof JobsJobIdRoute
   '/x/$extensionId/$panelId': typeof XExtensionIdPanelIdRoute
 }
@@ -203,66 +320,105 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/access'
+    | '/agent-docs'
     | '/approvals'
     | '/bot'
+    | '/capacity'
     | '/chat'
     | '/environments'
     | '/extensions'
+    | '/governance'
+    | '/job-compare'
     | '/knowledge'
+    | '/labs'
     | '/links'
     | '/mcp'
     | '/orchestrator'
+    | '/playbooks'
     | '/plugins'
+    | '/quality'
+    | '/releases-center'
     | '/repositories'
     | '/requests'
     | '/reviews'
     | '/routing'
+    | '/safety'
+    | '/schedules'
     | '/scopes'
     | '/settings'
+    | '/time-travel'
+    | '/tool-catalog'
+    | '/workflow-runs'
     | '/jobs/$jobId'
     | '/x/$extensionId/$panelId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/access'
+    | '/agent-docs'
     | '/approvals'
     | '/bot'
+    | '/capacity'
     | '/chat'
     | '/environments'
     | '/extensions'
+    | '/governance'
+    | '/job-compare'
     | '/knowledge'
+    | '/labs'
     | '/links'
     | '/mcp'
     | '/orchestrator'
+    | '/playbooks'
     | '/plugins'
+    | '/quality'
+    | '/releases-center'
     | '/repositories'
     | '/requests'
     | '/reviews'
     | '/routing'
+    | '/safety'
+    | '/schedules'
     | '/scopes'
     | '/settings'
+    | '/time-travel'
+    | '/tool-catalog'
+    | '/workflow-runs'
     | '/jobs/$jobId'
     | '/x/$extensionId/$panelId'
   id:
     | '__root__'
     | '/'
     | '/access'
+    | '/agent-docs'
     | '/approvals'
     | '/bot'
+    | '/capacity'
     | '/chat'
     | '/environments'
     | '/extensions'
+    | '/governance'
+    | '/job-compare'
     | '/knowledge'
+    | '/labs'
     | '/links'
     | '/mcp'
     | '/orchestrator'
+    | '/playbooks'
     | '/plugins'
+    | '/quality'
+    | '/releases-center'
     | '/repositories'
     | '/requests'
     | '/reviews'
     | '/routing'
+    | '/safety'
+    | '/schedules'
     | '/scopes'
     | '/settings'
+    | '/time-travel'
+    | '/tool-catalog'
+    | '/workflow-runs'
     | '/jobs/$jobId'
     | '/x/$extensionId/$panelId'
   fileRoutesById: FileRoutesById
@@ -270,22 +426,35 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AccessRoute: typeof AccessRoute
+  AgentDocsRoute: typeof AgentDocsRoute
   ApprovalsRoute: typeof ApprovalsRoute
   BotRoute: typeof BotRoute
+  CapacityRoute: typeof CapacityRoute
   ChatRoute: typeof ChatRoute
   EnvironmentsRoute: typeof EnvironmentsRoute
   ExtensionsRoute: typeof ExtensionsRoute
+  GovernanceRoute: typeof GovernanceRoute
+  JobCompareRoute: typeof JobCompareRoute
   KnowledgeRoute: typeof KnowledgeRoute
+  LabsRoute: typeof LabsRoute
   LinksRoute: typeof LinksRoute
   McpRoute: typeof McpRoute
   OrchestratorRoute: typeof OrchestratorRoute
+  PlaybooksRoute: typeof PlaybooksRoute
   PluginsRoute: typeof PluginsRoute
+  QualityRoute: typeof QualityRoute
+  ReleasesCenterRoute: typeof ReleasesCenterRoute
   RepositoriesRoute: typeof RepositoriesRoute
   RequestsRoute: typeof RequestsRoute
   ReviewsRoute: typeof ReviewsRoute
   RoutingRoute: typeof RoutingRoute
+  SafetyRoute: typeof SafetyRoute
+  SchedulesRoute: typeof SchedulesRoute
   ScopesRoute: typeof ScopesRoute
   SettingsRoute: typeof SettingsRoute
+  TimeTravelRoute: typeof TimeTravelRoute
+  ToolCatalogRoute: typeof ToolCatalogRoute
+  WorkflowRunsRoute: typeof WorkflowRunsRoute
   JobsJobIdRoute: typeof JobsJobIdRoute
   XExtensionIdPanelIdRoute: typeof XExtensionIdPanelIdRoute
 }
@@ -306,6 +475,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AccessRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/agent-docs': {
+      id: '/agent-docs'
+      path: '/agent-docs'
+      fullPath: '/agent-docs'
+      preLoaderRoute: typeof AgentDocsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/approvals': {
       id: '/approvals'
       path: '/approvals'
@@ -318,6 +494,13 @@ declare module '@tanstack/react-router' {
       path: '/bot'
       fullPath: '/bot'
       preLoaderRoute: typeof BotRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/capacity': {
+      id: '/capacity'
+      path: '/capacity'
+      fullPath: '/capacity'
+      preLoaderRoute: typeof CapacityRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/chat': {
@@ -341,11 +524,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ExtensionsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/governance': {
+      id: '/governance'
+      path: '/governance'
+      fullPath: '/governance'
+      preLoaderRoute: typeof GovernanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/job-compare': {
+      id: '/job-compare'
+      path: '/job-compare'
+      fullPath: '/job-compare'
+      preLoaderRoute: typeof JobCompareRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/knowledge': {
       id: '/knowledge'
       path: '/knowledge'
       fullPath: '/knowledge'
       preLoaderRoute: typeof KnowledgeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/labs': {
+      id: '/labs'
+      path: '/labs'
+      fullPath: '/labs'
+      preLoaderRoute: typeof LabsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/links': {
@@ -369,11 +573,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OrchestratorRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/playbooks': {
+      id: '/playbooks'
+      path: '/playbooks'
+      fullPath: '/playbooks'
+      preLoaderRoute: typeof PlaybooksRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/plugins': {
       id: '/plugins'
       path: '/plugins'
       fullPath: '/plugins'
       preLoaderRoute: typeof PluginsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/quality': {
+      id: '/quality'
+      path: '/quality'
+      fullPath: '/quality'
+      preLoaderRoute: typeof QualityRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/releases-center': {
+      id: '/releases-center'
+      path: '/releases-center'
+      fullPath: '/releases-center'
+      preLoaderRoute: typeof ReleasesCenterRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/repositories': {
@@ -404,6 +629,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RoutingRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/safety': {
+      id: '/safety'
+      path: '/safety'
+      fullPath: '/safety'
+      preLoaderRoute: typeof SafetyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/schedules': {
+      id: '/schedules'
+      path: '/schedules'
+      fullPath: '/schedules'
+      preLoaderRoute: typeof SchedulesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/scopes': {
       id: '/scopes'
       path: '/scopes'
@@ -416,6 +655,27 @@ declare module '@tanstack/react-router' {
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/time-travel': {
+      id: '/time-travel'
+      path: '/time-travel'
+      fullPath: '/time-travel'
+      preLoaderRoute: typeof TimeTravelRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/tool-catalog': {
+      id: '/tool-catalog'
+      path: '/tool-catalog'
+      fullPath: '/tool-catalog'
+      preLoaderRoute: typeof ToolCatalogRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/workflow-runs': {
+      id: '/workflow-runs'
+      path: '/workflow-runs'
+      fullPath: '/workflow-runs'
+      preLoaderRoute: typeof WorkflowRunsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/jobs/$jobId': {
@@ -438,22 +698,35 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AccessRoute: AccessRoute,
+  AgentDocsRoute: AgentDocsRoute,
   ApprovalsRoute: ApprovalsRoute,
   BotRoute: BotRoute,
+  CapacityRoute: CapacityRoute,
   ChatRoute: ChatRoute,
   EnvironmentsRoute: EnvironmentsRoute,
   ExtensionsRoute: ExtensionsRoute,
+  GovernanceRoute: GovernanceRoute,
+  JobCompareRoute: JobCompareRoute,
   KnowledgeRoute: KnowledgeRoute,
+  LabsRoute: LabsRoute,
   LinksRoute: LinksRoute,
   McpRoute: McpRoute,
   OrchestratorRoute: OrchestratorRoute,
+  PlaybooksRoute: PlaybooksRoute,
   PluginsRoute: PluginsRoute,
+  QualityRoute: QualityRoute,
+  ReleasesCenterRoute: ReleasesCenterRoute,
   RepositoriesRoute: RepositoriesRoute,
   RequestsRoute: RequestsRoute,
   ReviewsRoute: ReviewsRoute,
   RoutingRoute: RoutingRoute,
+  SafetyRoute: SafetyRoute,
+  SchedulesRoute: SchedulesRoute,
   ScopesRoute: ScopesRoute,
   SettingsRoute: SettingsRoute,
+  TimeTravelRoute: TimeTravelRoute,
+  ToolCatalogRoute: ToolCatalogRoute,
+  WorkflowRunsRoute: WorkflowRunsRoute,
   JobsJobIdRoute: JobsJobIdRoute,
   XExtensionIdPanelIdRoute: XExtensionIdPanelIdRoute,
 }

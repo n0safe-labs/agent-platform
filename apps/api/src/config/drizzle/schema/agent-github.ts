@@ -13,6 +13,8 @@ export const agentGithubApps = pgTable(
         slug: text('slug').notNull().unique(),
         name: text('name').notNull(),
         ownerLogin: text('owner_login'),
+        /** `Organization` or `User`: where the App's settings page lives. */
+        ownerType: text('owner_type'),
         htmlUrl: text('html_url'),
         clientId: text('client_id'),
         /** AES-256-GCM encrypted secrets (never returned to clients). */
@@ -25,6 +27,11 @@ export const agentGithubApps = pgTable(
          */
         assigneeLogin: text('assignee_login'),
         assigneeGithubId: bigint('assignee_github_id', { mode: 'number' }),
+        /** Effective App permissions and events, as GitHub reports them. */
+        permissions: jsonb('permissions').$type<Record<string, string>>(),
+        events: jsonb('events').$type<string[]>(),
+        /** Optional capability packs requested when the App was created. */
+        features: jsonb('features').$type<string[]>().default([]),
         createdAt: timestamp('created_at').notNull().defaultNow(),
         updatedAt: timestamp('updated_at').notNull().defaultNow(),
     },

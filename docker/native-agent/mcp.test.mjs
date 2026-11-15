@@ -148,9 +148,13 @@ test('AGENT_MCP_SERVERS parsing ignores invalid and duplicate entries', () => {
             { name: 'ftp', url: 'ftp://bad.example/mcp' },
             { name: 'nourl' },
             { name: 'badtoken', url: 'https://x.example/mcp', token: 5 },
+            { name: 'headed', url: 'https://headed.example/mcp', headers: { 'X-Tenant': 'acme', 'Bad Header': 'x' } },
             'junk',
         ])),
-        [{ name: 'ok', url: 'https://mcp.example/mcp', token: 't' }],
+        [
+            { name: 'ok', url: 'https://mcp.example/mcp', token: 't' },
+            { name: 'headed', url: 'https://headed.example/mcp', headers: { 'X-Tenant': 'acme' } },
+        ],
     );
 });
 

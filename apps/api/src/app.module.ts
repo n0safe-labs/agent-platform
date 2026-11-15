@@ -21,6 +21,16 @@ import { ExtensionsModule } from './modules/extensions/extensions.module';
 import { AssistantModule } from './modules/assistant/assistant.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { InsightsModule } from './modules/insights/insights.module';
+import { PlaybooksModule } from './modules/playbooks/playbooks.module';
+import { SchedulesModule } from './modules/schedules/schedules.module';
+import { CostsModule } from './modules/costs/costs.module';
+import { DocumentsModule } from './modules/documents/documents.module';
+import { EvalsModule } from './modules/evals/evals.module';
+import { SkillsModule } from './modules/skills/skills.module';
+import { HarnessExecutorModule } from './modules/harness-executor/harness-executor.module';
+import { WorkflowRunnerModule } from './modules/workflow-runner/workflow-runner.module';
+import { ToolCatalogModule } from './modules/tool-catalog/tool-catalog.module';
+import { JobActionsModule } from './modules/job-actions/job-actions.module';
 import { HealthController } from './modules/health/health.controller';
 
 @Module({
@@ -45,6 +55,16 @@ import { HealthController } from './modules/health/health.controller';
         AssistantModule,
         SettingsModule,
         InsightsModule,
+        SchedulesModule,
+        PlaybooksModule,
+        CostsModule,
+        DocumentsModule,
+        EvalsModule,
+        SkillsModule,
+        HarnessExecutorModule,
+        WorkflowRunnerModule,
+        ToolCatalogModule,
+        JobActionsModule,
         // oRPC serves the contract procedures declared by the feature controllers.
         // Services throw Nest HttpExceptions; translate them so callers get 400/404/409 instead of 500.
         ORPCModule.forRoot({ interceptors: [httpExceptionInterceptor] }),

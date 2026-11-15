@@ -11,6 +11,19 @@ describe('buildAgentPrompt', () => {
         expect(prompt).toContain('Login is slow');
     });
 
+    it('asks an implementation run to end with a structured summary', () => {
+        const prompt = buildAgentPrompt(base);
+        expect(prompt).toContain('## Final summary');
+        for (const heading of ['**What changed**', '**What was verified**', '**Not done / assumed**', '**Follow-ups**']) expect(prompt).toContain(heading);
+        expect(prompt).toContain('never claim a check you did not run');
+        expect(prompt).toContain('`run_tests`');
+        expect(prompt.indexOf('**What changed**')).toBeLessThan(prompt.indexOf('**Follow-ups**'));
+    });
+
+    it('does not ask review, triage, investigation or test runs for the implementation summary', () => {
+        for (const role of ['issue_triage', 'investigator']) expect(buildAgentPrompt({ ...base, role })).not.toContain('## Final summary');
+    });
+
     it('says nothing about autonomy, tools or access when there is nothing to say', () => {
         const prompt = buildAgentPrompt(base);
         expect(prompt).not.toContain('Working autonomously');

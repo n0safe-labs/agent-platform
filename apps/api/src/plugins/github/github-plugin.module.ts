@@ -6,6 +6,7 @@ import { GithubGateway } from './github.gateway';
 import { GithubOAuthService } from './github-oauth.service';
 import { GithubSpeaker } from './github-speaker.service';
 import { GithubPlatformPlugin } from './github.plugin';
+import { GithubOperationsService } from './github-operations.service';
 
 /**
  * First-party GitHub plugin: everything GitHub-specific (App registration, webhooks, OAuth, installation tokens,
@@ -21,6 +22,7 @@ import { GithubPlatformPlugin } from './github.plugin';
         GithubOAuthService,
         GithubSpeaker,
         GithubGateway,
+        GithubOperationsService,
         GithubPlatformPlugin,
     ],
     exports: [GithubPlatformPlugin],

@@ -155,6 +155,8 @@ export interface HostStatus {
     installUrl: string | null;
     installed: boolean;
     appUrl: string | null;
+    /** Where the App's own settings live (organization Apps use the org settings page), when the host has one. */
+    appSettingsUrl?: string | null;
     /** Where the host should send people after they install the bot (the host's "setup URL"), when it has one. */
     setupUrl?: string | null;
     /** Things an operator should fix before the bot can work (unreachable webhook address, missing permissions...). */
@@ -168,6 +170,12 @@ export interface HostStatus {
      * the address, GitHub signs deliveries...). Null when the platform has nothing to add.
      */
     webhookHint?: string | null;
+    /** The App's effective permissions as the host reports them (GitHub: `issues: write`, ...). */
+    appPermissions?: Record<string, string> | null;
+    /** Events the App is subscribed to. */
+    appEvents?: string[] | null;
+    /** Optional capability packs requested when the App was created/connected. */
+    features?: string[] | null;
 }
 
 export interface SyncResult {

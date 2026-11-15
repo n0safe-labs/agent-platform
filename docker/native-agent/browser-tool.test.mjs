@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { parseEnvironments } from './env-policy.mjs';
 import { createBrowserTools, createTestingTools, formatSnapshot, MAX_SNAPSHOT_CHARS, MAX_TEXT_CHARS, safeName } from './browser-tool.mjs';
 import { parseWebHosts } from './web-policy.mjs';
@@ -55,8 +55,15 @@ test('safeName cannot leave the folder', () => {
     assert.equal(safeName('.hidden'), 'hidden');
 });
 
+// Every temporary folder a test makes is removed when the file's tests finish (they used to pile up in the temp directory).
+const madeDirs = [];
+after(async () => {
+    for (const dir of madeDirs) await rm(dir, { recursive: true, force: true });
+});
+
 test('open, snapshot, click, fill, screenshot and console with a fake chromium', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'artifacts-'));
+    madeDirs.push(dir);
     const fake = fakeChromium();
     const browser = createBrowserTools({ environments, chromium: fake.chromium, artifactsDir: dir, env: { CHROMIUM_PATH: '/opt/chrome' } });
     const call = (name, args) => browser.call(name, JSON.stringify(args ?? {}));

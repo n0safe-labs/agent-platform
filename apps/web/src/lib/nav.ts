@@ -4,7 +4,9 @@
  * resolved by the layout.
  */
 
-export type IconName = 'chat' | 'jobs' | 'reviews' | 'activity' | 'knowledge' | 'environments' | 'inbox' | 'integrations' | 'projects' | 'rules' | 'settings' | 'people';
+import { LAB_CONSOLE_PATHS } from '@/components/labs/consoles';
+
+export type IconName = 'chat' | 'jobs' | 'reviews' | 'activity' | 'knowledge' | 'environments' | 'inbox' | 'integrations' | 'projects' | 'studio' | 'rules' | 'labs' | 'settings' | 'people';
 
 export interface NavItem {
     id: string;
@@ -31,13 +33,17 @@ export interface NavContext {
 const ASSISTANT: NavItem = { id: 'assistant', to: '/chat', label: 'Assistant', description: 'Ask the assistant about your projects, jobs and settings.', icon: 'chat', match: ['/chat'] };
 const JOBS: NavItem = { id: 'jobs', to: '/', label: 'Jobs', description: 'Every agent run: live, waiting and finished.', icon: 'jobs', match: ['/', '/jobs'] };
 const REVIEWS: NavItem = { id: 'reviews', to: '/reviews', label: 'Reviews', description: 'Pull requests the agents reviewed, and what they found.', icon: 'reviews', match: ['/reviews'] };
+const COMPARE: NavItem = { id: 'compare-jobs', to: '/job-compare', label: 'Compare jobs', description: 'Two runs side by side: state, duration, changes and what differs.', icon: 'jobs', match: ['/job-compare'] };
 const ACTIVITY: NavItem = { id: 'activity', to: '/orchestrator', label: 'Activity', description: 'What the orchestrator is doing right now: workers, queue and health.', icon: 'activity', match: ['/orchestrator'] };
 const KNOWLEDGE: NavItem = { id: 'knowledge', to: '/knowledge', label: 'Knowledge', description: 'Pages, websites and wikis agents can search.', icon: 'knowledge', match: ['/knowledge'] };
 const ENVIRONMENTS: NavItem = { id: 'environments', to: '/environments', label: 'Environments', description: 'The places agents can run and test code.', icon: 'environments', match: ['/environments'] };
 const INBOX: NavItem = { id: 'inbox', to: '/approvals', label: 'Inbox', description: 'Everything waiting for a decision: repository access, agent requests and people asking to sign in.', icon: 'inbox', match: ['/approvals', '/requests'] };
 const MY_REQUESTS: NavItem = { id: 'inbox', to: '/requests', label: 'Requests', description: 'What agents asked for beyond what they were given, and the answers.', icon: 'inbox', match: ['/requests'] };
+const STUDIO: NavItem = { id: 'studio', to: '/playbooks', label: 'Studio', description: 'Harnesses, workflows, skills, prompts and templates agents run with.', icon: 'studio', match: ['/playbooks'] };
 const PROJECTS: NavItem = { id: 'projects', to: '/repositories', label: 'Projects', description: 'The repositories and boards agents work on, and their policies.', icon: 'projects', match: ['/repositories'] };
 const RULES: NavItem = { id: 'rules', to: '/links', label: 'Project rules', description: 'Links between platforms, scoped settings and AI routing.', icon: 'rules', match: ['/links', '/scopes', '/routing'] };
+// /playbooks already belongs to Studio; Labs owns the rest so two entries never light up at once.
+const LABS: NavItem = { id: 'labs', to: '/labs', label: 'Labs', description: 'Operational consoles: releases, capacity, governance, safety, quality, time travel, docs and playbooks.', icon: 'labs', match: ['/labs', ...LAB_CONSOLE_PATHS.filter((path) => path !== STUDIO.to)] };
 const SETTINGS: NavItem = { id: 'settings', to: '/settings', label: 'Settings', description: 'Platform behaviour: web access, approvals, assistant, limits. Each shows where its value comes from.', icon: 'settings', match: ['/settings'] };
 const PEOPLE: NavItem = { id: 'people', to: '/access', label: 'People', description: 'Who can sign in, their roles and API tokens.', icon: 'people', match: ['/access'] };
 const integrations = (isAdmin: boolean): NavItem => ({
@@ -54,10 +60,10 @@ export function navSections({ isAdmin, setup }: NavContext): NavSection[] {
     if (setup) return [{ title: 'Setup', items: [integrations(false)] }];
     const sections: NavSection[] = [
         { title: null, items: [ASSISTANT, JOBS] },
-        { title: 'Work', items: [REVIEWS, ACTIVITY] },
+        { title: 'Work', items: [REVIEWS, ACTIVITY, COMPARE] },
         { title: 'Context', items: [KNOWLEDGE, ENVIRONMENTS] },
         { title: 'Inbox', items: [isAdmin ? INBOX : MY_REQUESTS] },
-        { title: 'Setup', items: [integrations(isAdmin), PROJECTS, RULES, SETTINGS] },
+        { title: 'Setup', items: [integrations(isAdmin), STUDIO, PROJECTS, RULES, LABS, SETTINGS] },
     ];
     if (isAdmin) sections.push({ title: 'Admin', items: [PEOPLE] });
     return sections;

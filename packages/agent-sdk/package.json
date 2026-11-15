@@ -1,0 +1,13 @@
+{
+  "name": "@agent-platform/agent-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Small dependency-free TypeScript client for the Agent Platform HTTP API and SSE streams.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "type-check": "tsc --noEmit",
+    "test": "bun test"
+  }
+}

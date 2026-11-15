@@ -20,6 +20,15 @@ export function elapsedMs(job: Pick<JobDetail, 'startedAt' | 'createdAt' | 'dura
     return job.finishedAt ? Math.max(0, new Date(job.finishedAt).getTime() - start) : null;
 }
 
+/** The estimated cost of a job's usage, from the operator's prices; null when there is no usage or no price for the model. */
+export function useJobCost(job: Pick<JobDetail, 'agentModel'>, usage: Session['usage']): string | null {
+    const pricing = useQuery({ ...orpc.agentJobs.pricing.queryOptions({ input: {} }), staleTime: 5 * 60_000 });
+    const price = usage && pricing.data ? priceFor(pricing.data.prices, job.agentModel) : null;
+    return usage && price ? formatCost(estimateCost(usage, price), pricing.data?.currency ?? 'USD') : null;
+}
+
+export const compactNumber = (value: number): string => compact.format(value);
+
 function Chip({ icon, title, children, tone }: { icon: React.ReactNode; title?: string; children: React.ReactNode; tone?: 'err' }) {
     return (
         <span className={`inline-flex items-center gap-1.5 whitespace-nowrap ${tone === 'err' ? 'text-destructive' : ''}`} title={title}>
@@ -34,9 +43,7 @@ export function SummaryHeader({ job, session, live, now, childStats, className }
     const meta = stateMeta(job);
     const usage = session.usage;
     // The prices are the operator's (AGENT_MODEL_PRICES); with none for this model there is simply no estimate.
-    const pricing = useQuery({ ...orpc.agentJobs.pricing.queryOptions({ input: {} }), staleTime: 5 * 60_000 });
-    const price = usage && pricing.data ? priceFor(pricing.data.prices, job.agentModel) : null;
-    const cost = usage && price ? formatCost(estimateCost(usage, price), pricing.data?.currency ?? 'USD') : null;
+    const cost = useJobCost(job, usage);
     const totals = changeTotals(session.changes);
     const took = elapsedMs(job, now);
     const repositories = [{ codePlatform: job.codePlugin, repository: job.repositoryFullName }, ...session.seeded.filter((entry) => entry.repository !== job.repositoryFullName)];

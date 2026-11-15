@@ -45,6 +45,20 @@ class FakeRepo {
     async remove() {
         return true;
     }
+    async findMessageOwned(messageId: string, owner: string) {
+        const message = this.rows.find((row) => row.id === messageId);
+        const conversation = message ? this.conversations.find((entry) => entry.id === message.conversationId && entry.owner === owner) : null;
+        return message && conversation ? { message, conversation } : null;
+    }
+    async branch(messageId: string, owner: string, title?: string) {
+        const found = await this.findMessageOwned(messageId, owner);
+        if (!found) return null;
+        const conversation = await this.createConversation({ owner, title: title ?? `${found.conversation.title} (branch)`, scope: found.conversation.scope });
+        const rows = this.rows.filter((row) => row.conversationId === found.conversation.id);
+        const at = rows.findIndex((row) => row.id === messageId);
+        await this.addMessages(conversation.id, rows.slice(0, at + 1).map(({ id: _id, conversationId: _conversationId, ...row }) => row));
+        return await this.thread(conversation.id, owner);
+    }
 }
 
 function build(script: Array<() => Promise<ChatResult>>, toolRun: (name: string) => Promise<any> = async () => ({ text: 'ok' })) {
@@ -124,6 +138,16 @@ describe('assistant service: background runs', () => {
         const out = await asUser(() => service.messages(sent.conversation.id));
         expect(out.messages.at(-1)!.content).toContain('I could not finish: upstream 500');
         expect(out.messages.at(-1)!.content).not.toContain('secret/file.ts');
+    });
+
+    it('branches a conversation up to one of the person\'s messages', async () => {
+        const { service, repo } = build([]);
+        const conversation = await asUser(() => repo.createConversation({ owner: 'sam', title: 'Original', scope: 'github:a/b' }));
+        const [first] = await repo.addMessages(conversation.id, [{ role: 'user', content: 'first' }, { role: 'assistant', content: 'answer' }]);
+        await repo.addMessages(conversation.id, [{ role: 'user', content: 'after' }]);
+        const out = await asUser(() => service.branch(first!.id, 'Kept so far'));
+        expect(out.conversation.title).toBe('Kept so far');
+        expect(out.messages.map((m) => m.content)).toEqual(['first']);
     });
 
     it('conversations report busy and old tool rows without a stored tool still map', async () => {

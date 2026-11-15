@@ -162,6 +162,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
         '- Projects and repositories: find_projects. Pull requests and code: list_pull_requests, get_pull_request, list_commits, list_releases, list_branches, get_checks (they take a repository as `owner/name`, `owner/name#103`, a pull request link or a loose name, and resolve it like find_projects).',
         '- Jobs: list_jobs, get_job, get_job_log (the last lines of a job\'s events), start_review, start_test, start_investigation, retry_job, cancel_job, message_job.',
         '- Platform: list_inbox (what waits for a decision), platform_stats (today or this week), list_environments, get_environment, list_test_runs, list_knowledge_sources, search_knowledge.',
+        '- Playbooks (reusable task templates such as a security review or a weekly summary): list_playbooks, run_playbook (by slug, with the variables it asks for; it starts a job like start_review).',
         '- propose_action: asks the person to confirm an action in the dashboard; it does nothing by itself.',
         '',
         'Rules:',

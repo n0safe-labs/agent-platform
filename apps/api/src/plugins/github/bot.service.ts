@@ -101,6 +101,18 @@ export class BotService {
             if (installation.accountType === 'User') {
                 const person = await this.lookupUser(installation.accountLogin);
                 if (person) found.set(person.id, person);
+            } else if (installation.accountType === 'Organization') {
+                // With the optional "members" permission, organization members are candidates too (machine user, reviewers).
+                try {
+                    const octokit = await this.github.installationClient(installation.installationId);
+                    const members = await octokit.paginate(octokit.rest.orgs.listMembers, { org: installation.accountLogin, per_page: 100 });
+                    for (const user of members) {
+                        if (user.type && user.type !== 'User') continue;
+                        found.set(user.id, { id: user.id, login: user.login, avatarUrl: user.avatar_url ?? null });
+                    }
+                } catch {
+                    // No members:read permission, or the App cannot see the organization's people.
+                }
             }
         }
         return [...found.values()].sort((a, b) => a.login.localeCompare(b.login));

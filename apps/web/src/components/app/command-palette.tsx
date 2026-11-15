@@ -1,0 +1,487 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useRouter } from '@tanstack/react-router';
+import type { InferContractRouterOutputs } from '@orpc/contract';
+import { harnessSpecSchema, workflowSpecSchema } from '@agent-platform/api-contracts';
+import type { AppContract } from '@agent-platform/api-contracts';
+import {
+    ArrowUpRightIcon,
+    BriefcaseIcon,
+    CalendarClockIcon,
+    FileTextIcon,
+    FlaskConicalIcon,
+    HistoryIcon,
+    InboxIcon,
+    ListOrderedIcon,
+    MessageSquareIcon,
+    MessageSquarePlusIcon,
+    MessageSquareTextIcon,
+    MonitorIcon,
+    MoonIcon,
+    PauseIcon,
+    PlayIcon,
+    SparklesIcon,
+    SunIcon,
+} from 'lucide-react';
+import { Button } from '@n0safe-labs/ui/components/shadcn/button';
+import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut } from '@n0safe-labs/ui/components/shadcn/command';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
+import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
+import { toast } from '@/components/app/kit';
+import { QUEUE_TYPE_LABEL, buildQueue, sortQueue } from '@/components/approvals/queue';
+import { DigestDialog } from '@/components/digest/digest-dialog';
+import { LAB_CONSOLES, isInstalled } from '@/components/labs/consoles';
+import { invalidateRouters, orpc } from '@/lib/api';
+import { openAssistant } from '@/lib/assistant';
+import { useAuth } from '@/lib/auth';
+import { relativeTime, stateMeta, TERMINAL_STATES } from '@/lib/format';
+import type { DigestPeriod } from '@/lib/digest';
+import { keyFromName } from '@/lib/studio';
+import { useTheme } from '@/lib/theme';
+
+export const COMMAND_OPEN_EVENT = 'ap-command-open';
+
+/** Open the quick switcher from anywhere (the sidebar button or the keyboard). */
+export function openCommandPalette(): void {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new Event(COMMAND_OPEN_EVENT));
+}
+
+type Outputs = InferContractRouterOutputs<AppContract>;
+type RecentJob = Outputs['agentJobs']['list']['jobs'][number];
+
+/** Pages with the words people use for them, so the palette finds "diff" and "workflows" as well as the label. */
+export const PALETTE_PAGES = [
+    { id: 'jobs', label: 'All jobs', to: '/', keywords: ['runs', 'history', 'queue'] },
+    { id: 'chat', label: 'Assistant', to: '/chat', keywords: ['chat', 'conversation', 'ask'] },
+    { id: 'tool-catalog', label: 'Tool catalogue', to: '/tool-catalog', keywords: ['tools', 'catalog', 'catalogue', 'capabilities', 'permissions', 'native', 'platform'] },
+    { id: 'job-compare', label: 'Compare jobs', to: '/job-compare', keywords: ['diff', 'side by side', 'two runs', 'comparison', 'changes', 'duration'] },
+    { id: 'workflow-runs', label: 'Workflow runs', to: '/workflow-runs', keywords: ['workflows', 'executions', 'automation', 'steps', 'gates', 'child jobs'] },
+    { id: 'project-notes', label: 'Project notes', to: '/knowledge', keywords: ['notes', 'documentation', 'wiki', 'pages', 'knowledge', 'hand-written'] },
+    { id: 'approvals', label: 'Inbox: approvals and requests', to: '/approvals', keywords: ['inbox', 'approve', 'decisions'] },
+    { id: 'requests', label: 'Agent requests', to: '/requests', keywords: ['budget', 'web access', 'credentials'] },
+    { id: 'access', label: 'People and sign-ins', to: '/access', keywords: ['people', 'users', 'tokens', 'members'] },
+    { id: 'repositories', label: 'Projects', to: '/repositories', keywords: ['repositories', 'repos', 'policies'] },
+    { id: 'settings', label: 'Settings', to: '/settings', keywords: ['configuration', 'preferences', 'environment'] },
+] as const;
+
+/** Paths owned by the pages above: the Labs group hides its duplicate entries for them. */
+const PALETTE_PATHS = new Set<string>(PALETTE_PAGES.map((entry) => entry.to));
+
+/** Labs consoles known to this build: the hub plus the installed catalogue entries. */
+type LabEntry = { id: string; label: string; to: string; installed: boolean };
+
+const HARNESS_STARTER = harnessSpecSchema.parse({
+    id: 'new-harness',
+    name: 'New harness',
+    version: '1.0.0',
+    description: '',
+    phases: [{ id: 'work', name: 'Work', role: 'implementer', prompt: 'Do the task.' }],
+});
+
+const WORKFLOW_STARTER = workflowSpecSchema.parse({
+    id: 'new-workflow',
+    name: 'New workflow',
+    version: 1,
+    description: '',
+    trigger: { kind: 'manual', detail: null },
+    steps: [{ id: 'work', kind: 'agent', prompt: 'Do the task.' }],
+});
+
+const PRIORITIES = [
+    { value: 10, label: 'High' },
+    { value: 0, label: 'Normal' },
+    { value: -10, label: 'Low' },
+] as const;
+
+/** Ctrl/Cmd+P: jump to any page, a recent job or a conversation; ask the assistant; start a new chat. */
+export function CommandPalette() {
+    const navigate = useNavigate();
+    const router = useRouter();
+    const { choice, setChoice } = useTheme();
+    const { canWrite, isAdmin, isMember } = useAuth();
+    const queryClient = useQueryClient();
+    const [open, setOpen] = useState(false);
+    const [term, setTerm] = useState('');
+    const [debounced, setDebounced] = useState('');
+    const [selectedJob, setSelectedJob] = useState<RecentJob | null>(null);
+    const [steerTarget, setSteerTarget] = useState<RecentJob | null>(null);
+    const [steerText, setSteerText] = useState('');
+    const [digestOpen, setDigestOpen] = useState(false);
+    const [digestPeriod, setDigestPeriod] = useState<DigestPeriod>('day');
+
+    const conversations = useQuery({ ...orpc.assistant.conversations.queryOptions({ input: {} }), enabled: open });
+    const jobs = useQuery({ ...orpc.agentJobs.list.queryOptions({ input: { limit: 20, ...(debounced.length >= 2 ? { query: debounced } : {}) } }), enabled: open });
+    const messages = useQuery({
+        ...orpc.assistant.search.queryOptions({ input: { query: debounced, limit: 12 } }),
+        enabled: open && debounced.length >= 2,
+        retry: false,
+    });
+    const documents = useQuery({ ...orpc.documents.list.queryOptions({ input: {} }), enabled: open, retry: false });
+
+    const repositories = useQuery({
+        ...orpc.projects.listAccessRequests.queryOptions({ input: { status: 'all' } }),
+        enabled: open && isMember && isAdmin,
+        retry: false,
+    });
+    const capabilities = useQuery({
+        ...orpc.capabilities.overview.queryOptions({ input: {} }),
+        enabled: open && isMember,
+        retry: false,
+    });
+    const people = useQuery({
+        ...orpc.auth.requestsList.queryOptions({ input: {} }),
+        enabled: open && isMember && isAdmin,
+        retry: false,
+    });
+    const environments = useQuery({
+        ...orpc.environments.overview.queryOptions({ input: {} }),
+        enabled: open && isMember,
+        retry: false,
+    });
+
+    const refreshJobs = () => void invalidateRouters(queryClient, 'agentJobs');
+    const pause = useMutation(orpc.agentJobs.pause.mutationOptions({
+        onSuccess: ({ job }) => { setSelectedJob(job); toast.success(job.state === 'QUEUED' ? 'Paused before it starts' : 'Pause requested: the agent is told to stop safely'); refreshJobs(); },
+        onError: (error) => toast.error(error.message),
+    }));
+    const resume = useMutation(orpc.agentJobs.resume.mutationOptions({
+        onSuccess: ({ job }) => { setSelectedJob(job); toast.success('Resumed'); refreshJobs(); },
+        onError: (error) => toast.error(error.message),
+    }));
+    const priority = useMutation(orpc.agentJobs.setPriority.mutationOptions({
+        onSuccess: ({ job }) => { setSelectedJob(job); toast.success(`Priority set to ${job.priority ?? 0}`); refreshJobs(); },
+        onError: (error) => toast.error(error.message),
+    }));
+    const steer = useMutation(orpc.agentJobs.steer.mutationOptions({
+        onSuccess: () => { toast.success('Note sent to the agent'); setSteerTarget(null); setSteerText(''); refreshJobs(); },
+        onError: (error) => toast.error(error.message),
+    }));
+    const replay = useMutation(orpc.agentJobs.replay.mutationOptions({
+        onSuccess: ({ job, created }) => {
+            toast.success(created ? 'Replay queued' : 'The same replay is already queued');
+            setOpen(false);
+            void navigate({ to: '/jobs/$jobId', params: { jobId: job.id } });
+        },
+        onError: (error) => toast.error(error.message),
+    }));
+    const createDocument = useMutation(orpc.documents.put.mutationOptions({
+        onSuccess: ({ document }) => {
+            toast.success(`Created ${document.kind} ${document.key}`);
+            setOpen(false);
+            void invalidateRouters(queryClient, 'documents');
+            void navigate({ to: '/playbooks' });
+        },
+        onError: (error) => toast.error(error.message),
+    }));
+
+    useEffect(() => {
+        const id = window.setTimeout(() => setDebounced(term.trim()), 250);
+        return () => window.clearTimeout(id);
+    }, [term]);
+    useEffect(() => {
+        if (open) return;
+        setTerm('');
+        setDebounced('');
+        setSelectedJob(null);
+    }, [open]);
+
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'p') return;
+            event.preventDefault();
+            setOpen((value) => !value);
+        };
+        const onOpen = () => setOpen(true);
+        window.addEventListener('keydown', onKey);
+        window.addEventListener(COMMAND_OPEN_EVENT, onOpen);
+        return () => {
+            window.removeEventListener('keydown', onKey);
+            window.removeEventListener(COMMAND_OPEN_EVENT, onOpen);
+        };
+    }, []);
+
+    const go = (to: string, search?: Record<string, string>) => {
+        setOpen(false);
+        void navigate({ to, ...(search ? { search } : {}) } as never);
+    };
+
+    const inbox = useMemo(
+        () =>
+            sortQueue(
+                buildQueue({
+                    repositories: repositories.data?.requests,
+                    capabilities: capabilities.data?.requests,
+                    people: people.data?.requests,
+                    environments: environments.data?.requests,
+                    grants: capabilities.data?.grants,
+                    catalog: capabilities.data?.catalog,
+                }),
+            ).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, 6),
+        [repositories.data, capabilities.data, people.data, environments.data],
+    );
+
+    const documentHits = useMemo(() => {
+        const needle = debounced.toLowerCase();
+        if (needle.length < 2 || !documents.data) return [];
+        return documents.data.documents
+            .filter((document) => `${document.kind} ${document.scope} ${document.key} ${JSON.stringify(document.data)}`.toLowerCase().includes(needle))
+            .slice(0, 8);
+    }, [documents.data, debounced]);
+
+    const labEntries = useMemo<LabEntry[]>(
+        () => [
+            { id: 'labs-hub', label: 'Labs: every operational console', to: '/labs', installed: true },
+            ...LAB_CONSOLES.filter((console) => !PALETTE_PATHS.has(console.path)).map((console) => ({ id: console.id, label: console.title, to: console.path, installed: isInstalled(console.path, router.routesByPath) })),
+        ],
+        [router.routesByPath],
+    );
+
+    const createStarter = (kind: 'harness' | 'workflow') => {
+        const taken = (documents.data?.documents ?? []).map((document) => document.key);
+        const key = keyFromName(kind === 'harness' ? 'New harness' : 'New workflow', taken);
+        const data = kind === 'harness' ? { ...HARNESS_STARTER, id: key } : { ...WORKFLOW_STARTER, id: key };
+        createDocument.mutate({ kind, scope: 'global', key, data });
+    };
+
+    const currentPriority = selectedJob?.priority ?? 0;
+    const selectedFinished = selectedJob ? TERMINAL_STATES.includes(selectedJob.state) : false;
+
+    return (
+        <>
+            <CommandDialog open={open} onOpenChange={setOpen} title="Quick open" description="Jump to a job, a document, a conversation or a page; act on a recent job.">
+                <CommandInput autoFocus value={term} onValueChange={setTerm} placeholder="Search jobs, documents, conversations and messages…" />
+                <CommandList>
+                    <CommandEmpty>Nothing matches.</CommandEmpty>
+                    <CommandGroup heading="Actions">
+                        <CommandItem onSelect={() => { setOpen(false); openAssistant(); }}>
+                            <SparklesIcon />Ask the assistant
+                            <CommandShortcut>Ctrl K</CommandShortcut>
+                        </CommandItem>
+                        <CommandItem onSelect={() => go('/chat')}>
+                            <MessageSquarePlusIcon />New conversation
+                            <CommandShortcut>Ctrl ⇧ O</CommandShortcut>
+                        </CommandItem>
+                        <CommandItem value="digest daily" onSelect={() => { setOpen(false); setDigestPeriod('day'); setDigestOpen(true); }}>
+                            <CalendarClockIcon />Open the daily digest
+                        </CommandItem>
+                        <CommandItem value="digest weekly" onSelect={() => { setOpen(false); setDigestPeriod('week'); setDigestOpen(true); }}>
+                            <CalendarClockIcon />Open the weekly digest
+                        </CommandItem>
+                        <CommandItem value="new harness document" disabled={!canWrite || createDocument.isPending} onSelect={() => createStarter('harness')}>
+                            <FileTextIcon />New harness (document)
+                        </CommandItem>
+                        <CommandItem value="new workflow document" disabled={!canWrite || createDocument.isPending} onSelect={() => createStarter('workflow')}>
+                            <FileTextIcon />New workflow (document)
+                        </CommandItem>
+                    </CommandGroup>
+
+                    {selectedJob ? (
+                        <>
+                            <CommandSeparator />
+                            <CommandGroup heading={`Job: ${selectedJob.issueTitle ?? selectedJob.sourceRef}`}>
+                                <CommandItem value={`job-open ${selectedJob.id}`} onSelect={() => go(`/jobs/${encodeURIComponent(selectedJob.id)}`)}>
+                                    <BriefcaseIcon />Open {selectedJob.sourceRef}
+                                </CommandItem>
+                                {!selectedFinished && !selectedJob.paused ? (
+                                    <CommandItem value={`job-pause ${selectedJob.id}`} disabled={!canWrite || pause.isPending} onSelect={() => pause.mutate({ jobId: selectedJob.id })}>
+                                        <PauseIcon />Pause after the current step
+                                    </CommandItem>
+                                ) : null}
+                                {!selectedFinished && selectedJob.paused ? (
+                                    <CommandItem value={`job-resume ${selectedJob.id}`} disabled={!canWrite || resume.isPending} onSelect={() => resume.mutate({ jobId: selectedJob.id })}>
+                                        <PlayIcon />Resume this job
+                                    </CommandItem>
+                                ) : null}
+                                {!selectedFinished ? (
+                                    <CommandItem
+                                        value={`job-steer ${selectedJob.id}`}
+                                        disabled={!canWrite}
+                                        onSelect={() => { setOpen(false); setSteerText(''); setSteerTarget(selectedJob); }}
+                                    >
+                                        <MessageSquareTextIcon />Steer the agent…
+                                    </CommandItem>
+                                ) : (
+                                    <CommandItem value={`job-replay ${selectedJob.id}`} disabled={!canWrite || replay.isPending} onSelect={() => replay.mutate({ jobId: selectedJob.id })}>
+                                        <HistoryIcon />Replay from the same task
+                                    </CommandItem>
+                                )}
+                                {PRIORITIES.map((entry) => (
+                                    <CommandItem
+                                        key={entry.value}
+                                        value={`job-priority ${entry.value} ${selectedJob.id}`}
+                                        disabled={!canWrite || priority.isPending || currentPriority === entry.value}
+                                        onSelect={() => priority.mutate({ jobId: selectedJob.id, priority: entry.value })}
+                                    >
+                                        <ListOrderedIcon />Priority: {entry.label}{currentPriority === entry.value ? ' (current)' : ''}
+                                    </CommandItem>
+                                ))}
+                            </CommandGroup>
+                        </>
+                    ) : null}
+
+                    <CommandSeparator />
+                    <CommandGroup heading="Pages">
+                        {PALETTE_PAGES.map((entry) => (
+                            <CommandItem key={entry.id} value={`page ${entry.label} ${entry.keywords.join(' ')} ${entry.to}`} onSelect={() => go(entry.to)}>
+                                <ArrowUpRightIcon />{entry.label}
+                            </CommandItem>
+                        ))}
+                    </CommandGroup>
+                    <CommandSeparator />
+                    <CommandGroup heading="Labs">
+                        {labEntries.map((entry) => (
+                            <CommandItem
+                                key={entry.id}
+                                value={`labs ${entry.label} ${entry.to}`}
+                                disabled={!entry.installed}
+                                onSelect={() => go(entry.to)}
+                            >
+                                {entry.id === 'labs-hub' ? <FlaskConicalIcon /> : <ArrowUpRightIcon />}
+                                <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                                {entry.installed ? null : <span className="shrink-0 text-xs text-muted-foreground">Not installed</span>}
+                            </CommandItem>
+                        ))}
+                    </CommandGroup>
+                    <CommandSeparator />
+                    <CommandGroup heading="Appearance">
+                        <CommandItem onSelect={() => { setChoice(choice === 'dark' ? 'light' : 'dark'); setOpen(false); }}>
+                            {choice === 'dark' ? <SunIcon /> : <MoonIcon />}Switch to the {choice === 'dark' ? 'light' : 'dark'} theme
+                        </CommandItem>
+                        {choice !== 'system' ? (
+                            <CommandItem onSelect={() => { setChoice('system'); setOpen(false); }}>
+                                <MonitorIcon />Follow the system theme
+                            </CommandItem>
+                        ) : null}
+                    </CommandGroup>
+
+                    {debounced.length >= 2 ? (
+                        <>
+                            <CommandSeparator />
+                            <CommandGroup heading="Documents">
+                                {documentHits.length ? (
+                                    documentHits.map((document) => (
+                                        <CommandItem
+                                            key={document.id}
+                                            value={`${document.id} document ${document.kind} ${document.scope} ${document.key}`}
+                                            onSelect={() => go('/playbooks')}
+                                        >
+                                            <FileTextIcon />
+                                            <span className="min-w-0 flex-1">
+                                                <span className="block truncate">{document.key}</span>
+                                                <span className="block truncate text-xs text-muted-foreground">{document.kind} · {document.scope} · v{document.version}</span>
+                                            </span>
+                                        </CommandItem>
+                                    ))
+                                ) : (
+                                    <CommandItem disabled value="no-document-hits">{documents.isLoading ? 'Searching documents…' : documents.isError ? 'Documents unavailable' : 'No document matches'}</CommandItem>
+                                )}
+                            </CommandGroup>
+                        </>
+                    ) : null}
+
+                    <CommandSeparator />
+                    <CommandGroup heading="Recent approvals and inbox">
+                        {inbox.length ? (
+                            inbox.map((item) => (
+                                <CommandItem key={item.key} value={`inbox ${item.key} ${item.title} ${item.project ?? ''}`} onSelect={() => go(item.auditHref)}>
+                                    <InboxIcon />
+                                    <span className="min-w-0 flex-1">
+                                        <span className="block truncate">{item.title}</span>
+                                        <span className="block truncate text-xs text-muted-foreground">{QUEUE_TYPE_LABEL[item.type]} · {item.project ?? 'Organisation'} · {relativeTime(item.createdAt)}</span>
+                                    </span>
+                                    <span className="shrink-0 text-xs text-muted-foreground">{item.pending ? 'Pending' : item.status}</span>
+                                </CommandItem>
+                            ))
+                        ) : (
+                            <CommandItem disabled value="no-inbox-items">{isMember ? 'Nothing in the inbox' : 'Sign in to see the inbox'}</CommandItem>
+                        )}
+                    </CommandGroup>
+
+                    <CommandSeparator />
+                    <CommandGroup heading="Recent jobs">
+                        {jobs.data?.jobs.length ? (
+                            jobs.data.jobs.map((job) => {
+                                const meta = stateMeta(job);
+                                return (
+                                    <CommandItem key={job.id} value={`${job.id} job ${job.issueTitle ?? job.sourceRef} ${job.repositoryFullName} ${job.sourceRef}`} onSelect={() => { setSelectedJob(job); setTerm(''); setDebounced(''); }}>
+                                        <BriefcaseIcon />
+                                        <span className="min-w-0 flex-1 truncate">{job.issueTitle ?? job.sourceRef}</span>
+                                        <span className="shrink-0 text-xs text-muted-foreground">{meta.label} · {job.repositoryFullName}</span>
+                                    </CommandItem>
+                                );
+                            })
+                        ) : (
+                            <CommandItem disabled value="no-recent-jobs">{jobs.isLoading ? 'Loading jobs…' : 'No job yet'}</CommandItem>
+                        )}
+                    </CommandGroup>
+                    <CommandSeparator />
+                    {debounced.length >= 2 ? (
+                        <>
+                            <CommandGroup heading="In conversations">
+                                {messages.data?.hits.length ? (
+                                    messages.data.hits.map((hit) => (
+                                        <CommandItem key={hit.messageId} value={`${hit.messageId} ${hit.role} ${hit.conversationTitle} ${hit.snippet}`} onSelect={() => go('/chat', { c: hit.conversationId, m: hit.messageId })}>
+                                            <MessageSquareIcon />
+                                            <span className="min-w-0 flex-1">
+                                                <span className="block truncate text-xs text-muted-foreground">{hit.conversationTitle}</span>
+                                                <span className="block truncate">{hit.snippet}</span>
+                                            </span>
+                                        </CommandItem>
+                                    ))
+                                ) : (
+                                    <CommandItem disabled value="no-message-hits">{messages.isLoading ? 'Searching…' : messages.isError ? 'Search unavailable' : 'No message matches'}</CommandItem>
+                                )}
+                            </CommandGroup>
+                        </>
+                    ) : null}
+                    <CommandGroup heading="Conversations">
+                        {conversations.data?.conversations.length ? (
+                            conversations.data.conversations.slice(0, 12).map((conversation) => (
+                                <CommandItem key={conversation.id} value={`${conversation.id} chat ${conversation.title} ${conversation.scope ?? ''}`} onSelect={() => go('/chat', { c: conversation.id })}>
+                                    <MessageSquareIcon />
+                                    <span className="min-w-0 flex-1 truncate">{conversation.title || 'New conversation'}</span>
+                                    <span className="shrink-0 text-xs text-muted-foreground">{relativeTime(conversation.updatedAt)}</span>
+                                    {conversation.busy ? <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-info motion-reduce:animate-none" aria-label="Working" /> : null}
+                                </CommandItem>
+                            ))
+                        ) : (
+                            <CommandItem disabled value="no-conversations">{conversations.isLoading ? 'Loading conversations…' : 'No conversation yet'}</CommandItem>
+                        )}
+                    </CommandGroup>
+                </CommandList>
+            </CommandDialog>
+
+            <Dialog open={steerTarget !== null} onOpenChange={(value) => { if (!value) setSteerTarget(null); }}>
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>Steer the agent</DialogTitle>
+                        <DialogDescription>
+                            A short note the agent hears on its next coordination read. It is delivered to {steerTarget?.issueTitle ?? steerTarget?.sourceRef ?? 'this job'} only.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <Textarea
+                        autoFocus
+                        value={steerText}
+                        onChange={(event) => setSteerText(event.target.value)}
+                        placeholder="Use the payments service for retries; stop after one failing test."
+                        maxLength={1000}
+                        rows={4}
+                        aria-label="Note for the agent"
+                    />
+                    <DialogFooter>
+                        <Button variant="outline" onClick={() => setSteerTarget(null)}>Cancel</Button>
+                        <Button
+                            disabled={!steerText.trim() || steer.isPending || !steerTarget}
+                            onClick={() => { if (steerTarget) steer.mutate({ jobId: steerTarget.id, text: steerText.trim() }); }}
+                        >
+                            {steer.isPending ? 'Sending…' : 'Send the note'}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            <DigestDialog open={digestOpen} onOpenChange={setDigestOpen} initialPeriod={digestPeriod} />
+        </>
+    );
+}

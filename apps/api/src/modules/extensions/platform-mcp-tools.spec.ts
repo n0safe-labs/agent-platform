@@ -67,9 +67,20 @@ describe('knowledge_write', () => {
         for (let i = 0; i < 12; i++) await run('knowledge_write', { title: 'x', body: 'b', mode: 'create' }, refused.value);
         expect((await run('knowledge_write', { title: 'x', body: 'b', mode: 'create' }, refused.value))?.content).toContain('Not written: no');
     });
-    it('is not available to read-only roles', async () => {
+    it('lets an investigator write project notes but never shared knowledge', async () => {
+        const own = ports();
+        expect(await run('knowledge_write', { title: 'T', body: 'b', mode: 'create' }, own.value, { role: 'investigator' })).toMatchObject({ isError: false });
+        expect(own.calls.write).toHaveBeenCalledWith(expect.objectContaining({ source: notes }));
+
+        const shared = ports({ grants: [{ tool: 'knowledge_write', target: 'global' }] });
+        const refused = await run('knowledge_write', { title: 'T', body: 'b', mode: 'create', source: 'team' }, shared.value, { role: 'investigator' });
+        expect(refused).toMatchObject({ isError: true });
+        expect(refused?.content).toContain('Project notes');
+        expect(shared.calls.write).not.toHaveBeenCalled();
+    });
+    it('is not available to other read-only roles', async () => {
         const { value, calls } = ports();
-        expect(await run('knowledge_write', { title: 'T', body: 'b', mode: 'create' }, value, { role: 'investigator' })).toMatchObject({ isError: true });
+        expect(await run('knowledge_write', { title: 'T', body: 'b', mode: 'create' }, value, { role: 'code_reviewer' })).toMatchObject({ isError: true });
         expect(calls.write).not.toHaveBeenCalled();
     });
 });

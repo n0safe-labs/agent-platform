@@ -1,6 +1,7 @@
 import { Controller, NotFoundException } from '@nestjs/common';
 import { Implement, implement } from '@orpc/nest';
 import { knowledgeContract } from '@agent-platform/api-contracts';
+import { actorLabel } from '@/core/auth/principal';
 import { RequireRole } from '@/core/auth/decorators';
 import type { AgentKnowledgeSourceRow } from '@/config/drizzle/schema';
 import { KnowledgeService } from '../knowledge.service';
@@ -129,6 +130,38 @@ export class KnowledgeController {
             if (!(await this.repo.findDoc(input.id))) throw new NotFoundException('Unknown page');
             return { removed: await this.repo.deleteDoc(input.id) };
         });
+    }
+
+    @Implement(knowledgeContract.notesOverview)
+    notesOverview() {
+        return implement(knowledgeContract.notesOverview).handler(async ({ input }) => await this.knowledge.notesOverview(input));
+    }
+
+    @RequireRole('admin')
+    @Implement(knowledgeContract.notesRename)
+    notesRename() {
+        return implement(knowledgeContract.notesRename).handler(async ({ input }) => ({ page: await this.knowledge.notesRename(input) }));
+    }
+
+    @Implement(knowledgeContract.notesPage)
+    notesPage() {
+        return implement(knowledgeContract.notesPage).handler(async ({ input }) => {
+            const page = await this.knowledge.notesPage(input);
+            if (!page) throw new NotFoundException('Unknown note');
+            return { page };
+        });
+    }
+
+    @RequireRole('admin')
+    @Implement(knowledgeContract.notesWrite)
+    notesWrite() {
+        return implement(knowledgeContract.notesWrite).handler(async ({ input }) => await this.knowledge.notesWrite({ ...input, actor: actorLabel() }));
+    }
+
+    @RequireRole('admin')
+    @Implement(knowledgeContract.notesRemove)
+    notesRemove() {
+        return implement(knowledgeContract.notesRemove).handler(async ({ input }) => ({ removed: await this.knowledge.notesRemove(input) }));
     }
 
     @Implement(knowledgeContract.search)

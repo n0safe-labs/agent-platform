@@ -7,13 +7,19 @@ describe('toolbox', () => {
     it('gives a solver every tool', () => {
         expect(names({ role: 'issue_solver' })).toEqual(expect.arrayContaining(['knowledge_list', 'knowledge_write', 'memory_search', 'memory_save', 'environments_list', 'environment_note', 'tickets_search', 'ticket_get', 'ticket_comment', 'ticket_create', 'links_list']));
     });
-    it('never gives read-only roles a tool that writes', () => {
-        for (const role of ['code_reviewer', 'issue_triage', 'qa_tester', 'investigator']) {
+    it('gives read-only roles no tool that writes, except knowledge notes for investigators and triage', () => {
+        for (const role of ['code_reviewer', 'qa_tester']) {
             const offered = names({ role });
             expect(offered).not.toContain('knowledge_write');
             expect(offered).not.toContain('ticket_create');
             expect(offered).not.toContain('ticket_comment');
             expect(offered).toContain('ticket_get');
+        }
+        for (const role of ['investigator', 'issue_triage']) {
+            const offered = names({ role });
+            expect(offered).toContain('knowledge_write');
+            expect(offered).not.toContain('ticket_create');
+            expect(offered).not.toContain('ticket_comment');
             expect(offered).toContain('memory_search');
         }
     });
@@ -37,7 +43,9 @@ describe('toolbox', () => {
         expect(text).toContain('`ticket_create`');
         const readOnly = describeToolbox({ role: 'investigator' });
         expect(readOnly).toContain('read-only');
-        expect(readOnly).not.toContain('knowledge_write');
+        expect(readOnly).toContain('knowledge_write');
+        expect(readOnly).toContain('Project notes');
+        expect(describeToolbox({ role: 'code_reviewer' })).not.toContain('knowledge_write');
     });
     it('reads the follow-up level of a job', () => {
         expect(followUpOf({ policySnapshot: { followUp: 'off' } })).toBe('off');

@@ -35,8 +35,21 @@ export function parseMcpServers(value) {
         try { url = new URL(String(entry.url)); } catch { warn(`invalid url for "${name}", entry ignored`); continue; }
         if (url.protocol !== 'http:' && url.protocol !== 'https:') { warn(`url for "${name}" must be http(s), entry ignored`); continue; }
         if (entry.token !== undefined && typeof entry.token !== 'string') { warn(`token for "${name}" must be a string, entry ignored`); continue; }
+        // Project settings may add the headers a server needs (tenant id, extra auth). Names are HTTP tokens; values are single-line.
+        const headers = {};
+        if (entry.headers !== undefined) {
+            if (!entry.headers || typeof entry.headers !== 'object' || Array.isArray(entry.headers)) {
+                warn(`headers for "${name}" must be an object, ignored`);
+            } else {
+                const reserved = new Set(['content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version']);
+                for (const [key, value] of Object.entries(entry.headers)) {
+                    if (reserved.has(key.toLowerCase()) || !/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(key) || typeof value !== 'string' || /[\r\n]/.test(value)) { warn(`invalid header "${key}" for "${name}", ignored`); continue; }
+                    headers[key] = value.slice(0, 2000);
+                }
+            }
+        }
         seen.add(name);
-        out.push({ name, url: url.href, ...(entry.token ? { token: entry.token } : {}) });
+        out.push({ name, url: url.href, ...(entry.token ? { token: entry.token } : {}), ...(Object.keys(headers).length ? { headers } : {}) });
     }
     return out;
 }
@@ -82,6 +95,7 @@ async function connectServer(server, { fetchImpl, timeoutMs }) {
                 'content-type': 'application/json',
                 accept: 'application/json, text/event-stream',
                 ...(server.token ? { authorization: `Bearer ${server.token}` } : {}),
+                ...(server.headers ?? {}),
                 ...(session ? { 'mcp-session-id': session } : {}),
             },
             body: JSON.stringify(payload),

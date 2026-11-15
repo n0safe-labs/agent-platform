@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, count, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '@/core/database/database.service';
 import {
     agentKnowledgeChunks,
@@ -27,8 +27,22 @@ export interface DocInput {
     author?: string | null;
 }
 
+/** A page of the notes list, without its whole text: enough to show a row. */
+export interface NoteDocSummary {
+    id: string;
+    title: string;
+    author: string | null;
+    updatedAt: Date;
+    chars: number;
+    /** The start of the text, uncollapsed whitespace (the service folds it). */
+    preview: string;
+}
+
 /** Rows per insert: a Postgres statement takes at most 65535 parameters. */
 const BATCH = 500;
+
+/** `%` and `_` are wildcards in `ilike`: a search for them means the literal character. */
+const likeTerm = (query: string): string => `%${query.replace(/[\\%_]/g, (character) => `\\${character}`)}%`;
 
 @Injectable()
 export class KnowledgeRepository {
@@ -136,6 +150,35 @@ export class KnowledgeRepository {
             .where(eq(agentKnowledgeDocs.sourceId, sourceId))
             .orderBy(desc(agentKnowledgeDocs.updatedAt))
             .limit(limit);
+    }
+
+    /** Pages of a text source matching `query` (title or text, ignoring case), newest first, with the start of the text. */
+    async listNoteDocs(sourceId: string, options: { query?: string; limit: number; offset: number }): Promise<NoteDocSummary[]> {
+        return await this.db
+            .select({
+                id: agentKnowledgeDocs.id,
+                title: agentKnowledgeDocs.title,
+                author: agentKnowledgeDocs.author,
+                updatedAt: agentKnowledgeDocs.updatedAt,
+                chars: agentKnowledgeDocs.chars,
+                preview: sql<string>`left(${agentKnowledgeDocs.body}, 400)`,
+            })
+            .from(agentKnowledgeDocs)
+            .where(this.noteWhere(sourceId, options.query))
+            .orderBy(desc(agentKnowledgeDocs.updatedAt))
+            .limit(options.limit)
+            .offset(options.offset);
+    }
+
+    /** How many pages of a text source match `query` (before the overview's window cap). */
+    async countNoteDocs(sourceId: string, query?: string): Promise<number> {
+        const [row] = await this.db.select({ n: count() }).from(agentKnowledgeDocs).where(this.noteWhere(sourceId, query));
+        return Number(row?.n ?? 0);
+    }
+
+    private noteWhere(sourceId: string, query?: string) {
+        const wanted = query?.trim();
+        return and(eq(agentKnowledgeDocs.sourceId, sourceId), wanted ? or(ilike(agentKnowledgeDocs.title, likeTerm(wanted)), ilike(agentKnowledgeDocs.body, likeTerm(wanted))) : undefined);
     }
 
     async findDoc(id: string): Promise<AgentKnowledgeDocRow | null> {

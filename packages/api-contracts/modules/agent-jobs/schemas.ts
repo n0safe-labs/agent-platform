@@ -63,6 +63,8 @@ export const agentJobSummarySchema = z.object({
     role: agentRoleSchema,
     targetType: agentJobTargetTypeSchema,
     parentJobId: z.string().nullable(),
+    /** The assistant conversation that started this job, when one did. */
+    originConversationId: z.string().nullable(),
     /** The CODE repository (where the checkout, branch and pull request are). */
     repositoryFullName: z.string(),
     /** Platform the request came from, and the repository/project on it. */
@@ -79,6 +81,10 @@ export const agentJobSummarySchema = z.object({
     agentProvider: z.string().nullable(),
     agentModel: z.string().nullable(),
     workerId: z.string().nullable(),
+    /** Higher runs first; ties are broken by creation time (oldest first). */
+    priority: z.number().optional(),
+    /** A person paused this job: queued jobs are not claimed, running ones were only asked to stop safely. */
+    paused: z.boolean().optional(),
     attempts: z.number(),
     maxAttempts: z.number(),
     branchName: z.string().nullable(),
@@ -102,6 +108,7 @@ export const agentJobDetailSchema = agentJobSummarySchema.extend({
     chatUri: z.string().nullable(),
     lastHeartbeatAt: z.string().nullable(),
     nextAttemptAt: z.string().nullable(),
+    pausedAt: z.string().nullable().optional(),
     timeoutSeconds: z.number(),
     validation: z.record(z.string(), z.unknown()).nullable(),
     artifactPath: z.string().nullable(),
@@ -120,6 +127,16 @@ export const agentSimilarIssueSchema = z.object({
     state: z.string().optional(),
     score: z.number(),
 });
+
+/** Per-project MCP settings: which global server this project uses, and the headers it needs (API keys, tenant...). */
+export const projectMcpConfigSchema = z.record(
+    z.string().max(40),
+    z.object({
+        enabled: z.boolean().optional(),
+        headers: z.record(z.string().max(120), z.string().max(2000)).optional(),
+    }),
+);
+export type ProjectMcpConfig = z.infer<typeof projectMcpConfigSchema>;
 
 export const agentRepositoryConfigSchema = z.object({
     id: z.string(),
@@ -171,6 +188,10 @@ export const agentRepositoryConfigSchema = z.object({
     instructions: z.string(),
     /** Harness plugin id for this project's jobs; null = the default harness. */
     harness: z.string().nullable(),
+    /** Versioned Studio harness document key; null = the plugin/default prompt. */
+    harnessDocument: z.string().nullable(),
+    /** Pinned Studio harness document version; null = current. */
+    harnessDocumentVersion: z.number().nullable(),
     /** The agent may ask for more repositories; an admin decides. */
     allowAccessRequests: z.boolean(),
     /** interactive: the agent may ask people; autonomous: it decides alone and never waits. */
@@ -181,6 +202,8 @@ export const agentRepositoryConfigSchema = z.object({
     toolPreset: z.enum(['full', 'no-shell', 'read-only']),
     /** How much care a run gets: auto assesses each task; quick does it, standard adds a verifier, thorough adds an advisor first. */
     effort: z.enum(['auto', 'quick', 'standard', 'thorough']),
+    /** MCP servers this project uses and the headers each needs. Empty = every globally enabled server. */
+    mcpServers: projectMcpConfigSchema,
     createdAt: z.string(),
     updatedAt: z.string(),
 });
@@ -199,5 +222,43 @@ export const agentRuntimeHealthSchema = z.object({
             available: z.boolean(),
         }),
     ),
+});
+
+/** One stored checkpoint: where a run got to, never the files themselves. */
+export const agentJobCheckpointSchema = z.object({
+    id: z.string(),
+    jobId: z.string(),
+    step: z.number(),
+    /** Snapshot metadata (paths, hashes, counters); no file contents. */
+    state: z.record(z.string(), z.unknown()),
+    createdAt: z.string(),
+});
+
+/**
+ * What the configured runtime can really do. False is a fact, not a promise to add it: `unavailable` says why.
+ * Steering, pause and replay are control-plane features; checkpoints are not restored by the worker yet.
+ */
+export const agentRuntimeCapabilitiesSchema = z.object({
+    runtime: z.string(),
+    docker: z.boolean(),
+    git: z.boolean(),
+    shell: z.boolean(),
+    browser: z.boolean(),
+    lsp: z.boolean(),
+    mcp: z.boolean(),
+    steering: z.boolean(),
+    pause: z.boolean(),
+    checkpoints: z.boolean(),
+    /** Not implemented; listed so the dashboard can show them as unavailable. */
+    canary: z.boolean(),
+    warmPool: z.boolean(),
+    draining: z.boolean(),
+    kubernetes: z.boolean(),
+    ssh: z.boolean(),
+    /** No test clock or deterministic replay of model calls. */
+    deterministicClock: z.boolean(),
+    detail: z.string().optional(),
+    /** Why a false feature is false. */
+    unavailable: z.record(z.string(), z.string()),
 });
 

@@ -1,26 +1,45 @@
 import { useState } from 'react';
-import { CheckIcon, RefreshCwIcon, ThumbsDownIcon, ThumbsUpIcon } from 'lucide-react';
+import { CheckIcon, GitBranchIcon, PinIcon, PinOffIcon, RefreshCwIcon, ThumbsDownIcon, ThumbsUpIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
-import { CopyButton } from '@/components/session/copy-button';
+import { CopyButton, CopyLinkButton } from '@/components/session/copy-button';
 import { MAX_MESSAGE, stripContext, type Feedback } from '@/lib/assistant';
 import { cn } from '@/lib/utils';
 import { Time } from './time';
 
-/** Under an assistant reply: copy, regenerate (last reply only), thumbs. Shown on hover or focus, always on touch screens. */
-export function ReplyActions({ content, createdAt, feedback, onFeedback, onRegenerate, regenerating, alwaysVisible }: {
+/** Under an assistant reply: copy, pin, regenerate (last reply only), thumbs. Shown on hover or focus, always on touch screens. */
+export function ReplyActions({ content, createdAt, feedback, onFeedback, onRegenerate, regenerating, alwaysVisible, permalink, pinned, onPin, onBranch, branching }: {
     content: string;
     createdAt?: string | undefined;
+    /** A link to this reply, copied as-is from the hover actions. */
+    permalink?: string | undefined;
     feedback: Feedback | null;
     onFeedback?: ((value: Feedback) => void) | undefined;
     /** Only given for the last assistant message while the assistant is idle. */
     onRegenerate?: (() => void) | undefined;
     regenerating?: boolean | undefined;
     alwaysVisible?: boolean | undefined;
+    /** Pinned in this conversation, with the action to toggle it; no pin action when the thread has no pins. */
+    pinned?: boolean | undefined;
+    onPin?: (() => void) | undefined;
+    /** Start a new conversation that keeps everything up to this reply. */
+    onBranch?: (() => void) | undefined;
+    branching?: boolean | undefined;
 }) {
     return (
         <div className={cn('mt-1 flex h-6 items-center gap-0.5 opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:opacity-100', alwaysVisible && 'opacity-100')}>
             <CopyButton text={content} label="Copy reply" />
+            {permalink ? <CopyLinkButton url={permalink} label="Copy a link to this reply" /> : null}
+            {onPin ? (
+                <Button type="button" variant="ghost" size="icon-xs" aria-label={pinned ? 'Unpin this message' : 'Pin this message'} aria-pressed={pinned} title={pinned ? 'Unpin' : 'Pin'} className={cn(pinned && 'text-primary')} onClick={onPin}>
+                    {pinned ? <PinOffIcon /> : <PinIcon />}
+                </Button>
+            ) : null}
+            {onBranch ? (
+                <Button type="button" variant="ghost" size="icon-xs" aria-label="Branch the conversation from this reply" title="Branch from here" disabled={branching} onClick={onBranch}>
+                    <GitBranchIcon />
+                </Button>
+            ) : null}
             {onRegenerate ? (
                 <Button type="button" variant="ghost" size="icon-xs" aria-label="Regenerate the answer" title="Regenerate" disabled={regenerating} onClick={onRegenerate}>
                     <RefreshCwIcon className={cn(regenerating && 'animate-spin motion-reduce:animate-none')} />

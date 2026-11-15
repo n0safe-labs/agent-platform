@@ -60,16 +60,34 @@ export function BotSetup({ status, disabled, compact, onConnected }: { status: H
     );
 }
 
+/** Optional GitHub surfaces an operator can request when the App is created. Updating them later means changing the App. */
+const GITHUB_FEATURES: Array<{ id: string; label: string; hint: string }> = [
+    { id: 'projects', label: 'Projects (v2)', hint: 'Read organization project boards for board-scoped policies.' },
+    { id: 'actions', label: 'Actions workflows', hint: 'Read and re-run workflow runs, and follow checks.' },
+    { id: 'deployments', label: 'Deployments', hint: 'Read deployment status and manage environments.' },
+    { id: 'security', label: 'Security alerts', hint: 'Code scanning, Dependabot and secret scanning alerts.' },
+    { id: 'discussions', label: 'Discussions', hint: 'Read discussions and turn them into work.' },
+    { id: 'packages', label: 'Packages', hint: 'Read package registries linked to the org.' },
+    { id: 'members', label: 'Members and teams', hint: 'Read organization members, teams and membership.' },
+    { id: 'merge-queue', label: 'Merge queue', hint: 'Follow merge-group checks.' },
+    { id: 'pages', label: 'Pages', hint: 'Follow documentation site builds.' },
+    { id: 'releases', label: 'Releases', hint: 'Read and react to published releases.' },
+    { id: 'statuses', label: 'Commit statuses', hint: 'Read and write classic commit statuses.' },
+    { id: 'rulesets', label: 'Branch protection', hint: 'Read branch protection rules and rulesets.' },
+];
+
 /** The one place a name is typed: it becomes the App name and the @handle people tag. */
 function CreateBot({ platform, pluginName, disabled, compact }: { platform?: string; pluginName: string; disabled?: boolean; compact?: boolean }) {
     const [name, setName] = useState('');
+    const [owner, setOwner] = useState('');
+    const [features, setFeatures] = useState<string[]>([]);
     const debounced = useDebounced(name.trim());
     const check = useQuery({
         ...orpc.codeHost.botCheckName.queryOptions({ input: { platform, name: debounced } }),
         enabled: debounced.length > 0,
     });
-    const [projects, setProjects] = useState(false);
     const registration = useMutation(orpc.codeHost.startRegistration.mutationOptions({ onError: (error) => toast.error(error.message) }));
+    const toggle = (id: string) => setFeatures((current) => (current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]));
 
     const settled = name.trim() === debounced && !check.isFetching;
     const result = settled && debounced ? check.data : undefined;
@@ -94,15 +112,31 @@ function CreateBot({ platform, pluginName, disabled, compact }: { platform?: str
             <Field label="Bot name" htmlFor="bot-name" hint={hint}>
                 <Input id="bot-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={34} autoFocus={!compact} disabled={disabled} aria-invalid={Boolean(result && !valid)} />
             </Field>
+            <Field
+                label="Owner (organization or user)"
+                htmlFor="bot-owner"
+                hint={<span>Leave empty to create the App under your own account. Type an organization login to create it there; GitHub asks its owners to confirm. <a className="underline underline-offset-4" href="https://github.com/settings/organizations" target="_blank" rel="noreferrer">Your organizations</a>.</span>}
+            >
+                <Input id="bot-owner" value={owner} onChange={(event) => setOwner(event.target.value)} placeholder="acme" maxLength={39} disabled={disabled} spellCheck={false} />
+            </Field>
             <div className="flex flex-wrap gap-2">
                 <Badge>@{slug}</Badge>
                 <Badge variant="secondary">label: {slug}</Badge>
                 <Badge variant="secondary">label: {slug}-review</Badge>
+                {owner.trim() ? <Badge variant="outline">org: {owner.trim()}</Badge> : null}
             </div>
-            <SwitchField checked={projects} onChange={setProjects} disabled={disabled} label={`Let it read ${pluginName} Projects`} hint="Needed for per-project policies. Organization projects only; you can leave it off and recreate the bot later." />
+            <details className="rounded-lg border p-3">
+                <summary className="cursor-pointer text-sm font-medium">Optional GitHub capabilities {features.length ? <span className="text-muted-foreground">· {features.length} selected</span> : null}</summary>
+                <p className="mt-1 text-xs text-muted-foreground">Each one adds permissions and events to the App. GitHub asks the organization to approve them; changing them later requires updating the App and re-installing it.</p>
+                <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                    {GITHUB_FEATURES.map((feature) => (
+                        <SwitchField key={feature.id} checked={features.includes(feature.id)} disabled={disabled} onChange={() => toggle(feature.id)} label={feature.label} hint={feature.hint} />
+                    ))}
+                </div>
+            </details>
             {registration.isError ? <Notice tone="err" title="Could not start the registration">{registration.error.message}</Notice> : null}
             <div>
-                <LoadingButton size="lg" disabled={disabled || !valid} loading={registration.isPending} onClick={() => registration.mutate({ platform, botName: name.trim(), features: projects ? ['projects'] : undefined })}>
+                <LoadingButton size="lg" disabled={disabled || !valid} loading={registration.isPending} onClick={() => registration.mutate({ platform, botName: name.trim(), ...(owner.trim() ? { owner: owner.trim() } : {}), features: features.length ? features : undefined })}>
                     Create bot
                 </LoadingButton>
             </div>

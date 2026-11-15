@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, ilike, inArray, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '@/core/database/database.service';
 import {
     agentAccessRequests,
@@ -93,6 +93,40 @@ export class AssistantRepository {
             .where(eq(agentAssistantConversations.owner, owner))
             .orderBy(desc(agentAssistantConversations.pinned), desc(agentAssistantConversations.updatedAt))
             .limit(200);
+    }
+
+    /** The person's own messages (and the assistant's words) containing every word of the query, newest first. */
+    async searchOwned(owner: string, query: string, limit: number): Promise<Array<{
+        conversationId: string;
+        conversationTitle: string;
+        messageId: string;
+        role: string;
+        content: string;
+        createdAt: Date;
+    }>> {
+        const words = query.trim().split(/\s+/).filter(Boolean).slice(0, 8);
+        if (!words.length) return [];
+        const escape = (word: string) => word.replace(/[\\%_]/g, (character) => `\\${character}`);
+        return await this.db
+            .select({
+                conversationId: agentAssistantMessages.conversationId,
+                conversationTitle: agentAssistantConversations.title,
+                messageId: agentAssistantMessages.id,
+                role: agentAssistantMessages.role,
+                content: agentAssistantMessages.content,
+                createdAt: agentAssistantMessages.createdAt,
+            })
+            .from(agentAssistantMessages)
+            .innerJoin(agentAssistantConversations, eq(agentAssistantConversations.id, agentAssistantMessages.conversationId))
+            .where(
+                and(
+                    eq(agentAssistantConversations.owner, owner),
+                    or(eq(agentAssistantMessages.role, 'user'), eq(agentAssistantMessages.role, 'assistant')),
+                    ...words.map((word) => ilike(agentAssistantMessages.content, `%${escape(word)}%`)),
+                ),
+            )
+            .orderBy(desc(agentAssistantMessages.createdAt))
+            .limit(limit);
     }
 
     async countVisible(conversationId: string): Promise<number> {
@@ -191,6 +225,33 @@ export class AssistantRepository {
     async deleteMessages(ids: string[]): Promise<void> {
         if (!ids.length) return;
         await this.db.delete(agentAssistantMessages).where(inArray(agentAssistantMessages.id, ids));
+    }
+
+    /** Copy a conversation up to (and including) one message into a new one owned by the same person. */
+    async branch(messageId: string, owner: string, title?: string): Promise<{ conversation: AgentAssistantConversationRow; messages: AgentAssistantMessageRow[] } | null> {
+        const found = await this.findMessageOwned(messageId, owner);
+        if (!found) return null;
+        const thread = await this.thread(found.conversation.id, owner);
+        if (!thread) return null;
+        const at = thread.messages.findIndex((message) => message.id === messageId);
+        if (at < 0) return null;
+        const conversation = await this.createConversation({
+            owner,
+            title: (title?.trim() || `${thread.conversation.title} (branch)`).slice(0, 120),
+            scope: thread.conversation.scope,
+        });
+        const copied = thread.messages.slice(0, at + 1).map((message) => ({
+            role: message.role as 'user' | 'assistant' | 'tool',
+            content: message.content,
+            toolName: message.toolName,
+            toolCallId: message.toolCallId,
+            toolCalls: message.toolCalls,
+            tool: message.tool,
+            actions: message.actions,
+            suggestions: message.suggestions,
+        }));
+        await this.addMessages(conversation.id, copied);
+        return await this.thread(conversation.id, owner);
     }
 
     // ------------------------------------------------------------ platform numbers

@@ -17,7 +17,7 @@ const ctx = {
 function plugin(github: Record<string, unknown>) {
     const apps = { findCurrent: vi.fn().mockResolvedValue(app) };
     const speaker = { get: vi.fn().mockResolvedValue(null) };
-    return new GithubPlatformPlugin({} as never, github as never, {} as never, apps as never, {} as never, speaker as never, {} as never);
+    return new GithubPlatformPlugin({} as never, github as never, {} as never, apps as never, {} as never, speaker as never, {} as never, {} as never);
 }
 
 describe('GitHub plugin: connecting an existing App', () => {

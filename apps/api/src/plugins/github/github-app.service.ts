@@ -39,7 +39,7 @@ export interface ManifestSetup {
 @Injectable()
 export class GitHubAppService {
     private readonly logger = new Logger(GitHubAppService.name);
-    private readonly pendingStates = new Map<string, number>();
+    private readonly pendingStates = new Map<string, { expiresAt: number; owner: string | null; features: string[] }>();
 
     constructor(
         private readonly env: EnvService,
@@ -47,9 +47,10 @@ export class GitHubAppService {
         private readonly installations: GithubInstallationsRepository,
         private readonly repositories: GithubRepositoriesRepository,
     ) {}
-    buildManifestSetup(owner?: string | null, botName?: string, features: { projects?: boolean } = {}): ManifestSetup {
+    buildManifestSetup(owner?: string | null, botName?: string, features: string[] = []): ManifestSetup {
         const state = randomUUID();
-        this.pendingStates.set(state, Date.now() + 10 * 60 * 1000);
+        const selected = [...new Set(features.filter((feature) => typeof feature === 'string' && feature.trim()).map((feature) => feature.trim()))];
+        this.pendingStates.set(state, { expiresAt: Date.now() + 10 * 60 * 1000, owner: owner?.trim() || null, features: selected });
         const webUrl = this.env.get('WEB_URL');
         // Browser redirects (manifest + sign-in) go to the stable, browser-facing API URL; only the webhook
         // needs the PUBLIC (tunnel) URL because GitHub's servers deliver it.
@@ -66,7 +67,7 @@ export class GitHubAppService {
             // created by an earlier version keeps working until it is recreated.
             callbackUrls: [`${authBase}/auth/callback`, `${authBase}/auth/github/callback`, `${authBase}/plugins/github/speaker/callback`],
             webhookUrl: `${this.apiBaseUrl()}/webhooks/github`,
-            withProjects: features.projects === true,
+            features: selected,
         });
         return { action: manifestActionUrl(this.env.get('GITHUB_WEB_URL'), owner, state), manifest, state };
     }
@@ -78,16 +79,21 @@ export class GitHubAppService {
         return botName.trim();
     }
 
-    consumeState(state: string | undefined): boolean {
-        if (!state) return false;
-        const expiresAt = this.pendingStates.get(state);
-        if (!expiresAt || expiresAt < Date.now()) return false;
+    /** Check and consume a manifest state, returning what the browser asked for. */
+    takeState(state: string | undefined): { owner: string | null; features: string[] } | null {
+        if (!state) return null;
+        const pending = this.pendingStates.get(state);
+        if (!pending || pending.expiresAt < Date.now()) return null;
         this.pendingStates.delete(state);
-        return true;
+        return { owner: pending.owner, features: pending.features };
+    }
+
+    consumeState(state: string | undefined): boolean {
+        return this.takeState(state) !== null;
     }
 
     /** Step 2: exchange the temporary code for the app's credentials and store them. */
-    async exchangeManifestCode(code: string): Promise<GithubApp> {
+    async exchangeManifestCode(code: string, features: string[] = []): Promise<GithubApp> {
         const base = this.env.get('GITHUB_API_BASE').replace(/\/+$/, '');
         const response = await fetch(`${base}/app-manifests/${encodeURIComponent(code)}/conversions`, {
             method: 'POST',
@@ -108,11 +114,15 @@ export class GitHubAppService {
             slug: data.slug,
             name: data.name ?? data.slug,
             ownerLogin: data.owner?.login ?? null,
+            ownerType: data.owner?.type ?? null,
             htmlUrl: data.html_url ?? null,
             clientId: data.client_id ?? null,
             privateKeyEnc: encryptSecret(String(data.pem)),
             webhookSecretEnc: encryptSecret(String(data.webhook_secret)),
             clientSecretEnc: data.client_secret ? encryptSecret(String(data.client_secret)) : null,
+            permissions: (data.permissions as Record<string, string> | undefined) ?? null,
+            events: Array.isArray(data.events) ? (data.events as string[]) : null,
+            features: features.slice(0, 20),
         });
         this.logger.log(`GitHub App "${app.slug}" registered (id ${app.appId})`);
         return app;
@@ -141,11 +151,15 @@ export class GitHubAppService {
             slug: data.slug,
             name: data.name ?? data.slug,
             ownerLogin: data.owner?.login ?? null,
+            ownerType: data.owner?.type ?? null,
             htmlUrl: data.html_url ?? null,
             clientId,
             privateKeyEnc: encryptSecret(privateKey),
             webhookSecretEnc: encryptSecret(webhookSecret),
             clientSecretEnc: clientSecret ? encryptSecret(clientSecret) : null,
+            permissions: (data.permissions as Record<string, string> | undefined) ?? null,
+            events: Array.isArray(data.events) ? (data.events as string[]) : null,
+            features: [],
         });
         this.logger.log(`GitHub App "${app.slug}" connected (id ${app.appId})`);
 
@@ -209,8 +223,10 @@ export class GitHubAppService {
         const { data } = await this.verifyApp(current.appId, privateKey);
         const app = await this.apps.setPrivateKey(current.id, encryptSecret(privateKey));
         if (!app) throw new GitHubUnavailableError('The connected App disappeared while its key was being replaced');
+        const refreshed = await this.apps.setAccess(app.id, (data.permissions as Record<string, string> | undefined) ?? null, Array.isArray(data.events) ? (data.events as string[]) : null);
+        if (!refreshed) throw new GitHubUnavailableError('The connected App disappeared while its permissions were being refreshed');
         this.logger.log(`Private key of GitHub App "${app.slug}" replaced`);
-        return { app, warnings: assessApp({ permissions: data.permissions, events: data.events }) };
+        return { app: refreshed, warnings: assessApp({ permissions: data.permissions, events: data.events }) };
     }
 
     /**
@@ -269,6 +285,8 @@ export class GitHubAppService {
                       slug: app.slug,
                       name: app.name,
                       ownerLogin: app.ownerLogin,
+                      ownerType: app.ownerType,
+                      settingsUrl: appSettingsUrl(this.env.get('GITHUB_WEB_URL'), app.slug, { login: app.ownerLogin ?? undefined, type: app.ownerType ?? undefined }),
                       handle: botIdentity(app).handle,
                       avatarUrl: botIdentity(app).avatarUrl,
                       htmlUrl: app.htmlUrl,
@@ -276,6 +294,9 @@ export class GitHubAppService {
                       // Secrets are never returned; only presence is exposed.
                       hasPrivateKey: true,
                       hasWebhookSecret: true,
+                      permissions: app.permissions ?? null,
+                      events: app.events ?? null,
+                      features: app.features ?? [],
                   }
                 : null,
             installations: installations.map((installation) => ({
@@ -292,6 +313,17 @@ export class GitHubAppService {
                 installationId: repository.installationId,
             })),
         };
+    }
+
+    /** Re-read the App's permissions and events from GitHub after an operator changed them there. */
+    async refreshAccess(): Promise<{ permissions: Record<string, string> | null; events: string[] | null } | null> {
+        const current = await this.apps.findCurrent();
+        if (!current) return null;
+        const { data } = await this.verifyApp(current.appId, decryptSecret(current.privateKeyEnc));
+        const permissions = (data.permissions as Record<string, string> | undefined) ?? null;
+        const events = Array.isArray(data.events) ? (data.events as string[]) : null;
+        await this.apps.setAccess(current.id, permissions, events);
+        return { permissions, events };
     }
 
     /** Stable browser-facing API URL (registered on the App as redirect/callback). */

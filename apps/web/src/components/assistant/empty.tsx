@@ -18,6 +18,14 @@ const TINT: Record<Capability['id'], string> = {
     release: 'bg-success/10 text-success',
 };
 
+/** The four things worth trying first: concrete enough to send as-is, and about this platform's pages. */
+export const QUICK_PROMPTS = [
+    'Compare two recent jobs and tell me what changed',
+    'Open the tool catalogue',
+    'What is waiting for me?',
+    'Summarize the last release',
+] as const;
+
 /** First screen of a conversation: what the assistant can do, as tiles that start a message. */
 export function CapabilityTour({ project, onPick, compact, disabled }: { project?: string | undefined; onPick: (prompt: string) => void; compact?: boolean | undefined; disabled?: boolean | undefined }) {
     return (
@@ -26,6 +34,19 @@ export function CapabilityTour({ project, onPick, compact, disabled }: { project
                 <span className="grid size-11 place-items-center rounded-2xl bg-gradient-to-br from-primary/25 to-primary/5 text-primary ring-1 ring-primary/20"><SparklesIcon className="size-5" aria-hidden="true" /></span>
                 <h2 className="text-xl font-semibold tracking-tight">What can I do for you?</h2>
                 <p className="max-w-md text-sm text-muted-foreground">Ask in your own words. I look things up, review a change, test an environment or look into a problem, and start the work for you.</p>
+                <div className="flex max-w-xl flex-wrap justify-center gap-1.5 pt-1" aria-label="Suggested prompts">
+                    {QUICK_PROMPTS.map((prompt) => (
+                        <button
+                            key={prompt}
+                            type="button"
+                            disabled={disabled}
+                            className="rounded-full border bg-card px-3 py-1 text-xs text-foreground shadow-xs transition-colors hover:border-primary/40 hover:bg-muted focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-60"
+                            onClick={() => onPick(fillProject(prompt, project))}
+                        >
+                            {fillProject(prompt, project)}
+                        </button>
+                    ))}
+                </div>
             </div>
             <ul className={cn('grid gap-2.5', compact ? 'grid-cols-1' : 'sm:grid-cols-2 lg:grid-cols-3')}>
                 {CAPABILITIES.map((item) => {

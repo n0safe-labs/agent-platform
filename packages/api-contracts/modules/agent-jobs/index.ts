@@ -4,6 +4,14 @@ import { agentJobChildrenContract, agentJobGetContract } from './get';
 import { agentJobCreateContract } from './create';
 import { agentJobCancelContract, agentJobRetryContract, agentJobAnswerContract } from './actions';
 import { agentJobEventsContract } from './events';
+import {
+    agentJobCheckpointsContract,
+    agentJobPauseContract,
+    agentJobReplayContract,
+    agentJobResumeContract,
+    agentJobSetPriorityContract,
+    agentJobSteerContract,
+} from './control';
 import { agentJobSpawnContract } from './subagents';
 import { agentSimilarIssuesContract } from './similar';
 import { assignItemsContract, assignOptionsContract } from './assign';
@@ -11,6 +19,7 @@ import {
     agentRepositoryConfigListContract,
     agentRepositoryConfigUpsertContract,
     agentRuntimeHealthContract,
+    agentRuntimeCapabilitiesContract,
     agentPricingContract,
 } from './platform';
 
@@ -30,12 +39,19 @@ export const agentJobsContract = oc.tag('Agent Jobs').prefix('/agent-jobs').rout
     cancel: agentJobCancelContract,
     retry: agentJobRetryContract,
     answer: agentJobAnswerContract,
+    setPriority: agentJobSetPriorityContract,
+    pause: agentJobPauseContract,
+    resume: agentJobResumeContract,
+    steer: agentJobSteerContract,
+    replay: agentJobReplayContract,
+    checkpoints: agentJobCheckpointsContract,
     events: agentJobEventsContract,
     spawn: agentJobSpawnContract,
     similar: agentSimilarIssuesContract,
     assignOptions: assignOptionsContract,
     assignItems: assignItemsContract,
     runtimeHealth: agentRuntimeHealthContract,
+    runtimeCapabilities: agentRuntimeCapabilitiesContract,
     pricing: agentPricingContract,
     listRepositories: agentRepositoryConfigListContract,
     upsertRepository: agentRepositoryConfigUpsertContract,
@@ -48,6 +64,7 @@ export * from './list';
 export * from './get';
 export * from './create';
 export * from './actions';
+export * from './control';
 export * from './events';
 export * from './subagents';
 export * from './similar';

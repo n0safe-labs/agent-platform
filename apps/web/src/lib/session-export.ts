@@ -96,3 +96,21 @@ export function sessionToMarkdown(job: ExportJob, session: Session, options: { r
 
 /** A file name for the download: the ticket reference, safe on every system. */
 export const exportFileName = (job: Pick<ExportJob, 'sourceRef'>): string => `${job.sourceRef.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'session'}.md`;
+
+/** The session as JSON, for tooling: the job's facts, the ordered items (tool output left out, as in the Markdown) and the changed files. */
+export function sessionToJson(job: ExportJob, session: Session): string {
+    const items = session.items.map((item) => {
+        if (item.kind === 'tool') {
+            const view = describeTool(item.tool);
+            return { kind: 'tool', at: item.at, name: item.tool.name, verb: view.verb, target: view.target, status: item.tool.status, failed: Boolean(item.tool.isError) || item.tool.status === 'denied', durationMs: item.tool.durationMs ?? null };
+        }
+        if (item.kind === 'text') return { kind: 'text', at: item.at, text: stripSpawnBlocks(item.text) };
+        if (item.kind === 'reasoning') return { kind: 'reasoning', at: item.at, text: item.text };
+        if (item.kind === 'questions') return { kind: 'questions', at: item.at, questions: item.questions, answered: item.answered };
+        if (item.kind === 'present') return { kind: 'present', at: item.at, title: item.card.title, body: item.card.body ?? null };
+        return { kind: 'notice', at: item.at, type: item.type, title: item.title, message: item.message, tone: item.tone };
+    });
+    return `${JSON.stringify({ job: { sourceRef: job.sourceRef, title: job.issueTitle, state: job.state, repository: job.repositoryFullName, provider: job.agentProvider ?? null, model: job.agentModel ?? null, pullRequestUrl: job.pullRequestUrl ?? null, durationMs: job.durationMs ?? null }, usage: session.usage, items, changes: session.changes }, null, 2)}\n`;
+}
+
+export const exportJsonFileName = (job: Pick<ExportJob, 'sourceRef'>): string => exportFileName(job).replace(/\.md$/, '.json');

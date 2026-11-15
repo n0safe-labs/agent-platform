@@ -1,0 +1,1 @@
+ALTER TABLE "agent_repository_configs" ADD COLUMN "mcp_servers" jsonb DEFAULT '{}'::jsonb NOT NULL;

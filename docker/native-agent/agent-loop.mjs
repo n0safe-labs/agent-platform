@@ -1,5 +1,18 @@
 // The native agent loop: drive any OpenAI-compatible chat-completions endpoint with function calling until the
 // model answers without asking for a tool. Provider-agnostic on purpose (9router, LiteLLM, vLLM, Ollama, OpenAI...).
+import { createHash } from 'node:crypto';
+import { changedFilesSection } from './changes.mjs';
+import { DEFAULT_CONTEXT_BUDGET_TOKENS, PROGRESS_SYSTEM, applySummary, estimateTokens, mechanicalDigest, oldestSpan, progressNote, renderTranscript, spanSources, stubOldToolResults } from './context.mjs';
+import { StuckDetector, budgetNote } from './guards.mjs';
+import { CheckpointStore, buildCheckpoint, prepareResume } from './checkpoints.mjs';
+import { PhaseBudget, StopController } from './lifecycle.mjs';
+import { READ_TOOLS, callToolWithPolicy, readToolRetryConfig } from './retry-policy.mjs';
+import { AssumptionLedger, QuestionBudget, RECORD_ASSUMPTION, buildAssumption, createContractStop, renderTaskContract, resolveTaskContract } from './task-contract.mjs';
+import { ToolPolicy } from './tool-policy.mjs';
+import { steeringNote } from './steering.mjs';
+import { canonicalToolName } from './tool-styles.mjs';
+import { WRITE_TOOLS } from './tools.mjs';
+
 const DEFAULT_SYSTEM_PROMPT = `You are an autonomous software engineering agent working inside a git checkout at /workspace.
 Work like a careful engineer: read the code, make the smallest correct change, run the project's tests or linters when they exist, and fix what you break.
 Rules:
@@ -19,9 +32,10 @@ Visuals, only when they earn their place:
 - The same holds for comments you post and for pull request text: nothing visual unless it helps a reviewer understand what the change alone does not show.`;
 
 // The harness plugin (editable in the dashboard) sends the full prompt for the job; this is the fallback.
-const SYSTEM_PROMPT = (process.env.AGENT_SYSTEM_PROMPT || '').trim() || DEFAULT_SYSTEM_PROMPT;
+export const SYSTEM_PROMPT = (process.env.AGENT_SYSTEM_PROMPT || '').trim() || DEFAULT_SYSTEM_PROMPT;
 
-const RETRYABLE = new Set([408, 425, 429, 500, 502, 503, 504]);
+const RETRYABLE = new Set([408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529]);
+const MAX_RETRY_AFTER_MS = 60_000;
 
 const QUESTION_TYPES = ['text', 'textarea', 'single', 'multi', 'autocomplete', 'boolean', 'confirm', 'number', 'scale', 'date', 'ranking', 'code', 'custom', 'info'];
 
@@ -74,11 +88,12 @@ export function readModelSettings(env = process.env) {
 }
 
 /** The request-body fields for the generation settings (OpenAI-compatible names). */
-export function generationBody({ temperature, maxTokens, reasoningEffort } = {}) {
+export function generationBody({ temperature, maxTokens, reasoningEffort, seed } = {}) {
     return {
         ...(temperature !== undefined ? { temperature } : {}),
         ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
         ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+        ...(seed !== undefined ? { seed } : {}),
     };
 }
 
@@ -383,12 +398,26 @@ export const SHARING_TOOLS = {
         check: (args) => typeof args?.body === 'string' && args.body.trim().length > 0,
         done: 'Sent. Continue with the task.',
     },
+    report_to_parent: {
+        group: 'shared',
+        emit: 'parent',
+        arg: 'message',
+        requiresParent: true,
+        definition: tool(
+            'report_to_parent',
+            'Send a short progress note, a finding, a warning or a question to the job that started you. It appears in the parent session immediately, and the parent reads it the next time it runs. Use it when the parent needs to know before you finish; do not repeat your final answer here.',
+            { kind: { type: 'string', enum: ['note', 'question', 'warning'] }, body: { type: 'string', description: 'One or two sentences.' } },
+            ['body'],
+        ),
+        check: (args) => typeof args?.body === 'string' && args.body.trim().length > 0,
+        done: 'The parent has been told. Continue with the task.',
+    },
 };
 
 /** The sharing tools this run is offered: comments follow the project's follow-up level, the rest every run. */
-function sharingDefinitions({ canComment, canShare, emit }) {
+function sharingDefinitions({ canComment, canShare, canReportParent, emit }) {
     return Object.values(SHARING_TOOLS)
-        .filter((entry) => ((entry.group === 'comments' && canComment) || (entry.group === 'shared' && canShare)) && typeof emit[entry.emit] === 'function')
+        .filter((entry) => ((entry.group === 'comments' && canComment) || (entry.group === 'shared' && canShare)) && (!entry.requiresParent || canReportParent) && typeof emit[entry.emit] === 'function')
         .map((entry) => entry.definition);
 }
 
@@ -585,13 +614,45 @@ function parseArguments(raw) {
     }
 }
 
+/** The arguments of a tool call as the model sent them: { args } or { error } the model can act on. */
+export function checkArguments(raw, name = 'the tool') {
+    if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())) return { args: {} };
+    let value = raw;
+    if (typeof raw === 'string') {
+        try {
+            value = JSON.parse(raw);
+        } catch (error) {
+            return { error: `ERROR: the arguments of ${name} are not valid JSON (${String(error?.message ?? 'parse error').slice(0, 120)}). Send ONE complete JSON object with the documented fields; if the content is long, send less of it per call.` };
+        }
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: `ERROR: the arguments of ${name} must be a JSON object, not ${Array.isArray(value) ? 'a list' : typeof value}.` };
+    return { args: value };
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class ModelApiError extends Error {
-    constructor(message, retryable = false) {
+    constructor(message, retryable = false, retryAfterMs = undefined) {
         super(message);
         this.retryable = retryable;
+        this.retryAfterMs = retryAfterMs;
     }
+}
+
+/** Retry-After as milliseconds: delta-seconds or an HTTP date; undefined when absent or unusable. */
+export function parseRetryAfter(value, now = Date.now()) {
+    const text = String(value ?? '').trim();
+    if (!text) return undefined;
+    if (/^\d+(\.\d+)?$/.test(text)) return Math.round(Number(text) * 1000);
+    const date = Date.parse(text);
+    return Number.isFinite(date) ? Math.max(0, date - now) : undefined;
+}
+
+/** Exponential backoff with jitter (half to full of 500ms * 2^attempt, at most 8s); a server's Retry-After wins when longer, capped at 60s. */
+export function retryDelayMs(attempt, retryAfterMs, random = Math.random) {
+    const base = Math.min(8000, 500 * 2 ** attempt);
+    const jittered = Math.round(base / 2 + random() * (base / 2));
+    return retryAfterMs === undefined ? jittered : Math.max(jittered, Math.min(MAX_RETRY_AFTER_MS, retryAfterMs));
 }
 
 function redact(text, secret) {
@@ -712,7 +773,7 @@ export async function chooseReflection({ prompt, model, baseUrl, apiKey, fetchIm
     }
 }
 
-async function complete({ baseUrl, apiKey, body, fetchImpl, signal, requestTimeoutMs, maxRetries = 3 }) {
+async function complete({ baseUrl, apiKey, body, fetchImpl, signal, requestTimeoutMs, maxRetries = 3, sleepImpl = sleep }) {
     let lastError;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
         if (signal?.aborted) throw new ModelApiError('cancelled');
@@ -726,15 +787,49 @@ async function complete({ baseUrl, apiKey, body, fetchImpl, signal, requestTimeo
             });
             if (response.ok) return parseModelResponse(await response.text());
             const text = await response.text().catch(() => '');
-            throw new ModelApiError(`The model API answered ${response.status} for model "${body.model}": ${scrub(text, apiKey)}${modelHint(response.status, text)}`, RETRYABLE.has(response.status));
+            throw new ModelApiError(`The model API answered ${response.status} for model "${body.model}": ${scrub(text, apiKey)}${modelHint(response.status, text)}`, RETRYABLE.has(response.status), parseRetryAfter(response.headers?.get?.('retry-after')));
         } catch (error) {
             // Network failures and timeouts are worth retrying; an HTTP refusal only when it is a transient status.
             lastError = error instanceof ModelApiError ? error : new ModelApiError(`Cannot reach the model API: ${scrub(error?.cause?.code ?? error?.message, apiKey)}`, true);
             if (!lastError.retryable) throw lastError;
         }
-        if (attempt < maxRetries) await sleep(Math.min(8000, 500 * 2 ** attempt));
+        if (attempt < maxRetries) await sleepImpl(retryDelayMs(attempt, lastError.retryAfterMs));
     }
     throw lastError;
+}
+
+/**
+ * The same tools always leave in the same order, whatever the merge order was: a stable prefix is what prompt caches
+ * key on. Names are unique in practice; ties keep their relative order.
+ */
+export function stableDefinitions(definitions) {
+    return [...definitions].sort((left, right) => String(left?.function?.name ?? '').localeCompare(String(right?.function?.name ?? '')));
+}
+
+/**
+ * Optional cache-friendly layout: the system prompt carries a cache breakpoint (providers that support prompt caching,
+ * usually through a gateway), and the rest of the order is untouched. Nothing else is reordered or rewritten.
+ */
+export function cacheFriendlyMessages(messages, enabled = false) {
+    if (!enabled || messages[0]?.role !== 'system' || messages[0].cache_control) return messages;
+    messages[0] = { ...messages[0], cache_control: { type: 'ephemeral' } };
+    return messages;
+}
+
+// Read/search calls that do not touch the repo are safe to run together; results are still consumed in call order.
+const PARALLEL_SAFE = new Set(['read_file', 'read_many_files', 'list_files', 'search', 'find_files', 'outline', 'repo_map', 'find_symbol', 'find_references', 'project_commands', 'project_guidelines', 'git_status', 'git_diff', 'git_log', 'git_show', 'git_blame', 'diff_summary']);
+const PARALLEL_LIMIT = 4;
+
+/** Runs at most `limit` promises at once, preserving no result order (the caller maps results by index). */
+async function mapLimit(items, limit, worker) {
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (cursor < items.length) {
+            const index = cursor++;
+            await worker(items[index], index);
+        }
+    });
+    await Promise.all(workers);
 }
 
 /**
@@ -748,18 +843,269 @@ async function complete({ baseUrl, apiKey, body, fetchImpl, signal, requestTimeo
  * @param {{definitions: object[], call: (name: string, args: string) => Promise<{ok: boolean, output: string}>}} options.tools
  * @param {{usage?: (usage: {prompt: number, completion: number, total: number, requests: number}) => void, delta: (text: string) => void, reasoning?: (text: string) => void, toolStart: (id: string, name: string, input: string) => void, toolEnd: (id: string, ok: boolean, output: string) => void, questions?: (questions: string[]) => void}} options.emit
  */
-export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 60, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null }) {
+export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 60, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true }) {
+    // The task contract is optional. When supplied (explicitly or as an agent-contract fence in the prompt) an empty or
+    // unusable one rejects the run; a valid one is rendered into the user prompt and its structured checks become the
+    // success contract the loop evaluates at safe boundaries.
+    const taskContract = resolveTaskContract({ prompt, contract });
+    const promptWithContract = taskContract ? `${prompt}\n\n${renderTaskContract(taskContract)}` : prompt;
+    const contractStop = taskContract ? createContractStop(taskContract, { root: workspaceRoot }) : null;
+    const policy = toolPolicy ? (toolPolicy instanceof ToolPolicy ? toolPolicy : new ToolPolicy(toolPolicy)) : null;
+    const assumptions = new AssumptionLedger();
+    const questionConfig = questionBudget && typeof questionBudget === 'object' ? questionBudget : { limit: Number(questionBudget) };
+    const questionAllowance = new QuestionBudget({ limit: Number.isFinite(Number(questionConfig.limit)) ? Number(questionConfig.limit) : 3, used: questionConfig.used });
     // Fully autonomous: nobody answers, so the agent is not offered the question tool at all.
-    const definitions = [...tools.definitions, ...(autonomous ? [] : [REQUEST_INFORMATION]), ...(canRequestAccess ? [REQUEST_ACCESS] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), ...(canRequestContext ? [REQUEST_CONTEXT] : []), ...(typeof emit.present === 'function' ? [PRESENT] : []), ...sharingDefinitions({ canComment, canShare, emit }), ...environmentDefinitions({ canTestEnvironments, emit }), ...(explore?.tools ? [EXPLORE] : [])];
+    const definitions = stableDefinitions([...tools.definitions, ...(recordAssumptions ? [RECORD_ASSUMPTION] : []), ...(autonomous ? [] : [REQUEST_INFORMATION]), ...(canRequestAccess ? [REQUEST_ACCESS] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), ...(canRequestContext ? [REQUEST_CONTEXT] : []), ...(typeof emit.present === 'function' ? [PRESENT] : []), ...sharingDefinitions({ canComment, canShare, canReportParent, emit }), ...environmentDefinitions({ canTestEnvironments, emit }), ...(explore?.tools ? [EXPLORE] : [])]);
     const environmentSent = {};
-    const messages = [
+    let messages = [
         { role: 'system', content: system },
-        { role: 'user', content: prompt },
+        { role: 'user', content: promptWithContract },
     ];
     // Tokens used so far in this turn, reported after every model call so the session shows them live.
     const used = { prompt: 0, completion: 0, total: 0, requests: 0 };
-    for (let step = 1; step <= maxSteps; step++) {
+    const notice = (payload) => { if (typeof emit.notice === 'function') emit.notice(payload); };
+    const now = typeof clock === 'function' ? clock : deterministic ? () => Date.parse('2024-01-01T00:00:00.000Z') : Date.now;
+    // Deterministic runs freeze the clock, temperature and seed; providers that do not support a field ignore it.
+    const ask = async (body) => {
+        const wire = deterministic ? { ...body, temperature: 0, seed } : body;
+        if (cassette) {
+            const replayed = cassette.replayModel(wire);
+            if (replayed) return replayed;
+        }
+        const result = await complete({ baseUrl, apiKey, fetchImpl, signal, requestTimeoutMs, maxRetries, sleepImpl, body: wire });
+        if (cassette) await cassette.recordModel(wire, result);
+        return result;
+    };
+    const countUsage = (result) => {
+        used.requests += 1;
+        const usage = normalizeUsage(result?.usage);
+        if (usage) {
+            used.prompt += usage.prompt;
+            used.completion += usage.completion;
+            used.total += usage.total;
+            if (typeof emit.usage === 'function') emit.usage({ ...used });
+        }
+    };
+    const stuck = new StuckDetector();
+    const pending = [];
+    const readCache = new Map();
+    const changed = new Set();
+    const decisions = [];
+    const carriedSources = { tools: new Set(), references: new Set() };
+    const retryConfig = toolRetry ?? readToolRetryConfig();
+    const success = (value) => value === true || value?.satisfied === true;
+    const stopInput = contractStop
+        ? {
+            ...(stop ?? {}),
+            successContract: stop?.successContract
+                ? async (state) => success(await stop.successContract(state)) || success(await contractStop(state))
+                : contractStop,
+        }
+        : stop;
+    const stopController = stopInput ? new StopController({ ...stopInput, clock: now }) : null;
+    const phaseBudget = budgets ? new PhaseBudget(budgets) : null;
+    const checkpoint = checkpointDir ? new CheckpointStore(checkpointDir, { secrets: [apiKey].filter(Boolean), now }) : null;
+    let changeCalls = 0;
+    let ranCommand = false;
+    let selfChecked = false;
+    let lastTodos = null;
+    let summarisedAt = -1;
+    let currentPhase = null;
+    let recoveryLeft = recovery ? Math.max(1, recovery.attempts ?? 2) : 0;
+    let planningExpected = false;
+    const elapsed = () => now() - (stopController?.startedAt ?? now());
+
+    // Resume only from a validated snapshot; a dangling tool-call message means that step is asked again.
+    let startStep = 1;
+    if (checkpoint && resume) {
+        let restored = null;
+        try { restored = prepareResume(await checkpoint.load()); } catch { restored = null; }
+        if (restored) {
+            messages = restored.messages;
+            startStep = Math.min(maxSteps, restored.restart ? restored.step : restored.step + 1);
+            Object.assign(used, restored.used);
+            for (const path of restored.changed) changed.add(path);
+            decisions.push(...restored.decisions);
+            notice({ kind: 'resumed', step: startStep, restart: Boolean(restored.restart), changed: restored.changed.length });
+        }
+    }
+
+    const changedSection = async () => {
+        if (typeof changedFiles !== 'function') return '';
+        try { return changedFilesSection(await changedFiles()); } catch { return ''; }
+    };
+    // Everything the platform appends to the model's answer, in a stable order. Empty sections are empty strings, so a
+    // plain run's output is byte-for-byte what it always was.
+    const platformSections = async () => `${assumptions.section()}${policy?.section() ?? ''}${contractStop?.section() ?? ''}${await changedSection()}`;
+    const snapshot = async (step, phase = null) => {
+        if (!checkpoint) return;
+        try {
+            await checkpoint.save(buildCheckpoint({
+                step,
+                messages,
+                used,
+                changed: [...changed],
+                decisions,
+                phase,
+                model,
+                task: prompt,
+                budgets: { maxSteps, step, phase, tokens: used.total, elapsedMs: elapsed() },
+            }));
+        } catch (error) {
+            notice({ kind: 'checkpoint_failed', text: String(error?.message ?? error).slice(0, 300), step });
+        }
+    };
+    // A stop still tells the people following the run where it stopped; the structured reason is the contract.
+    const finishStop = async (reason, step) => {
+        const last = [...messages].reverse().find((message) => message.role === 'assistant' && typeof message.content === 'string' && message.content.trim());
+        const heading = `> Stopped early (${reason.reason}): ${reason.detail}.`;
+        const summary = `${heading}\n\n${last?.content?.trim() ?? ''}`.trim() + (await platformSections());
+        emit.delta(summary);
+        await snapshot(step, currentPhase);
+        return { summary, steps: step, stopped: { reason: reason.reason, detail: reason.detail, atStep: step }, ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}) };
+    };
+
+    // Model/tool replay goes through the cassette; a live tool call is retried only under the read/search policy and a
+    // bounded fallback. Every fallback is visible in the policy audit.
+    const liveTool = async (name, rawArguments, step = null) => {
+        const result = await callToolWithPolicy(tools, name, rawArguments, { config: retryConfig, sleepImpl });
+        if (result.fallbackUsed) policy?.noteFallback(name, result.fallbackName, step, `after ${result.attempts} attempt${result.attempts === 1 ? '' : 's'}`);
+        return result.outcome;
+    };
+    const runTool = async (name, rawArguments, step = null) => {
+        if (cassette) {
+            const replayed = cassette.replayTool(name, rawArguments);
+            if (replayed) return replayed;
+        }
+        const outcome = await liveTool(name, rawArguments, step);
+        if (cassette) await cassette.recordTool(name, rawArguments, outcome);
+        return outcome;
+    };
+
+    /** The tool-policy gate before dispatch: returns true when the call was refused (and already answered). */
+    const refusedByPolicy = (id, name, args, step) => {
+        if (!policy) return false;
+        const verdict = policy.check({ tool: name, args, step });
+        if (verdict.allowed) return false;
+        const output = `ERROR: ${verdict.output}`;
+        emit.toolEnd(id, false, verdict.output);
+        messages.push({ role: 'tool', tool_call_id: id, content: output });
+        notice({ kind: 'tool_policy', tool: verdict.canonical, action: 'denied', text: verdict.output, step });
+        return true;
+    };
+
+    // Shared tail of every ordinary tool call, in call order even when the calls themselves ran in parallel.
+    const finishGeneric = (id, name, checked, outcome, step) => {
+        const canonical = canonicalToolName(name);
+        let output = outcome.output;
+        if (outcome.ok && canonical === 'read_file') {
+            // The same read of unchanged content costs a line, not the whole file again (unless compaction removed the first one).
+            const key = `${name}:${JSON.stringify(Object.entries(checked.args).sort())}`;
+            const hash = createHash('sha1').update(String(outcome.output)).digest('hex');
+            const prior = readCache.get(key);
+            if (prior?.hash === hash) output = `[unchanged since your last read at step ${prior.step} (${String(outcome.output).length} chars, same content): use that earlier output instead of reading it again]`;
+            else readCache.set(key, { step, hash, id });
+        }
+        const changedBefore = changed.size;
+        if (canonical === 'run_command' || canonical === 'run_tests') ranCommand = true;
+        if (outcome.ok && canonical === 'todo_write') lastTodos = checked.args.todos ?? checked.args.todoList ?? lastTodos;
+        if (outcome.ok && WRITE_TOOLS.includes(canonical)) {
+            changeCalls += 1;
+            const paths = ['path', 'file_path', 'filePath', 'to', 'from'].map((key) => checked.args[key]).filter((value) => typeof value === 'string' && value);
+            for (const path of paths.length ? paths : [`${canonical}#${changeCalls}`]) changed.add(path);
+            stuck.reset(); // the work changed: running the same command again is legitimate
+        }
+        // A tool may ask for a card to be shown (the plan); the controller validates it like any other.
+        if (outcome.ok && outcome.card && typeof emit.present === 'function') emit.present(outcome.card);
+        emit.toolEnd(id, outcome.ok, clip(redact(output, apiKey), 4000));
+        messages.push({ role: 'tool', tool_call_id: id, content: outcome.ok ? output : `ERROR: ${output}` });
+        return {
+            productive: changed.size > changedBefore || (outcome.ok && !READ_TOOLS.has(canonical)),
+            needsApproval: outcome.needsApproval === true || /needs[_-]?approval/i.test(String(output)),
+        };
+    };
+
+    // A stuck nudge either stays the single line it always was, or (with recovery on) adds one strategy-change note and
+    // asks for a plan on the next turn. The attempt count is bounded.
+    const noteStuck = (nudge) => {
+        if (!nudge) return;
+        pending.push(nudge);
+        if (!recoveryLeft) return;
+        recoveryLeft -= 1;
+        planningExpected = true;
+        pending.push({ kind: 'loop_recovery', text: 'Stop repeating that. Before the next tool call, write a short plan (no tool call) saying what you will do differently and how you will verify it; then take one concrete verification step.' });
+    };
+
+    // Context management: stub the oldest tool results first, then summarise the oldest third. Emits one notice per compaction.
+    const manageContext = async () => {
+        const before = estimateTokens(messages);
+        if (before <= contextBudgetTokens) return;
+        const ids = stubOldToolResults(messages, { budgetTokens: contextBudgetTokens });
+        for (const [key, entry] of readCache) if (ids.includes(entry.id)) readCache.delete(key);
+        let summarised = false;
+        let summary = '';
+        if (estimateTokens(messages) > contextBudgetTokens && messages.length >= summarisedAt + 6) {
+            const span = oldestSpan(messages);
+            if (span) {
+                const slice = messages.slice(span.start, span.end);
+                const fresh = spanSources(slice);
+                // Citations already carried by an earlier summary stay: compaction never loses its sources.
+                for (const tool of fresh.tools) carriedSources.tools.add(tool);
+                for (const reference of fresh.references) carriedSources.references.add(reference);
+                const sources = { tools: [...carriedSources.tools].slice(-30), references: [...carriedSources.references].slice(-40) };
+                try {
+                    const result = await ask({ model, stream: false, messages: [{ role: 'system', content: PROGRESS_SYSTEM }, { role: 'user', content: renderTranscript(slice) }], ...generationBody({ temperature: generation.temperature, maxTokens: 900 }) });
+                    countUsage(result);
+                    summary = String(result?.choices?.[0]?.message?.content ?? '').trim();
+                } catch (error) {
+                    if (signal?.aborted) throw error;
+                }
+                if (!summary) summary = mechanicalDigest(slice);
+                summary = redact(summary, apiKey);
+                // The tool and file names survive even if the summariser forgot them: citations are not optional.
+                applySummary(messages, span, progressNote(summary, lastTodos, sources));
+                readCache.clear();
+                summarised = true;
+                summarisedAt = messages.length;
+            }
+        }
+        if (ids.length || summarised) notice({ kind: 'context_compacted', stubbed: ids.length, summarised, tokensBefore: before, tokensAfter: estimateTokens(messages), ...(summarised ? { summary: clip(summary, 1500) } : {}) });
+    };
+
+    for (let step = startStep; step <= maxSteps; step++) {
+        // Steering arrives at a step boundary, never in the middle of a tool batch.
+        if (steering && typeof steering.drain === 'function') {
+            let incoming = [];
+            try { incoming = await steering.drain(); } catch { incoming = []; }
+            for (const item of incoming) {
+                messages.push({ role: 'user', content: steeringNote(item, step) });
+                notice({ kind: 'steering', text: item.text, source: item.source, step });
+            }
+        }
+        // Budgets and per-phase limits end cleanly, with a reason, before spending another model call.
+        const budgetStop = stopController?.budgetReason({ step, maxSteps, used, elapsedMs: elapsed() });
+        if (budgetStop) return finishStop(budgetStop, Math.max(1, step - 1));
+        if (phaseBudget) {
+            const tracked = phaseBudget.track({ step, used, elapsedMs: elapsed() });
+            if (tracked.phase && currentPhase !== tracked.phase.name) {
+                currentPhase = tracked.phase.name;
+                notice({ kind: 'phase_changed', phase: currentPhase, step });
+            }
+            if (tracked.reason) {
+                const extended = phaseBudget.extend(tracked.phase.name);
+                notice({ kind: extended ? 'budget_extension' : 'budget_exhausted', phase: tracked.phase.name, reason: tracked.reason, step });
+                if (!extended) return finishStop({ reason: 'budget', detail: `the ${tracked.phase.name} phase ran out of ${tracked.reason}` }, Math.max(1, step - 1));
+            }
+        }
+        cacheFriendlyMessages(messages, cacheLayout);
+        await manageContext();
         compact(messages);
+        const budget = budgetNote(step, maxSteps);
+        if (budget) pending.push(budget);
+        for (const note of pending.splice(0)) {
+            messages.push({ role: 'user', content: `[platform note] ${note.text}` });
+            notice({ kind: note.kind, text: note.text, step });
+        }
         // The last step is a wrap-up: no tools, and the model is told it is out of steps, so a long job ends with a summary of
         // what was done and what is left instead of an error that throws the work away.
         const lastStep = step === maxSteps && maxSteps > 1;
@@ -769,25 +1115,16 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 content: 'You are out of steps. Do not call any more tools. Write your final summary now: what is done, what is not done and where you stopped, and anything a reviewer must check. Be honest that the work is unfinished.',
             });
         }
-        const result = await complete({
-            baseUrl,
-            apiKey,
-            fetchImpl,
-            signal,
-            requestTimeoutMs,
-            maxRetries,
-            body: { ...generationBody(generation), ...(lastStep ? { model, messages, stream: false } : { model, messages, tools: definitions, tool_choice: 'auto', stream: false }) },
-        });
+        const result = await ask({ ...generationBody(generation), ...(lastStep ? { model, messages, stream: false } : { model, messages, tools: definitions, tool_choice: 'auto', stream: false }) });
         const message = result?.choices?.[0]?.message;
         if (!message) throw new ModelApiError('The model API returned no message');
-        used.requests += 1;
-        const usage = normalizeUsage(result?.usage);
-        if (usage) {
-            used.prompt += usage.prompt;
-            used.completion += usage.completion;
-            used.total += usage.total;
-            if (typeof emit.usage === 'function') emit.usage({ ...used });
+        countUsage(result);
+        if (typeof message.content === 'string' && message.content.trim()) {
+            decisions.push(message.content.trim().slice(0, 600));
+            if (decisions.length > 20) decisions.shift();
         }
+        // After the model call: a crash during the tool batch resumes this step (the dangling call is asked again).
+        await snapshot(step, currentPhase);
 
         const reasoning = typeof message.reasoning_content === 'string' ? message.reasoning_content
             : typeof message.reasoning === 'string' ? message.reasoning : '';
@@ -796,21 +1133,118 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         }
 
         const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+        // A recovery plan is for one response only: if the model went back to tools, the next text is a normal answer.
+        if (calls.length) planningExpected = false;
         if (!calls.length) {
             const text = typeof message.content === 'string' ? message.content.trim() : '';
             if (!text) throw new ModelApiError('The model finished without an answer');
-            const summary = lastStep ? `> Ran out of its step budget (${maxSteps} steps): this is the state it stopped in.\n\n${text}` : text;
+            // Recovery asked for a plan: it is a step in the run, not the final answer.
+            if (planningExpected && !lastStep) {
+                planningExpected = false;
+                messages.push({ role: 'assistant', content: text }, { role: 'user', content: '[platform note] Plan received. Execute the smallest concrete verification step now, then report what changed.' });
+                notice({ kind: 'recovery_plan', text: clip(text, 800), step });
+                await snapshot(step, currentPhase);
+                continue;
+            }
+            // Changed some files and never ran anything: ask once for tests (or the reason there are none) before accepting the answer.
+            if (!lastStep && selfCheck && !selfChecked && changed.size && !ranCommand) {
+                selfChecked = true;
+                const files = changed.size;
+                const reminder = `You changed ${files} file${files === 1 ? '' : 's'} and ran nothing: run the project's tests (project_commands shows how, run_tests runs them) or say why you cannot, then give your final answer.`;
+                messages.push({ role: 'assistant', content: text }, { role: 'user', content: `[platform note] ${reminder}` });
+                notice({ kind: 'self_check', files, text: reminder, step });
+                continue;
+            }
+            const summary = (lastStep ? `> Ran out of its step budget (${maxSteps} steps): this is the state it stopped in.\n\n${text}` : text) + (await platformSections());
             emit.delta(summary);
-            return { summary, steps: step, ...(lastStep ? { budgetExhausted: true } : {}) };
+            return { summary, steps: step, ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}), ...(lastStep ? { budgetExhausted: true, ...(stopController ? { stopped: { reason: 'budget', detail: `the ${maxSteps}-step budget is exhausted`, atStep: step } } : {}) } : {}) };
         }
         // Asked for tools on the wrap-up turn: they are not run, and the run ends as it always did.
         if (lastStep) break;
 
         messages.push({ role: 'assistant', content: message.content ?? null, tool_calls: calls });
-        for (const call of calls) {
-            const id = String(call.id ?? `call-${step}`);
+        // Independent reads/searches in one model response run together (bounded); their results are still consumed in
+        // call order below, so the transcript and the model's view are unchanged.
+        const parallel = new Map();
+        if (parallelTools && calls.length > 1) {
+            const candidates = [];
+            for (const [callIndex, call] of calls.entries()) {
+                const name = String(call.function?.name ?? '');
+                if (!PARALLEL_SAFE.has(canonicalToolName(name))) continue;
+                const checked = checkArguments(call.function?.arguments, name || 'the tool');
+                if (checked.error) continue;
+                const verdict = policy ? policy.check({ tool: name, args: checked.args, step }) : { allowed: true };
+                candidates.push({ callIndex, call, name, checked, policyVerdict: verdict });
+            }
+            if (candidates.length > 1) {
+                const pendingRuns = [];
+                for (const candidate of candidates) {
+                    const id = String(candidate.call.id ?? `call-${step}-${candidate.callIndex}`);
+                    emit.toolStart(id, candidate.name, clip(redact(candidate.call.function?.arguments, apiKey), 2000));
+                    if (!candidate.policyVerdict.allowed) {
+                        parallel.set(candidate.callIndex, { id, name: candidate.name, checked: candidate.checked, outcome: { ok: false, output: candidate.policyVerdict.output } });
+                        continue;
+                    }
+                    // Cassette entries are consumed and written in call order, whatever the wall-clock completion order.
+                    const replayed = cassette ? cassette.replayTool(candidate.name, candidate.call.function?.arguments) : null;
+                    if (replayed) parallel.set(candidate.callIndex, { id, name: candidate.name, checked: candidate.checked, outcome: replayed });
+                    else pendingRuns.push({ ...candidate, id });
+                }
+                await mapLimit(pendingRuns, PARALLEL_LIMIT, async ({ callIndex, call, name, checked, id }) => {
+                    const outcome = await liveTool(name, call.function?.arguments, step);
+                    parallel.set(callIndex, { id, name, checked, outcome });
+                });
+                if (cassette && cassette.mode === 'record') {
+                    for (const candidate of pendingRuns) await cassette.recordTool(candidate.name, candidate.call.function?.arguments, parallel.get(candidate.callIndex).outcome);
+                }
+            }
+        }
+        let batchProductive = false;
+        let batchNeedsApproval = false;
+        for (const [callIndex, call] of calls.entries()) {
+            const id = String(call.id ?? `call-${step}-${callIndex}`);
             const name = String(call.function?.name ?? '');
+            if (parallel.has(callIndex)) {
+                const { checked, outcome } = parallel.get(callIndex);
+                const result = finishGeneric(id, name, checked, outcome, step);
+                batchProductive = batchProductive || result.productive;
+                batchNeedsApproval = batchNeedsApproval || result.needsApproval;
+                const nudge = stuck.record(name, call.function?.arguments, outcome.ok, outcome.output);
+                noteStuck(nudge);
+                continue;
+            }
             emit.toolStart(id, name, clip(redact(call.function?.arguments, apiKey), 2000));
+            // Malformed arguments (often a reply cut off mid-JSON) are an error the model can fix, never a crash or a silent {}.
+            const checked = checkArguments(call.function?.arguments, name || 'the tool');
+            if (checked.error) {
+                emit.toolEnd(id, false, checked.error);
+                messages.push({ role: 'tool', tool_call_id: id, content: checked.error });
+                const nudge = stuck.record(name, call.function?.arguments, false, checked.error);
+                noteStuck(nudge);
+                continue;
+            }
+            // Policy enforcement happens before any special loop tool or dispatcher sees the call.
+            if (refusedByPolicy(id, name, checked.args, step)) continue;
+            if (name === 'record_assumption') {
+                const { assumption, error } = buildAssumption(parseArguments(call.function?.arguments));
+                if (error) {
+                    const problem = `ERROR: ${error}`;
+                    emit.toolEnd(id, false, problem);
+                    messages.push({ role: 'tool', tool_call_id: id, content: problem });
+                    continue;
+                }
+                const recorded = assumptions.record(assumption);
+                if (!recorded) {
+                    const problem = `ERROR: the assumption ledger is full (${assumptions.limit}); keep the list short and continue`;
+                    emit.toolEnd(id, false, problem);
+                    messages.push({ role: 'tool', tool_call_id: id, content: problem });
+                    continue;
+                }
+                emit.toolEnd(id, true, `Recorded assumption: ${recorded.statement}`);
+                notice({ kind: 'assumption_recorded', text: recorded.statement, confidence: recorded.confidence, step });
+                messages.push({ role: 'tool', tool_call_id: id, content: 'Recorded; it will be shown to the reviewer in the final summary. Continue with the task.' });
+                continue;
+            }
             if (name === 'request_access' && canRequestAccess) {
                 const { count, summary } = buildAccessRequest(parseArguments(call.function?.arguments));
                 if (!count) {
@@ -906,10 +1340,21 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                     messages.push({ role: 'tool', tool_call_id: id, content: problem });
                     continue;
                 }
+                const allowance = questionAllowance.take();
+                if (!allowance.allowed) {
+                    // The cap is a hard stop on asking. Force a recorded assumption so the decision is visible to the reviewer.
+                    const statement = `Proceeding without an answer to: ${questions[0]}`;
+                    const recorded = assumptions.record({ statement: statement.slice(0, 600), reason: 'clarifying-question budget exhausted', confidence: 'low', source: 'question_budget' });
+                    const problem = `ERROR: the clarifying-question budget is exhausted (${allowance.limit} asked this run). An assumption was recorded for the reviewer: "${statement.slice(0, 200)}". Decide with the most reasonable assumption, call record_assumption if you need to change it, and continue without asking.`;
+                    emit.toolEnd(id, false, problem);
+                    messages.push({ role: 'tool', tool_call_id: id, content: problem });
+                    notice({ kind: 'question_budget_exhausted', used: allowance.used, limit: allowance.limit, assumption: recorded?.statement ?? statement, step });
+                    continue;
+                }
                 // The loop answers for the requester: no dispatcher, no final text, the turn ends on the questions.
-                emit.toolEnd(id, true, 'Asked the requester for information.');
+                emit.toolEnd(id, true, `Asked the requester for information (${allowance.used}/${allowance.limit}).`);
                 if (typeof emit.questions === 'function') emit.questions(questions, form);
-                return { summary: '', steps: step, questions, form };
+                return { summary: '', steps: step, questions, form, questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit }, ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}) };
             }
             if (name === 'explore' && explore?.tools) {
                 const question = String(parseArguments(call.function?.arguments).question ?? '').trim();
@@ -924,11 +1369,12 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 try {
                     const sub = await runAgent({
                         prompt: question.slice(0, 4000),
-                        model, baseUrl, apiKey, fetchImpl, signal, requestTimeoutMs, maxRetries, generation,
+                        model, baseUrl, apiKey, fetchImpl, signal, requestTimeoutMs, maxRetries, generation, sleepImpl,
                         system: EXPLORE_SYSTEM,
                         tools: explore.tools,
                         reflection: 'off',
                         autonomous: true,
+                        recordAssumptions: false,
                         // No `explore` here: the explorer cannot start explorers.
                         maxSteps: Math.max(3, explore.steps ?? DEFAULT_EXPLORE_STEPS),
                         emit: {
@@ -948,11 +1394,29 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 messages.push({ role: 'tool', tool_call_id: id, content: outcome.ok ? outcome.output : `ERROR: ${outcome.output}` });
                 continue;
             }
-            const outcome = await tools.call(name, call.function?.arguments);
-            // A tool may ask for a card to be shown (the plan); the controller validates it like any other.
-            if (outcome.ok && outcome.card && typeof emit.present === 'function') emit.present(outcome.card);
-            emit.toolEnd(id, outcome.ok, clip(redact(outcome.output, apiKey), 4000));
-            messages.push({ role: 'tool', tool_call_id: id, content: outcome.ok ? outcome.output : `ERROR: ${outcome.output}` });
+            const outcome = await runTool(name, call.function?.arguments, step);
+            const finished = finishGeneric(id, name, checked, outcome, step);
+            batchProductive = batchProductive || finished.productive;
+            batchNeedsApproval = batchNeedsApproval || finished.needsApproval;
+            const nudge = stuck.record(name, call.function?.arguments, outcome.ok, outcome.output);
+            noteStuck(nudge);
+        }
+        // The batch is durable before the loop spends another model call.
+        await snapshot(step, currentPhase);
+        // Success, no-progress and approval are checked only at this safe boundary.
+        if (stopController) {
+            const success = await stopController.successReason({ step, messages, changed: [...changed], used });
+            if (success) return finishStop(success, step);
+            stopController.noteProgress(batchProductive);
+            const escalation = stopController.progressEscalation();
+            if (escalation) {
+                pending.push(escalation);
+                notice({ kind: escalation.kind, text: escalation.text, step });
+            }
+            const progress = stopController.progressReason();
+            if (progress) return finishStop(progress, step);
+            const approval = await stopController.approvalReason({ step, messages, needsApproval: batchNeedsApproval, used });
+            if (approval) return finishStop(approval, step);
         }
     }
     throw new ModelApiError(`The agent used all ${maxSteps} steps without finishing`);

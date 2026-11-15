@@ -411,6 +411,93 @@ export interface ResolvedUrl {
  * browser routes the platform redirects to, sign-in. What it can be used for is declared in its manifest
  * (`provides`) and implemented by the matching facet.
  */
+export interface PlatformOperationsOverview {
+    repository: string;
+    actions: Array<{ id: number; name: string; status: string; conclusion: string | null; url: string | null; createdAt: string; /** Which try of the run this row is (GitHub `run_attempt`, 1 for the first). */ attempt: number }>;
+    deployments: Array<{ id: number; environment: string; ref: string; state: string; url: string | null; createdAt: string }>;
+    releases: Array<{ tag: string; name: string; publishedAt: string | null; url: string }>;
+    security: { dependabot: number | null; codeScanning: number | null; secretScanning: number | null; notes: string[]; dependabotAlerts: Array<{ number: number; packageName: string; severity: string; summary: string; url: string | null }>; codeScanningAlerts: Array<{ number: number; rule: string; severity: string; description: string; url: string | null }>; secretScanningAlerts: Array<{ number: number; secretType: string; validity: string; url: string | null }> };
+}
+
+/** One job of an Actions workflow run, with the status of each of its steps. */
+export interface PlatformWorkflowJob {
+    id: number;
+    name: string;
+    status: string;
+    conclusion: string | null;
+    startedAt: string | null;
+    completedAt: string | null;
+    url: string | null;
+    steps: Array<{ number: number; name: string; status: string; conclusion: string | null }>;
+}
+
+/** One check run on a ref (a commit, a branch, or a pull request's head). */
+export interface PlatformCheckRun {
+    name: string;
+    /** `queued`, `in_progress` or `completed`. */
+    state: string;
+    conclusion: string | null;
+    url: string | null;
+    summary: string | null;
+}
+
+/** One review submitted on a pull request. */
+export interface PlatformPullRequestReview {
+    /** The pull request the review belongs to. */
+    number: number;
+    title: string;
+    author: string;
+    /** The host's vocabulary (`APPROVED`, `CHANGES_REQUESTED`, `COMMENTED`...). */
+    state: string;
+    submittedAt: string | null;
+    /** First few hundred characters of the review body. */
+    body: string;
+    url: string;
+}
+
+export interface PlatformDiscussion {
+    number: number;
+    title: string;
+    url: string;
+    category: string;
+    comments: number;
+    answered: boolean;
+    updatedAt: string;
+}
+
+/** Optional operational surfaces beyond issues/PRs (GitHub Actions, deployments, releases, security alerts, discussions). */
+export interface PlatformOperations {
+    /** Repository discussions, newest activity first. */
+    listDiscussions?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformDiscussion[]>;
+    /** Reply in a discussion as the bot. */
+    replyToDiscussion?(ctx: PluginContext, repositoryFullName: string, discussionNumber: number, body: string): Promise<void>;
+    /** Categories a new discussion can be filed under. */
+    discussionCategories?(ctx: PluginContext, repositoryFullName: string): Promise<Array<{ id: string; name: string }>>;
+    /** Start a discussion as the bot. */
+    createDiscussion?(ctx: PluginContext, repositoryFullName: string, input: { categoryId: string; title: string; body: string }): Promise<{ url: string }>;
+    overview(ctx: PluginContext, repositoryFullName: string): Promise<PlatformOperationsOverview>;
+    /** Re-run an Actions workflow run. */
+    rerunWorkflow?(ctx: PluginContext, repositoryFullName: string, runId: number): Promise<void>;
+    /** Re-run only the failed jobs of an Actions workflow run. */
+    rerunFailedWorkflow?(ctx: PluginContext, repositoryFullName: string, runId: number): Promise<void>;
+    /** Cancel an in-progress Actions workflow run. */
+    cancelWorkflow?(ctx: PluginContext, repositoryFullName: string, runId: number): Promise<void>;
+    /** Jobs and steps of one Actions workflow run, first page only. */
+    runJobs?(ctx: PluginContext, repositoryFullName: string, runId: number): Promise<PlatformWorkflowJob[]>;
+    /** Check runs on a ref (a branch, tag, commit SHA or `refs/pull/<n>/head`). */
+    listCheckRuns?(ctx: PluginContext, repositoryFullName: string, ref: string): Promise<PlatformCheckRun[]>;
+    /** Reviews of the most recently updated pull requests, newest pull request first. */
+    listPullRequestReviews?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformPullRequestReview[]>;
+    /** Add or remove one label on an issue or pull request. Needs the host's issues-write permission. */
+    setIssueLabel?(ctx: PluginContext, repositoryFullName: string, issueNumber: number, label: string, action: 'add' | 'remove'): Promise<void>;
+    /** Dismiss one Dependabot alert. The reason is the platform's accepted vocabulary. */
+    dismissDependabotAlert?(ctx: PluginContext, repositoryFullName: string, alertNumber: number, reason: string): Promise<void>;
+    /** Dismiss one code-scanning alert with the platform's accepted reason. */
+    dismissCodeScanningAlert?(ctx: PluginContext, repositoryFullName: string, alertNumber: number, reason: string): Promise<void>;
+    /** Resolve one secret-scanning alert with the platform's accepted resolution. */
+    resolveSecretScanningAlert?(ctx: PluginContext, repositoryFullName: string, alertNumber: number, resolution: string): Promise<void>;
+}
+
 export interface PlatformPlugin {
     readonly manifest: PluginManifest;
 
@@ -426,9 +513,11 @@ export interface PlatformPlugin {
     status(ctx: PluginContext): Promise<HostStatus>;
     /** Re-read installations, repositories and projects. Normally driven by webhooks, not by a button. */
     sync(ctx: PluginContext): Promise<SyncResult>;
+    /** Optional: operational surfaces (Actions, deployments, releases, security alerts) for one repository. */
+    operations?: PlatformOperations;
     checkBotName?(ctx: PluginContext, name: string): Promise<NameCheck>;
     /** `features` are optional capabilities the operator opted into (GitHub: `projects`). */
-    startRegistration?(ctx: PluginContext, input: { botName: string; features?: string[] }): Promise<RegistrationStart>;
+    startRegistration?(ctx: PluginContext, input: { botName: string; owner?: string; features?: string[] }): Promise<RegistrationStart>;
     /** Optional: connect a bot that already exists instead of creating one. */
     connect?: ExistingBotConnector;
     /** Optional: replace the credentials of the connected bot (a lost private key). */

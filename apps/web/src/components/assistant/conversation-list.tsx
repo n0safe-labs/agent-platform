@@ -4,7 +4,7 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@n0safe-labs/ui/components/shadcn/dropdown-menu';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { ConfirmDialog, Notice } from '@/components/app/kit';
-import { conversationTitle, filterConversations, groupConversations, scopeName } from '@/lib/assistant';
+import { conversationTitle, filterConversations, groupConversations, highlightTerms, scopeName } from '@/lib/assistant';
 import { relativeTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { AssistantConversation } from './cards/types';
@@ -26,6 +26,8 @@ interface RowProps {
     entry: AssistantConversation;
     active: boolean;
     editing: boolean;
+    /** What the person searched, so the match shows in the title. */
+    query: string;
     onOpen: () => void;
     onStartRename: () => void;
     onStopRename: () => void;
@@ -67,7 +69,7 @@ function RenameInput({ initial, onSave, onCancel }: { initial: string; onSave: (
     );
 }
 
-function Row({ entry, active, editing, onOpen, onStartRename, onStopRename, onRename, onPin, onExport, onDelete }: RowProps) {
+function Row({ entry, active, editing, query, onOpen, onStartRename, onStopRename, onRename, onPin, onExport, onDelete }: RowProps) {
     const project = scopeName(entry.scope);
     const title = conversationTitle(entry.title);
     const meta = (
@@ -104,7 +106,9 @@ function Row({ entry, active, editing, onOpen, onStartRename, onStopRename, onRe
                         {dot}
                         <span className="min-w-0 flex-1">
                             <span className="flex items-start gap-1.5">
-                                <span className="line-clamp-2 min-w-0 text-sm font-medium break-words">{title}</span>
+                                <span className="line-clamp-2 min-w-0 text-sm font-medium break-words">
+                                    {highlightTerms(title, query).map((part, index) => (part.match ? <mark key={index} className="rounded-sm bg-warning/25 px-0.5 text-foreground">{part.text}</mark> : part.text))}
+                                </span>
                                 {entry.pinned ? <PinIcon className="mt-1 size-3 shrink-0 text-muted-foreground" aria-label="Pinned" /> : null}
                             </span>
                             {meta}
@@ -135,14 +139,33 @@ function Row({ entry, active, editing, onOpen, onStartRename, onStopRename, onRe
 export function ConversationList({ list, loading, error, activeId, onOpen, onNew, onDelete, onRename, onPin, onExport }: ConversationListProps) {
     const [query, setQuery] = useState('');
     const [renaming, setRenaming] = useState<string | null>(null);
+    const search = useRef<HTMLInputElement>(null);
+    // The chat's own shortcuts: find a conversation, or start another, without leaving the keyboard.
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+            if (event.key.toLowerCase() === 'k' && !event.shiftKey) {
+                event.preventDefault();
+                search.current?.focus();
+                search.current?.select();
+            } else if (event.key.toLowerCase() === 'o' && event.shiftKey) {
+                event.preventDefault();
+                onNew();
+            }
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [onNew]);
     const shown = filterConversations(list, query);
     const { pinned, others } = groupConversations(shown);
+    const working = list.filter((entry) => entry.busy).length;
     const row = (entry: AssistantConversation) => (
         <Row
             key={entry.id}
             entry={entry}
             active={entry.id === activeId}
             editing={renaming === entry.id}
+            query={query}
             onOpen={() => onOpen(entry.id)}
             onStartRename={() => setRenaming(entry.id)}
             onStopRename={() => setRenaming(null)}
@@ -158,26 +181,34 @@ export function ConversationList({ list, loading, error, activeId, onOpen, onNew
                 <div className="flex items-center gap-2">
                     <span className="grid size-8 place-items-center rounded-lg bg-gradient-to-br from-primary/25 to-primary/5 text-primary ring-1 ring-primary/15"><SparklesIcon className="size-4" aria-hidden="true" /></span>
                     <h1 className="flex-1 text-base font-semibold tracking-tight">Assistant</h1>
+                    {working ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs text-info"><span className="size-1.5 animate-pulse rounded-full bg-current motion-reduce:animate-none" aria-hidden="true" />{working} working</span>
+                    ) : null}
                 </div>
-                <Button type="button" size="sm" onClick={onNew}><MessageSquarePlusIcon />New chat</Button>
-                {list.length > 4 || query ? (
-                    <div className="relative">
-                        <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-                        <input
-                            type="search"
-                            value={query}
-                            onChange={(event) => setQuery(event.target.value)}
-                            placeholder="Search conversations"
-                            aria-label="Search conversations"
-                            className="h-8 w-full rounded-md border bg-transparent pr-7 pl-8 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                        />
-                        {query ? (
-                            <button type="button" className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-muted" aria-label="Clear the search" onClick={() => setQuery('')}><XIcon className="size-3.5" /></button>
-                        ) : null}
-                    </div>
-                ) : null}
+                <Button type="button" size="sm" onClick={onNew} title="New chat (Ctrl+Shift+O)"><MessageSquarePlusIcon />New chat</Button>
+                <div className="relative">
+                    <SearchIcon className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    <input
+                        ref={search}
+                        type="search"
+                        value={query}
+                        onChange={(event) => setQuery(event.target.value)}
+                        onKeyDown={(event) => {
+                            if (event.key !== 'Escape') return;
+                            event.preventDefault();
+                            setQuery('');
+                            event.currentTarget.blur();
+                        }}
+                        placeholder="Search conversations  ( Ctrl+K )"
+                        aria-label="Search conversations"
+                        className="h-8 w-full rounded-md border bg-transparent pr-7 pl-8 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    />
+                    {query ? (
+                        <button type="button" className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-muted" aria-label="Clear the search" onClick={() => setQuery('')}><XIcon className="size-3.5" /></button>
+                    ) : null}
+                </div>
             </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-2">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 scrollbar-thin">
                 {loading ? (
                     <div className="grid gap-2 p-1" aria-busy="true"><Skeleton className="h-12" /><Skeleton className="h-12" /><Skeleton className="h-12" /></div>
                 ) : error ? (

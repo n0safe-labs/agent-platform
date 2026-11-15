@@ -94,6 +94,8 @@ export function toolLabel(name: string, args: Record<string, unknown>, phase: 'r
         case 'platform_stats': return `${done ? 'Read' : 'Reading'} the platform numbers for ${args.period === 'week' ? 'the week' : 'today'}`;
         case 'list_test_runs': return `${done ? 'Listed' : 'Listing'} test runs${str(args.environment, 40) ? ` on ${str(args.environment, 40)}` : ''}`;
         case 'list_knowledge_sources': return done ? 'Listed knowledge sources' : 'Listing knowledge sources';
+        case 'list_playbooks': return q ? `${done ? 'Listed' : 'Listing'} playbooks matching “${q}”` : done ? 'Listed playbooks' : 'Listing playbooks';
+        case 'run_playbook': return `${done ? 'Ran' : 'Running'} the playbook ${str(args.slug, 60) ?? ''}`.trim();
         case 'propose_action': return `${done ? 'Proposed' : 'Proposing'}: ${str(args.title, 80) ?? 'an action'}`;
         default: return `${done ? 'Ran' : 'Running'} ${name}`;
     }

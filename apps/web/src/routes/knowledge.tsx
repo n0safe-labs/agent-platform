@@ -6,9 +6,13 @@ import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@n0safe-labs/ui/components/shadcn/tabs';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { ConfirmDialog, EmptyState, Field, ListSkeleton, LoadingButton, Notice, PageHeader, Spinner, StatusBadge, SwitchField, TextField, toast } from '@/components/app/kit';
+import { ProjectNotes } from '@/components/knowledge/project-notes';
 import { SourceDialog, useKnowledgeProjects, type KnowledgePlugin, type KnowledgeSource } from '@/components/knowledge/source-dialog';
+import { ContextPanel } from '@/components/memory/context-panel';
+import { MemoryPanel } from '@/components/memory/memory-panel';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { relativeTime } from '@/lib/format';
@@ -32,6 +36,7 @@ function KnowledgePage() {
     });
     const projects = useKnowledgeProjects();
     const [dialog, setDialog] = useState<'new' | KnowledgeSource | null>(null);
+    const [tab, setTab] = useState('sources');
 
     const sources = overview.data?.sources ?? [];
     const plugins = overview.data?.plugins ?? [];
@@ -41,39 +46,58 @@ function KnowledgePage() {
         <div className="grid gap-6">
             <PageHeader
                 title="Knowledge"
-                description="Pages agents can search before they answer: your own notes, websites, and whatever a knowledge plugin connects."
-                actions={isAdmin ? <Button onClick={() => setDialog('new')}><PlusIcon />Add a source</Button> : null}
+                description="Pages agents can search before they answer, what the platform remembers between runs, and what a project's context is made of."
+                actions={isAdmin && tab === 'sources' ? <Button onClick={() => setDialog('new')}><PlusIcon />Add a source</Button> : null}
             />
-            <TrySearch ready={ready} />
-            {!ready || overview.isLoading ? (
-                <ListSkeleton rows={3} />
-            ) : overview.isError ? (
-                <Notice tone="err" title="Could not load the knowledge sources">
-                    {overview.error.message}
-                    <Button size="sm" variant="outline" className="ml-3" onClick={() => void overview.refetch()}>Retry</Button>
-                </Notice>
-            ) : !sources.length ? (
-                <EmptyState icon={<BookOpenIcon />} title="No knowledge yet" action={isAdmin ? <Button onClick={() => setDialog('new')}><PlusIcon />Add the first source</Button> : undefined}>
-                    Write a few pages by hand, point at your documentation website, or connect a wiki with a plugin. Agents then search it while they work.
-                </EmptyState>
-            ) : (
-                groups.map((group) => (
-                    <section key={group.scope} className="grid gap-3">
-                        <div className="flex flex-wrap items-baseline gap-2">
-                            <h2 className="text-lg font-semibold tracking-tight">{scopeLabel(group.scope)}</h2>
-                            <span className="text-xs text-muted-foreground">{isGlobalScope(group.scope) ? 'Every project can read these' : `Project on ${scopePlatform(group.scope) ?? 'a platform'}`}</span>
-                        </div>
-                        <div className="grid gap-4 xl:grid-cols-2">
-                            {group.sources.map((source) => <SourceCard key={source.id} source={source} plugins={plugins} isAdmin={isAdmin} onEdit={() => setDialog(source)} />)}
-                        </div>
-                    </section>
-                ))
-            )}
-            {ready && !overview.isLoading && !plugins.some((plugin) => plugin.enabled) ? (
-                <Notice tone="info" title="No knowledge plugin is on">
-                    Plugins connect a wiki or an archive as a source. Install or turn one on under <Link to="/plugins" className="underline underline-offset-4">Integrations</Link>.
-                </Notice>
-            ) : null}
+            <Tabs value={tab} onValueChange={setTab}>
+                <TabsList>
+                    <TabsTrigger value="sources">Sources</TabsTrigger>
+                    <TabsTrigger value="notes">Project notes</TabsTrigger>
+                    <TabsTrigger value="memory">Memory</TabsTrigger>
+                    <TabsTrigger value="context">Context</TabsTrigger>
+                </TabsList>
+                <TabsContent value="sources" className="grid gap-6">
+                    <TrySearch ready={ready} />
+                    {!ready || overview.isLoading ? (
+                        <ListSkeleton rows={3} />
+                    ) : overview.isError ? (
+                        <Notice tone="err" title="Could not load the knowledge sources">
+                            {overview.error.message}
+                            <Button size="sm" variant="outline" className="ml-3" onClick={() => void overview.refetch()}>Retry</Button>
+                        </Notice>
+                    ) : !sources.length ? (
+                        <EmptyState icon={<BookOpenIcon />} title="No knowledge yet" action={isAdmin ? <Button onClick={() => setDialog('new')}><PlusIcon />Add the first source</Button> : undefined}>
+                            Write a few pages by hand, point at your documentation website, or connect a wiki with a plugin. Agents then search it while they work.
+                        </EmptyState>
+                    ) : (
+                        groups.map((group) => (
+                            <section key={group.scope} className="grid gap-3">
+                                <div className="flex flex-wrap items-baseline gap-2">
+                                    <h2 className="text-lg font-semibold tracking-tight">{scopeLabel(group.scope)}</h2>
+                                    <span className="text-xs text-muted-foreground">{isGlobalScope(group.scope) ? 'Every project can read these' : `Project on ${scopePlatform(group.scope) ?? 'a platform'}`}</span>
+                                </div>
+                                <div className="grid gap-4 xl:grid-cols-2">
+                                    {group.sources.map((source) => <SourceCard key={source.id} source={source} plugins={plugins} isAdmin={isAdmin} onEdit={() => setDialog(source)} />)}
+                                </div>
+                            </section>
+                        ))
+                    )}
+                    {ready && !overview.isLoading && !plugins.some((plugin) => plugin.enabled) ? (
+                        <Notice tone="info" title="No knowledge plugin is on">
+                            Plugins connect a wiki or an archive as a source. Install or turn one on under <Link to="/plugins" className="underline underline-offset-4">Integrations</Link>.
+                        </Notice>
+                    ) : null}
+                </TabsContent>
+                <TabsContent value="notes">
+                    <ProjectNotes ready={ready} isAdmin={isAdmin} />
+                </TabsContent>
+                <TabsContent value="memory">
+                    <MemoryPanel ready={ready} isAdmin={isAdmin} />
+                </TabsContent>
+                <TabsContent value="context">
+                    <ContextPanel ready={ready} />
+                </TabsContent>
+            </Tabs>
             {dialog ? <SourceDialog source={dialog === 'new' ? null : dialog} plugins={plugins} projects={projects} onClose={() => setDialog(null)} /> : null}
         </div>
     );

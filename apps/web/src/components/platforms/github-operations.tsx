@@ -1,0 +1,458 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
+import { ActivityIcon, ChevronDownIcon, ChevronRightIcon, GitBranchIcon, GitPullRequestIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RocketIcon, RotateCwIcon, SearchIcon, ShieldAlertIcon, TagIcon } from 'lucide-react';
+import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
+import { Button } from '@n0safe-labs/ui/components/shadcn/button';
+import { Input } from '@n0safe-labs/ui/components/shadcn/input';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
+import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
+import { EmptyState, Field, LoadingButton, Notice, SelectField, StatusBadge, toast } from '@/components/app/kit';
+import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
+import { orpc } from '@/lib/api';
+import { relativeTime } from '@/lib/format';
+import type { HostStatus } from './types';
+
+/** Jobs and steps of one run: loaded lazily, only once the row is expanded. */
+function RunJobs({ repository, runId }: { repository: string; runId: number }) {
+    const query = useQuery({
+        ...orpc.codeHost.runJobs.queryOptions({ input: { platform: 'github', repositoryFullName: repository, runId } }),
+        staleTime: 30_000,
+        retry: false,
+    });
+    if (query.isLoading) return <Skeleton className="h-12" />;
+    if (query.isError) return <Notice tone="warn" title="Could not read the run jobs">{query.error.message}</Notice>;
+    if (!query.data) return <p className="text-xs text-muted-foreground">This platform does not expose the jobs of a run.</p>;
+    if (!query.data.jobs.length) return <p className="text-xs text-muted-foreground">No job reported for this run.</p>;
+    return (
+        <ul className="grid gap-1">
+            {query.data.jobs.map((job) => (
+                <li key={job.id} className="rounded-md border bg-muted/30 px-2.5 py-1.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge tone={stateTone(job.conclusion ?? job.status)}>{job.conclusion ?? job.status}</StatusBadge>
+                        <span className="min-w-0 flex-1 truncate">{job.name}</span>
+                        {job.url ? <a href={job.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">Open job</a> : null}
+                    </div>
+                    {job.steps.length ? (
+                        <ol className="mt-1 grid gap-0.5 border-l ps-2">
+                            {job.steps.map((step) => (
+                                <li key={step.number} className="flex items-center gap-2 text-muted-foreground">
+                                    <span className="tabular-nums">{step.number}.</span>
+                                    <span className="min-w-0 flex-1 truncate">{step.name}</span>
+                                    <StatusBadge tone={stateTone(step.conclusion ?? step.status)}>{step.conclusion ?? step.status}</StatusBadge>
+                                </li>
+                            ))}
+                        </ol>
+                    ) : null}
+                </li>
+            ))}
+        </ul>
+    );
+}
+
+const stateTone = (state: string | null): 'ok' | 'err' | 'warn' | 'plain' =>
+    state === 'success' ? 'ok' : state === 'failure' || state === 'timed_out' || state === 'cancelled' ? 'err' : state === 'skipped' ? 'plain' : 'warn';
+
+/** Optional GitHub surfaces, only when the App has the permissions for them. Failures are shown, never hidden. */
+export function GithubOperations({ status }: { status: HostStatus }) {
+    const isGithub = status.plugin.id === 'github';
+    const [repository, setRepository] = useState(status.repositories[0]?.fullName ?? '');
+    const [expandedRun, setExpandedRun] = useState<number | null>(null);
+    const [replyTarget, setReplyTarget] = useState<{ number: number; title: string } | null>(null);
+    const [replyBody, setReplyBody] = useState('');
+    const [composing, setComposing] = useState(false);
+    const [newTitle, setNewTitle] = useState('');
+    const [newBody, setNewBody] = useState('');
+    const [categoryId, setCategoryId] = useState('');
+    const [checkRef, setCheckRef] = useState(status.repositories[0]?.defaultBranch ?? '');
+    const [issueNumber, setIssueNumber] = useState('');
+    const [issueLabel, setIssueLabel] = useState('');
+    const [cancelTarget, setCancelTarget] = useState<{ id: number; name: string } | null>(null);
+    const queryClient = useQueryClient();
+    const navigate = useNavigate();
+    const operations = useQuery({
+        ...orpc.codeHost.operations.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
+        enabled: isGithub && Boolean(repository),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const checks = useQuery({
+        ...orpc.codeHost.checks.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository, ref: checkRef.trim() } }),
+        enabled: isGithub && Boolean(repository) && Boolean(checkRef.trim()),
+        staleTime: 30_000,
+        retry: false,
+    });
+    const reviews = useQuery({
+        ...orpc.codeHost.pullRequestReviews.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository, limit: 5 } }),
+        enabled: isGithub && Boolean(repository),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const labels = useQuery({
+        ...orpc.codeHost.labels.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
+        enabled: isGithub && Boolean(repository),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const dismiss = useMutation(
+        orpc.codeHost.dismissDependabotAlert.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the dismissal');
+                else toast.success('Dependabot alert dismissed');
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.operations.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const investigate = useMutation(
+        orpc.codeHost.investigateRun.mutationOptions({
+            onSuccess: (result) => {
+                toast.success(result.created ? 'Investigator job started' : 'This run already has an investigator job');
+                void navigate({ to: '/jobs/$jobId', params: { jobId: result.jobId } });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const discussions = useQuery({
+        ...orpc.codeHost.discussions.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
+        enabled: isGithub && Boolean(repository),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const categories = useQuery({
+        ...orpc.codeHost.discussionCategories.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
+        enabled: isGithub && composing && Boolean(repository),
+        retry: false,
+    });
+    const createDiscussion = useMutation(
+        orpc.codeHost.createDiscussion.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the discussion');
+                else {
+                    toast.success('Discussion started');
+                    setComposing(false);
+                    setNewTitle('');
+                    setNewBody('');
+                    setCategoryId('');
+                }
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.discussions.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const reply = useMutation(
+        orpc.codeHost.replyToDiscussion.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the reply');
+                else {
+                    toast.success('Reply posted');
+                    setReplyTarget(null);
+                    setReplyBody('');
+                }
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.discussions.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const resolveSecret = useMutation(
+        orpc.codeHost.resolveSecretScanningAlert.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the resolution');
+                else toast.success('Secret-scanning alert resolved');
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.operations.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const dismissCode = useMutation(
+        orpc.codeHost.dismissCodeScanningAlert.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the dismissal');
+                else toast.success('Code-scanning alert dismissed');
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.operations.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const act = useMutation(
+        orpc.codeHost.operationAction.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the action');
+                else {
+                    toast.success('GitHub accepted the action');
+                    setCancelTarget(null);
+                }
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.operations.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const labelAction = useMutation(
+        orpc.codeHost.issueLabel.mutationOptions({
+            onSuccess: (result, variables) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the label change');
+                else {
+                    toast.success(`Label ${variables.action === 'add' ? 'added' : 'removed'}`);
+                    setIssueNumber('');
+                    setIssueLabel('');
+                }
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.labels.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    if (!isGithub || !status.repositories.length) return null;
+    const data = operations.data;
+    const issueNumberValue = Number(issueNumber);
+    const canChangeLabel = Number.isInteger(issueNumberValue) && issueNumberValue > 0 && Boolean(issueLabel) && !labelAction.isPending;
+    return (
+        <Card>
+            <CardHeader>
+                <CardTitle>Operational surfaces</CardTitle>
+                <CardDescription>Actions, deployments, releases and security alerts reported by the App for one repository.</CardDescription>
+            </CardHeader>
+            <CardContent className="grid gap-4">
+                <SelectField label="Repository" value={repository} options={status.repositories.map((repo) => ({ value: repo.fullName, label: repo.fullName }))} onChange={setRepository} />
+                {operations.isLoading ? <Skeleton className="h-28" /> : operations.isError ? (
+                    <Notice tone="err" title="Could not read the repository operations">{operations.error.message}</Notice>
+                ) : !data ? (
+                    <EmptyState icon={<ActivityIcon />} title="Not available">This platform does not expose operational surfaces.</EmptyState>
+                ) : (
+                    <div className="grid gap-4 lg:grid-cols-2">
+                        <section className="grid gap-2">
+                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ActivityIcon className="size-3.5" />Actions</h3>
+                            {data.actions.length ? (
+                                <ul className="grid gap-1.5">
+                                    {data.actions.map((run) => (
+                                        <li key={run.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                                            <StatusBadge tone={run.conclusion === 'success' ? 'ok' : run.conclusion === 'failure' ? 'err' : 'info'}>{run.conclusion ?? run.status}</StatusBadge>
+                                            <Badge variant="outline" className="font-normal tabular-nums" title="Attempt">#{run.attempt}</Badge>
+                                            <span className="min-w-0 flex-1 truncate">{run.name}</span>
+                                            <Button size="icon-xs" variant="ghost" aria-expanded={expandedRun === run.id} aria-label={`${expandedRun === run.id ? 'Hide' : 'Show'} jobs of ${run.name}`} title="Jobs and steps" onClick={() => setExpandedRun(expandedRun === run.id ? null : run.id)}>{expandedRun === run.id ? <ChevronDownIcon /> : <ChevronRightIcon />}</Button>
+                                            {run.status === 'completed' ? (
+                                                <>
+                                                    <Button size="icon-xs" variant="ghost" aria-label={`Re-run ${run.name}`} title="Re-run all jobs" disabled={act.isPending} onClick={() => act.mutate({ platform: 'github', repositoryFullName: repository, action: 'rerun', runId: run.id })}><RocketIcon /></Button>
+                                                    {run.conclusion === 'failure' ? (
+                                                        <>
+                                                            <Button size="icon-xs" variant="ghost" aria-label={`Re-run failed jobs of ${run.name}`} title="Re-run failed jobs" disabled={act.isPending} onClick={() => act.mutate({ platform: 'github', repositoryFullName: repository, action: 'rerun_failed', runId: run.id })}><RotateCwIcon /></Button>
+                                                            <Button size="xs" variant="ghost" title="Start an investigator job for this run" disabled={investigate.isPending} onClick={() => investigate.mutate({ platform: 'github', repositoryFullName: repository, runId: run.id, name: run.name, ...(run.url ? { url: run.url } : {}) })}><SearchIcon />Investigate</Button>
+                                                        </>
+                                                    ) : null}
+                                                </>
+                                            ) : (
+                                                <Button size="icon-xs" variant="ghost" aria-label={`Cancel ${run.name}`} title="Cancel run" disabled={act.isPending} onClick={() => setCancelTarget({ id: run.id, name: run.name })}><ShieldAlertIcon /></Button>
+                                            )}
+                                            {run.url ? <a href={run.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a> : null}
+                                            {expandedRun === run.id ? <div className="basis-full"><RunJobs repository={repository} runId={run.id} /></div> : null}
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : <p className="text-sm text-muted-foreground">No workflow run visible{data.security.notes.some((note) => note.startsWith('Actions')) ? ' (permission missing)' : ''}.</p>}
+                        </section>
+                        <section className="grid gap-2">
+                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitBranchIcon className="size-3.5" />Deployments</h3>
+                            {data.deployments.length ? <ul className="grid gap-1.5">{data.deployments.map((deployment) => <li key={deployment.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm"><Badge variant="secondary" className="font-normal">{deployment.environment}</Badge><StatusBadge tone={deployment.state === 'success' ? 'ok' : deployment.state === 'failure' || deployment.state === 'error' ? 'err' : deployment.state === 'pending' || deployment.state === 'in_progress' ? 'info' : 'plain'}>{deployment.state}</StatusBadge><span className="min-w-0 flex-1 truncate font-mono text-xs">{deployment.ref}</span>{deployment.url ? <a href={deployment.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a> : null}<span className="text-xs text-muted-foreground">{relativeTime(deployment.createdAt)}</span></li>)}</ul> : <p className="text-sm text-muted-foreground">No deployment visible.</p>}
+                        </section>
+                        <section className="grid gap-2">
+                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><RocketIcon className="size-3.5" />Releases</h3>
+                            {data.releases.length ? <ul className="grid gap-1.5">{data.releases.map((release) => <li key={release.tag} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm"><Badge variant="outline" className="font-normal">{release.tag}</Badge><span className="min-w-0 flex-1 truncate">{release.name}</span><a href={release.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a></li>)}</ul> : <p className="text-sm text-muted-foreground">No release visible.</p>}
+                        </section>
+                        <section className="grid gap-2">
+                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ShieldAlertIcon className="size-3.5" />Security alerts</h3>
+                            <dl className="grid grid-cols-3 gap-2 text-center">
+                                {([['Dependabot', data.security.dependabot], ['Code scanning', data.security.codeScanning], ['Secret scanning', data.security.secretScanning]] as const).map(([label, value]) => <div key={label} className="rounded-md border px-2 py-2"><dt className="text-[11px] text-muted-foreground">{label}</dt><dd className="text-lg font-semibold tabular-nums">{value ?? '—'}</dd></div>)}
+                            </dl>
+                            {data.security.secretScanningAlerts.length ? (
+                                <ul className="grid gap-1.5">
+                                    {data.security.secretScanningAlerts.map((alert) => (
+                                        <li key={alert.number} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs">
+                                            <Badge variant={alert.validity === 'active' ? 'destructive' : 'secondary'} className="font-normal">{alert.validity}</Badge>
+                                            <span className="min-w-0 flex-1 truncate">{alert.secretType}</span>
+                                            {alert.url ? <a href={alert.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">Open</a> : null}
+                                            <select aria-label={`Resolve alert ${alert.number}`} className="h-7 rounded-md border bg-background px-1 text-xs" value="" disabled={resolveSecret.isPending} onChange={(event) => event.target.value && resolveSecret.mutate({ platform: 'github', repositoryFullName: repository, alertNumber: alert.number, resolution: event.target.value as 'false_positive' | 'wont_fix' | 'revoked' | 'used_in_tests' })}>
+                                                <option value="">Resolve…</option>
+                                                <option value="revoked">Revoked</option>
+                                                <option value="false_positive">False positive</option>
+                                                <option value="wont_fix">Won&apos;t fix</option>
+                                                <option value="used_in_tests">Used in tests</option>
+                                            </select>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : null}
+                            {data.security.codeScanningAlerts.length ? (
+                                <ul className="grid gap-1.5">
+                                    {data.security.codeScanningAlerts.map((alert) => (
+                                        <li key={alert.number} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs">
+                                            <Badge variant={alert.severity === 'critical' || alert.severity === 'high' ? 'destructive' : 'secondary'} className="font-normal">{alert.severity}</Badge>
+                                            <span className="min-w-0 flex-1 truncate" title={alert.description}>{alert.rule} · {alert.description}</span>
+                                            {alert.url ? <a href={alert.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">Open</a> : null}
+                                            <select aria-label={`Dismiss alert ${alert.number}`} className="h-7 rounded-md border bg-background px-1 text-xs" value="" disabled={dismissCode.isPending} onChange={(event) => event.target.value && dismissCode.mutate({ platform: 'github', repositoryFullName: repository, alertNumber: alert.number, reason: event.target.value as 'false positive' | "won't fix" | 'used in tests' })}>
+                                                <option value="">Dismiss…</option>
+                                                <option value="false positive">False positive</option>
+                                                <option value="won't fix">Won&apos;t fix</option>
+                                                <option value="used in tests">Used in tests</option>
+                                            </select>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : null}
+                            {data.security.dependabotAlerts.length ? (
+                                <ul className="grid gap-1.5">
+                                    {data.security.dependabotAlerts.map((alert) => (
+                                        <li key={alert.number} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs">
+                                            <Badge variant={alert.severity === 'critical' || alert.severity === 'high' ? 'destructive' : 'secondary'} className="font-normal">{alert.severity}</Badge>
+                                            <span className="min-w-0 flex-1 truncate" title={alert.summary}>{alert.packageName} · {alert.summary}</span>
+                                            {alert.url ? <a href={alert.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">Open</a> : null}
+                                            <select aria-label={`Dismiss alert ${alert.number}`} className="h-7 rounded-md border bg-background px-1 text-xs" value="" disabled={dismiss.isPending} onChange={(event) => event.target.value && dismiss.mutate({ platform: 'github', repositoryFullName: repository, alertNumber: alert.number, reason: event.target.value as 'fix_started' | 'inaccurate' | 'no_bandwidth' | 'not_used' | 'tolerable_risk' })}>
+                                                <option value="">Dismiss…</option>
+                                                <option value="fix_started">Fixed</option>
+                                                <option value="no_bandwidth">No bandwidth</option>
+                                                <option value="not_used">Not used</option>
+                                                <option value="tolerable_risk">Tolerable risk</option>
+                                                <option value="inaccurate">Inaccurate</option>
+                                            </select>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : null}
+                            {data.security.notes.length ? <ul className="grid gap-0.5 text-xs text-muted-foreground">{data.security.notes.map((note) => <li key={note}>{note}</li>)}</ul> : null}
+                        </section>
+                        <section className="grid gap-2">
+                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ListChecksIcon className="size-3.5" />Check runs</h3>
+                            <Field label="Ref" htmlFor="checks-ref">
+                                <Input id="checks-ref" value={checkRef} onChange={(event) => setCheckRef(event.target.value)} placeholder="main, a tag, a commit SHA or refs/pull/12/head" />
+                            </Field>
+                            {!checkRef.trim() ? (
+                                <p className="text-sm text-muted-foreground">Type a branch, tag, commit or pull-request head to read its checks.</p>
+                            ) : checks.isLoading ? (
+                                <Skeleton className="h-12" />
+                            ) : checks.isError ? (
+                                <Notice tone="warn" title="Could not read the check runs">{checks.error.message}</Notice>
+                            ) : !checks.data ? (
+                                <p className="text-sm text-muted-foreground">This platform does not expose check runs.</p>
+                            ) : checks.data.checks.length ? (
+                                <ul className="grid gap-1.5">
+                                    {checks.data.checks.map((check) => (
+                                        <li key={`${check.name}-${check.url ?? ''}`} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                                            <StatusBadge tone={stateTone(check.conclusion ?? check.state)}>{check.conclusion ?? check.state}</StatusBadge>
+                                            <span className="min-w-0 flex-1 truncate">{check.name}</span>
+                                            {check.summary ? <span className="max-w-48 truncate text-xs text-muted-foreground" title={check.summary}>{check.summary}</span> : null}
+                                            {check.url ? <a href={check.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a> : null}
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : <p className="text-sm text-muted-foreground">No check run on {checks.data.ref}.</p>}
+                        </section>
+                        <section className="grid gap-2">
+                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitPullRequestIcon className="size-3.5" />Pull-request reviews</h3>
+                            {reviews.isLoading ? <Skeleton className="h-12" /> : reviews.isError ? (
+                                <Notice tone="warn" title="Could not read the reviews">{reviews.error.message}</Notice>
+                            ) : !reviews.data ? (
+                                <p className="text-sm text-muted-foreground">This platform does not expose reviews.</p>
+                            ) : reviews.data.reviews.length ? (
+                                <ul className="grid gap-1.5">
+                                    {reviews.data.reviews.map((review) => (
+                                        <li key={`${review.url}-${review.state}`} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                                            <Badge variant="secondary" className="font-normal">#{review.number}</Badge>
+                                            <StatusBadge tone={review.state === 'APPROVED' ? 'ok' : review.state === 'CHANGES_REQUESTED' ? 'err' : 'plain'}>{review.state.toLowerCase().replace('_', ' ')}</StatusBadge>
+                                            <span className="text-xs text-muted-foreground">{review.author}</span>
+                                            <span className="min-w-0 flex-1 truncate" title={review.body || review.title}>{review.body || review.title}</span>
+                                            <span className="text-xs text-muted-foreground">{review.submittedAt ? relativeTime(review.submittedAt) : 'pending'}</span>
+                                            <a href={review.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : <p className="text-sm text-muted-foreground">No review on a recent pull request.</p>}
+                        </section>
+                        <section className="grid gap-2 lg:col-span-2">
+                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><TagIcon className="size-3.5" />Labels</h3>
+                            <div className="flex flex-wrap items-end gap-2">
+                                <Field label="Issue or PR number" htmlFor="issue-number">
+                                    <Input id="issue-number" className="w-32" inputMode="numeric" value={issueNumber} onChange={(event) => setIssueNumber(event.target.value)} placeholder="42" />
+                                </Field>
+                                <Field label="Label" htmlFor="issue-label">
+                                    <select id="issue-label" className="h-9 min-w-48 rounded-md border bg-background px-2 text-sm" value={issueLabel} onChange={(event) => setIssueLabel(event.target.value)}>
+                                        <option value="">Pick a label…</option>
+                                        {(labels.data?.labels ?? []).map((label) => <option key={label} value={label}>{label}</option>)}
+                                    </select>
+                                </Field>
+                                <Button size="sm" disabled={!canChangeLabel} onClick={() => labelAction.mutate({ platform: 'github', repositoryFullName: repository, issueNumber: issueNumberValue, label: issueLabel, action: 'add' })}>Add</Button>
+                                <Button size="sm" variant="outline" disabled={!canChangeLabel} onClick={() => labelAction.mutate({ platform: 'github', repositoryFullName: repository, issueNumber: issueNumberValue, label: issueLabel, action: 'remove' })}>Remove</Button>
+                            </div>
+                            {labels.isError ? <Notice tone="warn" title="Could not list the repository labels">{labels.error.message}</Notice> : null}
+                            {labelAction.data && !labelAction.data.ok ? <Notice tone="err" title="GitHub refused the label change">{labelAction.data.message}</Notice> : null}
+                            <p className="text-xs text-muted-foreground">Changing labels needs the App&apos;s issues-write permission; a missing label or permission is reported above.</p>
+                        </section>
+                        <section className="grid gap-2 lg:col-span-2">
+                            <div className="flex items-center justify-between gap-2">
+                                <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><MessageSquareIcon className="size-3.5" />Discussions</h3>
+                                <Button size="xs" variant="outline" onClick={() => setComposing(true)}><PlusIcon />New discussion</Button>
+                            </div>
+                            {discussions.isLoading ? <Skeleton className="h-12" /> : discussions.isError ? <Notice tone="warn" title="Could not read discussions">{discussions.error.message}</Notice> : !discussions.data ? <p className="text-sm text-muted-foreground">This platform has no discussions.</p> : discussions.data.discussions.length ? (
+                                <ul className="grid gap-1.5">
+                                    {discussions.data.discussions.map((discussion) => (
+                                        <li key={discussion.number} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                                            <Badge variant="secondary" className="font-normal">{discussion.category}</Badge>
+                                            <span className="min-w-0 flex-1 truncate">{discussion.title}</span>
+                                            <span className="text-xs text-muted-foreground">{discussion.comments} comments{ discussion.answered ? ' · answered' : ''} · {relativeTime(discussion.updatedAt)}</span>
+                                            <a href={discussion.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a>
+                                            <Button size="xs" variant="ghost" onClick={() => { setReplyTarget({ number: discussion.number, title: discussion.title }); setReplyBody(''); }}><MessageSquareIcon />Reply</Button>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : <p className="text-sm text-muted-foreground">No discussion yet.</p>}
+                        </section>
+                    </div>
+                )}
+            </CardContent>
+            <Dialog open={Boolean(replyTarget)} onOpenChange={(open) => { if (!open) setReplyTarget(null); }}>
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Reply to #{replyTarget?.number}</DialogTitle>
+                        <DialogDescription>{replyTarget?.title} · the reply is posted as the bot.</DialogDescription>
+                    </DialogHeader>
+                    <Field label="Reply" htmlFor="discussion-reply"><Textarea id="discussion-reply" rows={6} value={replyBody} onChange={(event) => setReplyBody(event.target.value)} /></Field>
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setReplyTarget(null)}>Cancel</Button>
+                        <LoadingButton loading={reply.isPending} disabled={!replyBody.trim() || !replyTarget} onClick={() => replyTarget && reply.mutate({ platform: 'github', repositoryFullName: repository, discussionNumber: replyTarget.number, body: replyBody.trim() })}>Reply</LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={composing} onOpenChange={(open) => { if (!open) setComposing(false); }}>
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Start a discussion</DialogTitle>
+                        <DialogDescription>{repository} · the discussion is created as the bot.</DialogDescription>
+                    </DialogHeader>
+                    <div className="grid gap-4">
+                        <Field label="Category" htmlFor="discussion-category">
+                            <select id="discussion-category" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={categoryId || categories.data?.categories?.[0]?.id || ''} onChange={(event) => setCategoryId(event.target.value)}>
+                                {(categories.data?.categories ?? []).map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
+                            </select>
+                        </Field>
+                        <Field label="Title" htmlFor="discussion-title"><Input id="discussion-title" value={newTitle} onChange={(event) => setNewTitle(event.target.value)} maxLength={300} /></Field>
+                        <Field label="Body" htmlFor="discussion-body"><Textarea id="discussion-body" rows={6} value={newBody} onChange={(event) => setNewBody(event.target.value)} /></Field>
+                    </div>
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setComposing(false)}>Cancel</Button>
+                        <LoadingButton loading={createDiscussion.isPending} disabled={!newTitle.trim() || !newBody.trim() || !(categoryId || categories.data?.categories?.[0]?.id)} onClick={() => createDiscussion.mutate({ platform: 'github', repositoryFullName: repository, categoryId: categoryId || categories.data?.categories?.[0]?.id || '', title: newTitle.trim(), body: newBody.trim() })}>Create</LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={Boolean(cancelTarget)} onOpenChange={(open) => { if (!open) setCancelTarget(null); }}>
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>Cancel this run?</DialogTitle>
+                        <DialogDescription>{cancelTarget?.name} · GitHub stops the jobs still running; completed jobs keep their result.</DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setCancelTarget(null)}>Keep running</Button>
+                        <LoadingButton loading={act.isPending} onClick={() => cancelTarget && act.mutate({ platform: 'github', repositoryFullName: repository, action: 'cancel', runId: cancelTarget.id })}>Cancel run</LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+        </Card>
+    );
+}

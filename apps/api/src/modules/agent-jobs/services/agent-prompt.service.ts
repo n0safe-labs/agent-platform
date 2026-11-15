@@ -238,6 +238,7 @@ export function buildAgentPrompt(context: PromptContext): string {
             'You investigate; you do NOT modify the repository. Read the code, the history you can see and the knowledge and memory you are given, and run read-only commands when they help; reach a running environment only with the tools you were given for it.',
             'Answer the question or explain the problem directly: what you found, the evidence (files, lines, commands, output) and how sure you are. Say plainly what you could not find out and what you would check next. Do not pad the answer and do not invent findings.',
             'If the work has an obvious next step for a person (a fix, a ticket, a question to ask), end with it in one or two lines.',
+            'Keep what later runs should know: the platform tool `knowledge_write` may add a page to this project\'s “Project notes” (project source only; the repository stays untouched). Prefer one well-structured page over many fragments.',
         );
     } else if (context.role === 'issue_triage') {
         lines.push(
@@ -252,6 +253,16 @@ export function buildAgentPrompt(context: PromptContext): string {
             '',
             'Implement the change described above. Run the tests you can run, produce a concise summary of what you changed,',
             'and leave the workspace in a state that can be published as a branch.',
+            '',
+            '## Final summary',
+            '',
+            'End every run with a structured summary, in this order (leave out a heading only when it truly has nothing to say):',
+            '- **What changed**: the files you changed and what you did in each, one line per file.',
+            '- **What was verified**: the exact commands you ran and their results (pass/fail counts, errors). If you ran nothing, say so and why.',
+            '- **Not done / assumed**: what you did not do, what you assumed, and anything you could not check.',
+            '- **Follow-ups**: what a person should do or decide next.',
+            'Be specific and honest: never claim a check you did not run. The platform appends its own list of changed files from git, so do not paste a file list from memory.',
+            'Tools that help: `project_commands` (how to build and test here), `run_tests` (parsed test results), `diff_summary` (review your own diff before you finish), `apply_edits` (several exact edits to one file at once).',
         );
     }
 

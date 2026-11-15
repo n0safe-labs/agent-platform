@@ -28,9 +28,10 @@ import { safeEqual } from '@/core/auth/token';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { GithubGateway } from './github.gateway';
+import { GithubOperationsService } from './github-operations.service';
 import { GithubOAuthService } from './github-oauth.service';
 import { GithubSpeaker } from './github-speaker.service';
-import { DEFAULT_APP_EVENTS, DEFAULT_APP_PERMISSIONS, appSettingsUrl } from './manifest';
+import { DEFAULT_APP_EVENTS, DEFAULT_APP_PERMISSIONS, appSettingsUrl, assessApp } from './manifest';
 import { parseGithubWebhook } from './webhook-parser';
 
 const SPEAKER_STATE_COOKIE = 'gh_speaker_state';
@@ -61,6 +62,8 @@ export class GithubPlatformPlugin implements PlatformPlugin, OnModuleInit {
     readonly workSource: WorkSourceFacet;
     /** Where code lives: clone, push, pull requests. */
     readonly codeHost: CodeHostFacet;
+    /** Actions, deployments, releases and security alerts, when the App has the permissions. */
+    readonly operations: GithubOperationsService;
 
     constructor(
         private readonly registry: PluginRegistry,
@@ -70,7 +73,9 @@ export class GithubPlatformPlugin implements PlatformPlugin, OnModuleInit {
         private readonly oauth: GithubOAuthService,
         private readonly speaker: GithubSpeaker,
         private readonly gateway: GithubGateway,
+        operations: GithubOperationsService,
     ) {
+        this.operations = operations;
         this.gateway.boardsOf = async (repository, number, kind) => (await this.botService.projectsOfItem(repository, number, kind)).map((project) => project.title);
         this.workSource = {
             gateway: this.gateway,
@@ -82,7 +87,15 @@ export class GithubPlatformPlugin implements PlatformPlugin, OnModuleInit {
                 { id: 'label', label: 'Label', hint: 'A label the item carries.', example: 'backend', rank: 70 },
             ],
             dimensionValues: async (_ctx, dimension, scope) => {
-                if (dimension === 'organization') return [...new Set((await this.github.getStatus()).repositories.map((repository) => repository.fullName.split('/')[0]))].sort().map((value) => ({ value }));
+                if (dimension === 'organization') {
+                    const status = await this.github.getStatus();
+                    // Repositories imply their owner; installation accounts also count when no repository was selected yet.
+                    const owners = [
+                        ...status.repositories.map((repository) => repository.fullName.split('/')[0]),
+                        ...status.installations.filter((installation) => installation.accountType === 'Organization').map((installation) => installation.accountLogin),
+                    ];
+                    return [...new Set(owners)].sort().map((value) => ({ value }));
+                }
                 if (dimension === 'project') return (await this.github.getStatus()).repositories.map((repository) => ({ value: repository.fullName }));
                 if (dimension === 'board') return (await this.botService.listProjects()).map((project) => ({ value: project.title, label: `${project.title} (${project.owner})` }));
                 if (dimension === 'label' && scope) return (await this.botService.listLabels(scope)).map((value) => ({ value }));
@@ -155,9 +168,16 @@ export class GithubPlatformPlugin implements PlatformPlugin, OnModuleInit {
             installUrl,
             installed,
             appUrl: raw.app?.htmlUrl ?? null,
+            appSettingsUrl: raw.app?.settingsUrl ?? null,
             setupUrl: raw.app ? `${ctx.urls.api}/plugins/github/installed` : null,
-            warnings: [this.github.webhookWarning()].filter((warning): warning is string => Boolean(warning)),
+            warnings: [
+                this.github.webhookWarning(),
+                ...(raw.app?.permissions ? assessApp({ permissions: raw.app.permissions, events: raw.app.events }, raw.app.features ?? []) : []),
+            ].filter((warning): warning is string => Boolean(warning)),
             webhookHint: 'GitHub signs every delivery with the webhook secret, so no token is needed in the address.',
+            appPermissions: raw.app?.permissions ?? null,
+            appEvents: raw.app?.events ?? null,
+            features: raw.app?.features ?? [],
             installations: raw.installations.map((installation) => ({
                 id: installation.installationId,
                 accountLogin: installation.accountLogin,
@@ -179,12 +199,13 @@ export class GithubPlatformPlugin implements PlatformPlugin, OnModuleInit {
         return await this.botService.checkName(name);
     }
 
-    async startRegistration(_ctx: PluginContext, input: { botName: string; features?: string[] }): Promise<RegistrationStart> {
+    async startRegistration(_ctx: PluginContext, input: { botName: string; owner?: string; features?: string[] }): Promise<RegistrationStart> {
         // The name is the bot's identity (its @handle): validate it and make sure GitHub has it free.
         const check = await this.botService.checkName(input.botName);
         if (!check.ok) throw new BadRequestException(check.reason);
         if (check.available === false) throw new ConflictException(check.reason);
-        const setup = this.github.buildManifestSetup(undefined, input.botName, { projects: input.features?.includes('projects') });
+        // `owner` selects an organization (or another user) in the manifest action URL; GitHub shows its own confirmation.
+        const setup = this.github.buildManifestSetup(input.owner ?? null, input.botName, input.features ?? []);
         return { kind: 'form-post', action: setup.action, fields: { manifest: JSON.stringify(setup.manifest) }, state: setup.state };
     }
 
@@ -328,9 +349,10 @@ export class GithubPlatformPlugin implements PlatformPlugin, OnModuleInit {
                 if (!isAdmin) return { type: 'text', status: 403, body: 'Administrator session required to connect a GitHub App' };
                 const { code, state } = request.query;
                 if (!code || !state) return { type: 'text', status: 400, body: 'Missing code or state' };
-                if (!this.github.consumeState(state)) return { type: 'text', status: 400, body: 'Invalid or expired state' };
+                const pending = this.github.takeState(state);
+                if (!pending) return { type: 'text', status: 400, body: 'Invalid or expired state' };
                 try {
-                    const app = await this.github.exchangeManifestCode(code);
+                    const app = await this.github.exchangeManifestCode(code, pending.features);
                     ctx.logger.info(`GitHub App "${app.slug}" connected`);
                     ctx.notify('bot');
                     return { type: 'redirect', location: `${web}/bot?github=connected`, registered: { ownerLogin: app.ownerLogin } };
@@ -413,6 +435,8 @@ export class GithubPlatformPlugin implements PlatformPlugin, OnModuleInit {
 
     // -------------------------------------------------------------------- directory
     async sync(ctx: PluginContext) {
+        // Refresh permissions/events too: an operator who added a capability on GitHub sees it after one click here.
+        await Promise.resolve(this.github.refreshAccess?.()).catch((error) => ctx.logger.warn(`Could not read the App's permissions: ${sanitizeError(error)}`));
         const result = await this.github.syncInstallations();
         ctx.notify('directory');
         return result;

@@ -8,7 +8,7 @@ file tools are renamed (`tool-styles.mjs`); the tools below that are not in a st
 
 | Variable | Meaning |
 | --- | --- |
-| `AGENT_READ_ONLY=1` | no file-changing tools (`write_file`, `replace_in_file`, `delete_file`, `move_file`) |
+| `AGENT_READ_ONLY=1` | no file-changing tools (`write_file`, `replace_in_file`, `delete_file`, `move_file`, `apply_edits`, `synthesize_test`) and no executing tools (`run_tests`, `coverage_delta`) |
 | `AGENT_TOOLS` | comma list narrowing the base tools (internal names) |
 | `AGENT_TOOL_STYLE` | `native` / `claude` / `opencode` / `vscode` |
 | `AGENT_TEST_ENVS` | JSON array of registered test environments (`env-policy.mjs`); `AGENT_TESTING=1` = localhost sandbox only |
@@ -17,6 +17,15 @@ file tools are renamed (`tool-styles.mjs`); the tools below that are not in a st
 | `AGENT_SEARCH_URL` | SearXNG-compatible base URL (`<base>/search?q=...&format=json`); enables `web_search` |
 | `AGENT_EXPLORE` | `0` turns `explore` off (default on) |
 | `AGENT_EXPLORE_STEPS` | step budget of the explorer, default 12 (3 to 40) |
+| `AGENT_CONTEXT_BUDGET_TOKENS` | tokens (chars/4) the message list may reach before it is compacted, default 60000 (2000 to 2000000) |
+| `AGENT_SELF_CHECK` | `0` turns off the one-time "you changed files and ran nothing" reminder (default on) |
+| `AGENT_MODEL_RETRIES` | retries of a transient model error (0 to 6, default 3); see Resilience |
+| `AGENT_TASK_CONTRACT` | JSON task contract (`goal`, `constraints`, `nonGoals`, `acceptanceChecks`); an empty one stops startup |
+| `AGENT_QUESTION_BUDGET` | clarifying questions allowed per run, default 3 (0 to 20); after the cap the loop records an assumption and refuses more |
+| `AGENT_ALLOW_DESTRUCTIVE` | `1` allows every destructive shell pattern; default denies them |
+| `AGENT_DESTRUCTIVE_ALLOW` | comma list of destructive pattern names or regexes to allow (for example `remove everything`) |
+| `AGENT_TOOL_REPEAT_LIMIT` | identical calls of one tool allowed per run, default 5 |
+| `AGENT_TOOL_LIMITS` | JSON per-run per-tool caps, for example `{"run_command":60}` |
 | `AGENT_MAX_STEPS`, `AGENT_PHASES`, `AGENT_AUTONOMY`, ... | unchanged, see `native-agent.mjs` |
 
 ## Web policy (`web-policy.mjs`)
@@ -41,12 +50,14 @@ file tools are renamed (`tool-styles.mjs`); the tools below that are not in a st
 | --- | --- | --- |
 | `list_files` | `path?` | confined to the workspace, hides `.git` |
 | `read_file` | `path`, `start_line?`, `end_line?` | text only |
-| `search` | `pattern`, `path?` | ripgrep/grep, 50 matches per file |
+| `search` | `pattern`, `path?` | ripgrep/grep, 50 matches per file; more than 20 hits are summarised: total, count per file (`50+` = the per-file cap), at most 12 hits per file and 100 lines |
 | `find_files` | `pattern`, `path?` | 200 paths max |
 | `write_file`, `replace_in_file`, `delete_file`, `move_file` | see definitions | not offered when read-only; `.scope` is read-only |
+| `apply_edits` | `path`, `edits[{old,new}]` (max 50) | several exact replacements in one file, atomic: applied in order, each `old` must match exactly once at that point; on failure nothing is written and the message names the edit (`edit 2 of 3 failed: ...`). Confined like `replace_in_file`; not offered when read-only |
 | `run_command` | `command`, `timeout_seconds?` | the one escape hatch; environment without credentials |
 | `git_status`, `git_diff` | `path?`, `stat_only?` | read-only |
 | `todo_write` | `todos[]` | live checklist |
+| `diff_summary` | none | `git diff --stat`, the first 4000 characters of `git diff`, and the untracked files; read-only, offered in read-only runs |
 
 ### Code intelligence (`tools.mjs`, always, read-only, safe in read-only runs)
 
@@ -60,6 +71,39 @@ match `^[A-Za-z0-9][A-Za-z0-9._/@~^+-]*$` and not contain `..`; paths always com
 | `git_blame` | `path`, `start?`, `end?` | at most 400 lines (default first 200) |
 | `read_many_files` | `paths[]` (max 12), `max_chars_each?` (200-20000, default 4000) | `=== path ===` sections; per-file errors inline |
 | `outline` | `path` | `line: kind name` for js/ts, py, go, java/kt/scala, cs, rb, rs, php (regex heuristics, 500 symbols max) |
+
+### Project awareness (`project-info.mjs`, `test-parsers.mjs`)
+
+| Tool | Args | Offered when | Result |
+| --- | --- | --- | --- |
+| `project_commands` | none | always (read-only, executes nothing) | package managers from lockfiles (bun, pnpm, yarn, npm, poetry, uv, pipenv, cargo, go, composer, bundler), then one JSON object per line `{kind: test\|coverage\|build\|lint\|typecheck\|format, command, where}`. Sources: package.json scripts (root and `workspaces`), Makefile targets, pyproject/pytest/tox/ruff/mypy/black config, go.mod, Cargo.toml, composer.json scripts and phpunit, Gradle/Maven, `.github/workflows/*.yml` `run:` steps and `.gitlab-ci.yml` `script:` lines. `where` is a directory, or `ci:<file>` for commands seen only in CI. At most 60 entries |
+| `project_guidelines` | none | always | first 6000 characters in total of `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `.github/CONTRIBUTING.md`, each labelled as untrusted repository text |
+| `run_tests` | `command?`, `filter?`, `timeout_s?` (default 300, max 900) | not in read-only runs | runs through the same sandboxed runner as `run_command` (same credential-free environment). Without `command`: the `test` entry of `project_commands` (root first); when none exists the error includes the discovered commands (project-discovery fallback). `filter` is added in the runner's spelling (`pytest -k`, `go test -run`, `cargo test NAME`, `-- NAME` for js runners) and may contain only letters, digits, space and `. : / @ # - _ [ ] * \| ( )`. First line: `runner: N passed, N failed, N skipped (exit code N)`, second line JSON `{command, exit_code, timed_out?, runner, passed, failed, skipped, failures:[{name,file,message}], raw_tail}` (at most 20 failures, 500 characters per message, tail 3000 characters). Parsed: jest, vitest, mocha, TAP, node:test, pytest, go test, cargo test, phpunit, JUnit-style (Maven surefire, Gradle, XML). Unknown formats return `runner:"unknown"` and the tail only. A failing run is a normal result, not a tool error |
+| `synthesize_test` | `path`, `content`, `test_path?`, `overwrite?` | not in read-only runs | reads the target source first (refuses missing/empty/binary/test files), derives the usual test name (`.test.ts`, `test_*.py`, `*_test.go`) or uses `test_path`, requires the test to name the target module, refuses an existing file unless `overwrite=true`. It NEVER runs the test: call `run_tests` after |
+| `coverage_delta` | `command?`, `baseline?`, `timeout_s?` (default 600, max 900) | not in read-only runs | runs the project's discovered `coverage` / `test:coverage` command (or `command`) and parses the overall percentage from Istanbul/coverage.py text. If a baseline file exists (`coverage-baseline.json`, `.coverage-baseline.json`, `coverage/baseline.json`) the report includes `baseline_percent`, `delta_percent`, `improved`/`regressed`; otherwise it is a snapshot. No command or no readable percentage is a clear `unsupported` tool error, never a guess |
+
+### Output shaping
+
+* `truncate()` keeps the head (60%) and the tail (40%) with `[… N chars omitted …]` in between, so the verdict at the end of command output survives.
+* `read_file` of the same arguments with identical content as an earlier read in the run answers `[unchanged since your last read at step N ...]` (the check is the loop's: it compares a hash of the new output; the pointer is not used once compaction removed the earlier read).
+
+### Loop behaviours (`agent-loop.mjs`, `context.mjs`, `guards.mjs`, `changes.mjs`)
+
+* Context compaction (`AGENT_CONTEXT_BUDGET_TOKENS`, estimate chars/4, checked before every model call): first the oldest tool results become stubs (`[earlier output of read_file src/a.ts, 4.2k chars: summarised away]`), keeping the system prompt, the task, every assistant message and tool call, and the last 8 results. If still over budget, the oldest third (never the first two messages, never splitting a tool call from its results, never into the last 8 results) is summarised by one tool-less model call into a "Progress so far" note (changed / learned / remaining), carrying the latest `todo_write` list verbatim. The note is a `user` message prefixed `[platform note]`. If the summary call fails a mechanical list of the tool calls replaces it. The summary call's tokens count in the session usage.
+* Stuck loops: the same tool call (name + arguments) 3 times among the last 8 calls, or the same error 3 times in a row, adds a one-line platform note to change approach. A successful file change forgets the repeats (re-running tests after an edit is fine).
+* Step budget: every 10 steps the model is told how many remain; at 80% of `AGENT_MAX_STEPS` it is told to wrap up; on the second to last step it is told to give its final answer; the last step has no tools (unchanged).
+* Self-check: when the model ends its turn after changing files and never calling `run_command`/`run_tests`, ONE reminder is injected per run (`AGENT_SELF_CHECK=0` disables). Not applicable to read-only runs (no file changes).
+* Task contract: `AGENT_TASK_CONTRACT` (or a fenced `agent-contract` JSON block in the task prompt) is rendered into the user prompt with goal, constraints, non-goals and acceptance checks. An empty/invalid contract rejects the run. Structured checks (`command`, `file_exists`, `file_contains`) are evaluated by the platform after each tool batch and can satisfy the success stop; manual checks keep it from claiming done.
+* Assumptions: `record_assumption` stores one line in a shared ledger (max 20), emitted as `assumption_recorded`, and the ledger is appended to every final answer. The clarifying-question cap (`AGENT_QUESTION_BUDGET`, default 3) refuses more questions and records the forced assumption.
+* Tool policy: destructive shell patterns (`rm -rf /`, `rm -rf *`, `git push`/`reset --hard`/`clean -f`, `sudo`, disk writes, fork bombs...) are denied unless allowed; repeated identical calls (`AGENT_TOOL_REPEAT_LIMIT`, default 5) and per-tool totals (`AGENT_TOOL_LIMITS`) are capped; denials and bounded fallbacks are appended as a `**Tool policy audit**`.
+* No-progress escalation: one idle step before `AGENT_NO_PROGRESS_LIMIT` the model gets a warning note; the next idle step stops with `no_progress`.
+* Fallbacks (bounded, one alternate): `rg` then `grep` inside `search`, browser-open failure then one `http_request` GET, missing test command then project discovery in the error/report.
+* Changed files: when the run ends with an answer, the loop appends `**Changed files**` from `git status --porcelain` (platform-generated and labelled; `.agent-artifacts/` and `.scope/` are left out) if anything changed.
+* Resilience: HTTP 408, 425, 429, 500, 502, 503, 504, 520, 522, 524, 529, network resets and timeouts are retried up to `AGENT_MODEL_RETRIES` (default 3) with exponential backoff (500 ms x 2^n, at most 8 s) and jitter (half to full of that); a `Retry-After` header (seconds or date) is honoured when longer, capped at 60 s. Other 4xx are permanent. Malformed tool-call JSON (or arguments that are not an object) returns `ERROR: the arguments of <tool> are not valid JSON ...` as the tool result, for every tool, and the run continues.
+
+### Events for the dashboard
+
+`chat/notice` (AHP action, `{notice}`), one per occurrence: `{kind:"context_compacted", stubbed, summarised, tokensBefore, tokensAfter, summary?}`, `{kind:"repeated_call"|"repeated_error"|"budget_remaining"|"budget_wrap_up"|"final_steps", text, step}`, `{kind:"self_check", files, text, step}`, `{kind:"assumption_recorded", text, confidence, step}`, `{kind:"question_budget_exhausted", used, limit, assumption, step}`, `{kind:"tool_policy", tool, action, text, step}`, `{kind:"no_progress_escalation", text, step}`. Unknown actions are ignored by older consumers.
 
 ### `explore` (`agent-loop.mjs`)
 

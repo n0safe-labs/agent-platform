@@ -25,6 +25,8 @@ export interface AppManifestInput {
     setupUrl?: string;
     /** Also request read access to organization Projects (v2), so policies can be defined per project. */
     withProjects?: boolean;
+    /** Optional GitHub surfaces the operator wants enabled on the App (actions, deployments, security...). */
+    features?: string[];
     description?: string;
     public?: boolean;
 }
@@ -67,7 +69,104 @@ export const DEFAULT_APP_EVENTS = [
     'pull_request_review_comment',
 ];
 
+/**
+ * Optional GitHub surfaces. Each adds the repository/organization permissions and the events the platform can use.
+ * The manifest is the only place that can request them: adding one later means updating the App on GitHub and
+ * re-installing it, so the dashboard explains the trade-off.
+ */
+export const APP_FEATURES = {
+    actions: {
+        label: 'Actions workflows',
+        description: 'Read and re-run workflow runs, and follow checks on agent branches.',
+        permissions: { actions: 'read', workflows: 'write' },
+        events: ['workflow_run', 'workflow_job'],
+    },
+    deployments: {
+        label: 'Deployments and environments',
+        description: 'Read deployment status and manage environments for test and release runs.',
+        permissions: { deployments: 'write', environments: 'write' },
+        events: ['deployment', 'deployment_status'],
+    },
+    security: {
+        label: 'Security alerts',
+        description: 'Read code scanning, Dependabot and secret scanning alerts.',
+        permissions: { security_events: 'read', vulnerability_alerts: 'read', dependabot_alerts: 'read', secret_scanning_alerts: 'read' },
+        events: ['code_scanning_alert', 'dependabot_alert', 'secret_scanning_alert'],
+    },
+    discussions: {
+        label: 'Discussions',
+        description: 'Read discussions and answer or open them as work.',
+        permissions: { discussions: 'write' },
+        events: ['discussion', 'discussion_comment'],
+    },
+    packages: {
+        label: 'Packages',
+        description: 'Read package registries linked to the organization.',
+        permissions: { packages: 'read' },
+        events: ['registry_package'],
+    },
+    members: {
+        label: 'Members and teams',
+        description: 'Read organization members, teams and membership changes.',
+        permissions: { members: 'read' },
+        events: ['member', 'membership', 'team'],
+    },
+    projects: {
+        label: 'Projects (v2)',
+        description: 'Read organization Projects boards and items for board-scoped policies.',
+        permissions: { organization_projects: 'read' },
+        events: ['projects_v2', 'projects_v2_item'],
+    },
+    'merge-queue': {
+        label: 'Merge queue',
+        description: 'Follow merge-group checks and queue state.',
+        permissions: { checks: 'write' },
+        events: ['merge_group'],
+    },
+    pages: {
+        label: 'Pages',
+        description: 'Follow Pages builds for documentation projects.',
+        permissions: { pages: 'write' },
+        events: ['page_build'],
+    },
+    releases: {
+        label: 'Releases',
+        description: 'Read and react to published releases.',
+        permissions: { contents: 'write' },
+        events: ['release'],
+    },
+    statuses: {
+        label: 'Commit statuses',
+        description: 'Read and write classic commit statuses as well as checks.',
+        permissions: { statuses: 'write' },
+        events: ['status'],
+    },
+    rulesets: {
+        label: 'Branch protection and rulesets',
+        description: 'Read branch protection rules and rulesets.',
+        permissions: { administration: 'read' },
+        events: ['branch_protection_rule'],
+    },
+} as const satisfies Record<string, { label: string; description: string; permissions: Record<string, string>; events: string[] }>;
+
+export type AppFeature = keyof typeof APP_FEATURES;
+
+/** Permissions and events for the selected optional features, merged with the defaults. */
+export function appAccessFor(features: readonly string[] | undefined, withProjects = false): { permissions: Record<string, string>; events: string[] } {
+    const selected = new Set([...(features ?? []), ...(withProjects ? ['projects'] : [])]);
+    const permissions: Record<string, string> = { ...DEFAULT_APP_PERMISSIONS };
+    const events = new Set(DEFAULT_APP_EVENTS);
+    for (const id of selected) {
+        const feature = APP_FEATURES[id as AppFeature];
+        if (!feature) continue;
+        Object.assign(permissions, feature.permissions);
+        for (const event of feature.events) events.add(event);
+    }
+    return { permissions, events: [...events] };
+}
+
 export function buildAppManifest(input: AppManifestInput): AppManifest {
+    const access = appAccessFor(input.features, input.withProjects === true);
     return {
         name: input.name,
         url: input.url,
@@ -80,10 +179,11 @@ export function buildAppManifest(input: AppManifestInput): AppManifest {
         request_oauth_on_install: false,
         // GitHub validates the hook URL when the App is created and rejects localhost and private addresses.
         // Without a public one the App is created without a webhook (nothing could be delivered anyway).
-        ...(input.webhookUrl && isPublicUrl(input.webhookUrl)
-            ? { hook_attributes: { url: input.webhookUrl, active: true }, default_events: DEFAULT_APP_EVENTS }
-            : {}),
-        default_permissions: input.withProjects ? { ...DEFAULT_APP_PERMISSIONS, organization_projects: 'read' } : DEFAULT_APP_PERMISSIONS,
+        // Subscribe to the events even when no public webhook exists yet: an App created locally is later pointed at a
+        // tunnel/domain, and GitHub does not add subscriptions when only the hook URL changes.
+        default_events: access.events,
+        ...(input.webhookUrl && isPublicUrl(input.webhookUrl) ? { hook_attributes: { url: input.webhookUrl, active: true } } : {}),
+        default_permissions: access.permissions,
     };
 }
 
@@ -94,16 +194,17 @@ import { isPublicUrl } from '@/core/net/public-url';
 const PERMISSION_RANK: Record<string, number> = { read: 1, write: 2, admin: 3 };
 
 /** What the platform needs from a GitHub App someone else created: issues/PRs/contents, and the events that drive it. */
-export function assessApp(app: { permissions?: Record<string, string> | null; events?: string[] | null }): string[] {
+export function assessApp(app: { permissions?: Record<string, string> | null; events?: string[] | null }, features?: readonly string[]): string[] {
     const warnings: string[] = [];
-    for (const [name, wanted] of Object.entries(DEFAULT_APP_PERMISSIONS)) {
+    const access = appAccessFor(features);
+    for (const [name, wanted] of Object.entries(access.permissions)) {
         const have = app.permissions?.[name];
         if (!have || (PERMISSION_RANK[have] ?? 0) < (PERMISSION_RANK[wanted] ?? 0)) {
             warnings.push(`The App needs the “${name}” permission set to ${wanted}${have ? ` (it is ${have})` : ' (it has none)'}.`);
         }
     }
     const events = new Set(app.events ?? []);
-    const missing = DEFAULT_APP_EVENTS.filter((event) => !events.has(event));
+    const missing = access.events.filter((event) => !events.has(event));
     if (missing.length) warnings.push(`The App is not subscribed to: ${missing.join(', ')}. Without them the bot cannot see mentions, comments or pull requests.`);
     return warnings;
 }

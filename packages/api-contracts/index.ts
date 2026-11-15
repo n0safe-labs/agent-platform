@@ -19,6 +19,15 @@ import { extensionsContract } from './modules/extensions';
 import { assistantContract } from './modules/assistant';
 import { insightsContract } from './modules/insights';
 import { settingsContract } from './modules/settings';
+import { costsContract } from './modules/costs';
+import { schedulesContract } from './modules/schedules';
+import { playbooksContract } from './modules/playbooks';
+import { documentsContract } from './modules/documents';
+import { workflowRunsContract } from './modules/workflow-runs';
+import { skillsContract } from './modules/skills';
+import { evalsContract } from './modules/evals';
+import { jobActionsContract } from './modules/job-actions';
+import { toolCatalogContract } from './modules/tool-catalog';
 
 /**
  * Agent Platform - main API contract.
@@ -64,6 +73,24 @@ export const appContract = oc.router({
     insights: insightsContract,
     /** Platform-wide settings: registry, effective values, audit */
     settings: settingsContract,
+    /** Tokens, cost and budgets */
+    costs: costsContract,
+    /** Reusable parameterised task templates */
+    playbooks: playbooksContract,
+    /** Recurring reviews, tests and investigations on a cron schedule */
+    schedules: schedulesContract,
+    /** Versioned JSON definitions: harnesses, workflows, skills, prompts, evaluations, templates */
+    documents: documentsContract,
+    /** Running workflow documents, their gates and child jobs */
+    workflowRuns: workflowRunsContract,
+    /** Skill definitions and per-project bindings */
+    skills: skillsContract,
+    /** Eval suites, cases, experiments and runs */
+    evals: evalsContract,
+    /** Actions on a finished job: save its report, investigate its failure */
+    jobActions: jobActionsContract,
+    /** What tools exist and which roles get them */
+    toolCatalog: toolCatalogContract,
 });
 
 export type AppContract = typeof appContract;

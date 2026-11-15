@@ -54,6 +54,26 @@ export const knowledgeHitSchema = z.object({
     score: z.number(),
 });
 
+/** A page in a project's hand-written "Project notes", as the notes tab lists it. */
+export const knowledgeNotePageSchema = z.object({
+    id: z.string(),
+    title: z.string(),
+    /** `agent:<jobId>`, `user`, or null (written before authors were recorded). */
+    author: z.string().nullable(),
+    updatedAt: z.string(),
+    chars: z.number(),
+    /** The start of the page, whitespace collapsed. */
+    preview: z.string(),
+});
+
+export const knowledgeNoteSchema = z.object({
+    id: z.string(),
+    title: z.string(),
+    body: z.string(),
+    author: z.string().nullable(),
+    updatedAt: z.string(),
+});
+
 export const knowledgePluginInfoSchema = z.object({
     id: z.string(),
     name: z.string(),
@@ -117,6 +137,44 @@ export const knowledgeContract = oc.tag('Knowledge').prefix('/knowledge').router
     removeDoc: oc
         .route({ method: 'POST', path: '/docs/remove', summary: 'Delete one page' })
         .input(z.object({ id: z.string() }))
+        .output(z.object({ removed: z.boolean() })),
+    notesOverview: oc
+        .route({ method: 'GET', path: '/notes', summary: "A project's hand-written notes, newest first" })
+        .input(
+            z.object({
+                scope: z.string().trim().min(1).max(200),
+                /** Matched against the title and the text, ignoring case. */
+                query: z.string().trim().max(200).optional(),
+                limit: z.coerce.number().int().min(1).max(100).default(50),
+                /** The overview never reads past the server's 200-page cap. */
+                offset: z.coerce.number().int().min(0).max(200).default(0),
+            }),
+        )
+        .output(z.object({ source: z.object({ id: z.string(), name: z.string(), scope: z.string() }), pages: z.array(knowledgeNotePageSchema), total: z.number() })),
+    notesPage: oc
+        .route({ method: 'GET', path: '/notes/page', summary: 'One note, with its full text (to edit it)' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200), id: z.string() }))
+        .output(z.object({ page: knowledgeNoteSchema })),
+    notesWrite: oc
+        .route({ method: 'POST', path: '/notes/write', summary: 'Create, append to, or replace a page of the notes' })
+        .input(
+            z.object({
+                scope: z.string().trim().min(1).max(200),
+                mode: z.enum(['create', 'append', 'replace']),
+                title: z.string().trim().min(1).max(200).optional(),
+                body: z.string().trim().min(1).max(200_000),
+                /** The page to append to or replace: its title (or id). */
+                page: z.string().trim().min(1).max(200).optional(),
+            }),
+        )
+        .output(z.object({ docId: z.string(), title: z.string(), action: z.string() })),
+    notesRename: oc
+        .route({ method: 'POST', path: '/notes/rename', summary: 'Rename one page of the notes (refuses a title already used)' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200), id: z.string(), title: z.string().trim().min(1).max(200) }))
+        .output(z.object({ page: knowledgeNotePageSchema })),
+    notesRemove: oc
+        .route({ method: 'POST', path: '/notes/remove', summary: 'Delete one page of the notes' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200), id: z.string() }))
         .output(z.object({ removed: z.boolean() })),
     search: oc
         .route({ method: 'POST', path: '/search', summary: 'Search the way an agent would (to try a source out)' })

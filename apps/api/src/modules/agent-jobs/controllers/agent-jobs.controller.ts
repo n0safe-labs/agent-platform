@@ -7,6 +7,9 @@ import { agentJobsContract, parseModelPrices } from '@agent-platform/api-contrac
 import { EnvService } from '@/config/env/env.module';
 import { actorLabel } from '@/core/auth/principal';
 import { AgentJobsService } from '../services/agent-jobs.service';
+import { AgentJobControlService } from '../services/agent-job-control.service';
+import { AgentCheckpointsService } from '../services/agent-checkpoints.service';
+import { AgentRuntimeCapabilitiesService } from '../services/agent-runtime-capabilities.service';
 import { AgentRuntimeHealthService } from '@/core/agent-runtime/services/agent-runtime-health.service';
 import { AgentRepositoryConfigsRepository } from '../repositories/agent-repository-configs.repository';
 import { SimilarIssuesService } from '../services/similar-issues.service';
@@ -32,6 +35,9 @@ export class AgentJobsController {
     constructor(
         private readonly registry: PluginRegistry,
         private readonly jobsService: AgentJobsService,
+        private readonly control: AgentJobControlService,
+        private readonly checkpoints: AgentCheckpointsService,
+        private readonly capabilities: AgentRuntimeCapabilitiesService,
         private readonly runtimeHealth: AgentRuntimeHealthService,
         private readonly configsRepository: AgentRepositoryConfigsRepository,
         private readonly similarIssues: SimilarIssuesService,
@@ -63,6 +69,8 @@ export class AgentJobsController {
             const { jobs, total } = await this.jobsService.list({
                 repositoryFullName: input.repositoryFullName,
                 issueNumber: input.issueNumber,
+                query: input.query,
+                conversationId: input.conversationId,
                 state: input.state,
                 trigger: input.trigger,
                 limit: input.limit,
@@ -131,6 +139,7 @@ export class AgentJobsController {
                 role,
                 targetType: kind,
                 triggerActor: actorLabel(),
+                priority: input.priority,
                 idempotencyKey: input.idempotencyKey ?? null,
             });
             return { job: adaptAgentJob(job, this.refOf), created };
@@ -282,6 +291,70 @@ export class AgentJobsController {
         return implement(agentJobsContract.answer).handler(async ({ input }) => {
             const { job } = await this.jobsService.answer(input.jobId, input.answer ?? '', actorLabel(), input.answers);
             return { job: adaptAgentJob(job, this.refOf) };
+        });
+    }
+
+    @Implement(agentJobsContract.setPriority)
+    setPriority() {
+        return implement(agentJobsContract.setPriority).handler(async ({ input }) => {
+            const job = await this.control.setPriority(input.jobId, input.priority, actorLabel());
+            return { job: adaptAgentJob(job, this.refOf) };
+        });
+    }
+
+    @Implement(agentJobsContract.pause)
+    pause() {
+        return implement(agentJobsContract.pause).handler(async ({ input }) => {
+            const job = await this.control.pause(input.jobId, input.reason, actorLabel());
+            return { job: adaptAgentJob(job, this.refOf) };
+        });
+    }
+
+    @Implement(agentJobsContract.resume)
+    resume() {
+        return implement(agentJobsContract.resume).handler(async ({ input }) => {
+            const job = await this.control.resume(input.jobId, actorLabel());
+            return { job: adaptAgentJob(job, this.refOf) };
+        });
+    }
+
+    @Implement(agentJobsContract.steer)
+    steer() {
+        return implement(agentJobsContract.steer).handler(async ({ input }) => {
+            const job = await this.control.steer(input.jobId, input.text, input.kind ?? 'note', actorLabel());
+            return { job: adaptAgentJob(job, this.refOf) };
+        });
+    }
+
+    @Implement(agentJobsContract.replay)
+    replay() {
+        return implement(agentJobsContract.replay).handler(async ({ input }) => {
+            const { job, created } = await this.control.replay(input.jobId, actorLabel(), input.note);
+            return { job: adaptAgentJob(job, this.refOf), created };
+        });
+    }
+
+    @Implement(agentJobsContract.checkpoints)
+    checkpointsList() {
+        return implement(agentJobsContract.checkpoints).handler(async ({ input }) => {
+            await this.jobsService.getJobOrThrow(input.jobId);
+            const rows = await this.checkpoints.list(input.jobId);
+            return {
+                checkpoints: rows.map((row) => ({
+                    id: row.id,
+                    jobId: row.jobId,
+                    step: row.step,
+                    state: row.state,
+                    createdAt: new Date(row.createdAt).toISOString(),
+                })),
+            };
+        });
+    }
+
+    @Implement(agentJobsContract.runtimeCapabilities)
+    runtimeCapabilities() {
+        return implement(agentJobsContract.runtimeCapabilities).handler(async () => {
+            return await this.capabilities.get();
         });
     }
 

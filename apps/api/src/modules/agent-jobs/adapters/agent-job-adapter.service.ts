@@ -30,6 +30,7 @@ export interface AgentJobView {
     role: AgentRoleView;
     targetType: 'issue' | 'pull_request' | 'release' | 'commits' | 'repository' | 'diff' | 'text' | 'task';
     parentJobId: string | null;
+    originConversationId: string | null;
     repositoryFullName: string;
     sourcePlugin: string;
     sourceScope: string;
@@ -43,6 +44,9 @@ export interface AgentJobView {
     agentProvider: string | null;
     agentModel: string | null;
     workerId: string | null;
+    /** Higher runs first; ties are broken by creation time. */
+    priority: number;
+    paused: boolean;
     workerRuntime: string | null;
     agentHostUrl: string | null;
     sessionUri: string | null;
@@ -65,6 +69,7 @@ export interface AgentJobView {
     mentionedHandles: string[];
     lastHeartbeatAt: string | null;
     nextAttemptAt: string | null;
+    pausedAt: string | null;
     createdAt: string;
     updatedAt: string;
     startedAt: string | null;
@@ -92,6 +97,7 @@ export function adaptAgentJob(job: Record<string, any>, refOf?: (job: Record<str
         role: job.role ?? 'issue_solver',
         targetType: job.targetType ?? 'issue',
         parentJobId: job.parentJobId ?? null,
+        originConversationId: job.originConversationId ?? null,
         repositoryFullName: job.repositoryFullName,
         sourcePlugin: job.sourcePlugin,
         sourceScope: job.sourceScope ?? job.repositoryFullName,
@@ -105,6 +111,8 @@ export function adaptAgentJob(job: Record<string, any>, refOf?: (job: Record<str
         agentProvider: job.agentProvider ?? null,
         agentModel: job.agentModel ?? null,
         workerId: job.workerId ?? null,
+        priority: job.priority ?? 0,
+        paused: job.paused === true,
         workerRuntime: job.workerRuntime ?? null,
         agentHostUrl: job.agentHostUrl ?? null,
         sessionUri: job.sessionUri ?? null,
@@ -127,6 +135,7 @@ export function adaptAgentJob(job: Record<string, any>, refOf?: (job: Record<str
         mentionedHandles: job.mentionedHandles ?? [],
         lastHeartbeatAt: iso(job.lastHeartbeatAt),
         nextAttemptAt: iso(job.nextAttemptAt),
+        pausedAt: iso(job.pausedAt),
         createdAt: iso(job.createdAt) as string,
         updatedAt: iso(job.updatedAt) as string,
         startedAt: iso(job.startedAt),
@@ -183,11 +192,14 @@ export interface AgentRepositoryConfigView {
     followReplies: boolean;
     instructions: string;
     harness: string | null;
+    harnessDocument: string | null;
+    harnessDocumentVersion: number | null;
     allowAccessRequests: boolean;
     autonomy: 'interactive' | 'autonomous';
     maxSteps: number;
     toolPreset: 'full' | 'no-shell' | 'read-only';
     effort: 'auto' | 'quick' | 'standard' | 'thorough';
+    mcpServers: Record<string, { enabled?: boolean; headers?: Record<string, string> }>;
     createdAt: string;
     updatedAt: string;
 }
@@ -239,11 +251,14 @@ export function adaptAgentRepositoryConfig(config: Record<string, any>): AgentRe
         followReplies: config.followReplies ?? false,
         instructions: config.instructions ?? '',
         harness: config.harness ?? null,
+        harnessDocument: config.harnessDocument ?? null,
+        harnessDocumentVersion: config.harnessDocumentVersion ?? null,
         allowAccessRequests: config.allowAccessRequests ?? true,
         autonomy: config.autonomy === 'autonomous' ? 'autonomous' : 'interactive',
         maxSteps: config.maxSteps ?? 60,
         toolPreset: config.toolPreset === 'no-shell' || config.toolPreset === 'read-only' ? config.toolPreset : 'full',
         effort: config.effort === 'quick' || config.effort === 'standard' || config.effort === 'thorough' ? config.effort : 'auto',
+        mcpServers: config.mcpServers && typeof config.mcpServers === 'object' ? config.mcpServers : {},
         createdAt: iso(config.createdAt) as string,
         updatedAt: iso(config.updatedAt) as string,
     };

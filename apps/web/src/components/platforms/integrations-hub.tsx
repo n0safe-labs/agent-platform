@@ -9,6 +9,7 @@ import { EmptyState, Notice, PageHeader, SelectField, Stat } from '@/components/
 import { PageError, PageLoading } from '@/components/app/states';
 import { InstallCard } from './install-card';
 import { IntegrationCard } from './integration-card';
+import { IntegrationMatrix } from './integration-matrix';
 import type { CheckResult } from './plugin-card';
 import { CATEGORY_LABEL, CATEGORY_PURPOSE, FILTER_THRESHOLD, categoryOf, countStatuses, filterEntries, nextStep, statusOf, type Category, type Entry, type NextStep, type StatusFilter } from '@/lib/integrations';
 import { orpc } from '@/lib/api';
@@ -92,6 +93,7 @@ export function IntegrationsHub({ only }: { only?: Category }) {
             ) : null}
 
             {only ? null : <AtAGlance counts={counts} step={step} onOpen={setOpenId} />}
+            {only ? null : <IntegrationMatrix platforms={platformStatus.data?.platforms ?? []} />}
             {only && step.category === only && step.kind !== 'done' ? <NextStepBanner step={step} onOpen={setOpenId} /> : null}
 
             {showFilters ? (

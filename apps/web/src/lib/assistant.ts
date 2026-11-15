@@ -296,6 +296,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     { name: 'review', title: 'Review a pull request', hint: 'owner/repo and number', template: 'Review pull request <number> of <owner/repo>' },
     { name: 'test', title: 'Test an app', hint: 'app and environment', template: 'Test <what to check> of <app> on staging with real API calls' },
     { name: 'investigate', title: 'Investigate a problem', hint: 'a job or symptom', template: 'Investigate why <job or symptom> failed' },
+    { name: 'job', title: 'Look at a job', hint: 'job id', template: 'job <job-id>' },
     { name: 'projects', title: 'List projects', hint: 'optional filter', template: 'List the projects I can work on' },
     { name: 'environments', title: 'Show environments', hint: 'what runs where', template: 'What runs where for <project>?' },
 ];
@@ -357,6 +358,151 @@ export function filterConversations<T extends { title: string; scope: string | n
 /** The project part of `<platform>:<project>`. */
 export function scopeName(scope: string | null | undefined): string {
     return scope ? scope.slice(scope.indexOf(':') + 1) : '';
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Work started or looked at in the conversation, so the chat can link back to the job pages.
+
+export interface RelatedJob {
+    id: string;
+    title: string;
+    state: string;
+    repository: string | null;
+    /** The dashboard address the tool returned, when it had one. */
+    href: string | null;
+}
+
+interface JobLike {
+    id: string;
+    title?: unknown;
+    state?: unknown;
+    repository?: unknown;
+    href?: unknown;
+}
+
+const isJobLike = (value: unknown): value is JobLike => typeof value === 'object' && value !== null && typeof (value as { id?: unknown }).id === 'string';
+const asText = (value: unknown, fallback = ''): string => (typeof value === 'string' && value.trim() ? value : fallback);
+
+/** Every job a conversation mentions, in first-seen order: tool cards, proposals, and the actions of a reply. */
+/** Messages whose text, tool label or arguments contain every word typed (case-insensitive). */
+export function findMessageIds(
+    messages: ReadonlyArray<{ id: string; content: string; toolName?: string | null; tool?: { label?: string | null; args?: Record<string, unknown> | null } | null }>,
+    query: string,
+): string[] {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    return messages
+        .filter((message) => {
+            const haystack = `${message.content} ${message.toolName ?? ''} ${message.tool?.label ?? ''} ${message.tool?.args ? JSON.stringify(message.tool.args) : ''}`.toLowerCase();
+            return words.every((word) => haystack.includes(word));
+        })
+        .map((message) => message.id);
+}
+
+export function relatedJobs(
+    messages: ReadonlyArray<{
+        actions?: ReadonlyArray<{ label?: string; jobId?: string | null; href?: string | null }> | null | undefined;
+        tool?: { card?: unknown } | null | undefined;
+    }>,
+): RelatedJob[] {
+    const found = new Map<string, RelatedJob>();
+    const add = (job: JobLike, fallbackTitle = '') => {
+        const previous = found.get(job.id);
+        found.set(job.id, {
+            id: job.id,
+            title: asText(job.title, previous?.title || fallbackTitle || `Job ${job.id.slice(0, 8)}`),
+            state: asText(job.state, previous?.state ?? ''),
+            repository: asText(job.repository, previous?.repository ?? '') || null,
+            href: asText(job.href, previous?.href ?? '') || null,
+        });
+    };
+    for (const message of messages) {
+        const card = message.tool?.card as { type?: unknown; job?: unknown; items?: unknown; jobId?: unknown; title?: unknown } | null | undefined;
+        if (card) {
+            if (card.type === 'job' && isJobLike(card.job)) add(card.job);
+            if (card.type === 'jobs' && Array.isArray(card.items)) for (const item of card.items) if (isJobLike(item)) add(item);
+            if (card.type === 'proposal' && typeof card.jobId === 'string') add({ id: card.jobId, title: card.title }, asText(card.title));
+        }
+        for (const action of message.actions ?? []) {
+            if (!action.jobId) continue;
+            add({ id: action.jobId, href: action.href }, asText(action.label));
+        }
+    }
+    return [...found.values()];
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Day separators and per-conversation drafts.
+
+/** The local day of a timestamp, for comparing two messages; '' when it is not a date. */
+export function dayKey(iso: string | null | undefined): string {
+    if (!iso) return '';
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+/** "Today", "Yesterday", the weekday inside a week, then a short date. */
+export function dayLabel(iso: string, now = new Date()): string {
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '';
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const then = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    const days = Math.round((start - then) / 86_400_000);
+    if (days === 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    if (days > 1 && days < 7) return date.toLocaleDateString(undefined, { weekday: 'long' });
+    return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Opening the side panel from anywhere (a job action, a card) with a prompt or a conversation.
+
+/** An absolute permalink to one message of a conversation (the chat route scrolls to it). */
+export function messageUrl(conversationId: string, messageId: string, origin = typeof window === 'undefined' ? '' : window.location.origin): string {
+    const query = new URLSearchParams({ c: conversationId, m: messageId }).toString();
+    return `${origin}/chat?${query}`;
+}
+
+/** The question the dashboard asks about a job, worded so the assistant has the id as well as the human reference. */
+export function jobQuestion(job: { id: string; sourceRef: string; issueTitle?: string | null }): string {
+    return `Explain what happened in job ${job.sourceRef}${job.issueTitle ? ` (${job.issueTitle})` : ''}, job ID ${job.id}, and suggest the next step.`;
+}
+
+export const ASSISTANT_OPEN_EVENT = 'ap-assistant-open';
+
+export interface AssistantOpenDetail {
+    /** Send this as a new conversation. */
+    prompt?: string;
+    /** Show this conversation instead of the last one. */
+    conversationId?: string | null;
+}
+
+export function openAssistant(detail: AssistantOpenDetail = {}): void {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(new CustomEvent<AssistantOpenDetail>(ASSISTANT_OPEN_EVENT, { detail }));
+}
+
+const DRAFT_PREFIX = 'ap-assistant-draft:';
+
+/** A draft per conversation, so switching away and back never loses what was typed. */
+export function readDraft(key: string): string {
+    if (typeof window === 'undefined') return '';
+    try {
+        return window.localStorage.getItem(`${DRAFT_PREFIX}${key}`) ?? '';
+    } catch {
+        return '';
+    }
+}
+
+export function writeDraft(key: string, value: string): void {
+    if (typeof window === 'undefined') return;
+    try {
+        if (value) window.localStorage.setItem(`${DRAFT_PREFIX}${key}`, value);
+        else window.localStorage.removeItem(`${DRAFT_PREFIX}${key}`);
+    } catch {
+        /* storage blocked */
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

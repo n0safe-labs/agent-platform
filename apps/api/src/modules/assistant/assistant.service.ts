@@ -7,7 +7,8 @@ import { actorLabel, currentPrincipal } from '@/core/auth/principal';
 import { SettingsService } from '@/modules/settings/settings.service';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { buildSystemPrompt, runAssistantLoop, type LoopMessage, type LoopModel, type ToolOutcome } from './assistant-loop';
-import { summarizeTool, toolError } from './assistant-helpers';
+import { snippetAround, summarizeTool, toolError } from './assistant-helpers';
+import { redactSecrets } from '@/modules/agent-jobs/safety/redaction';
 import { proposalCard, toolLabel, trimArgs } from './assistant-cards';
 import { TITLE_SYSTEM_PROMPT, buildMarkdown, cleanTitle, exportFilename, placeholderTitle } from './assistant-conversation';
 import { AssistantToolsService, PROPOSAL_TOOLS } from './assistant-tools';
@@ -202,6 +203,40 @@ export class AssistantService implements OnModuleInit {
         return { conversation: conversationView(conversation, count, this.runs.has(conversation.id)), messages: visible.map(messageView) };
     }
 
+    /** Start a new conversation from one of the person's messages, keeping everything before it. */
+    async branch(messageId: string, title?: string): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
+        const owner = actorLabel();
+        const found = await this.repository.findMessageOwned(messageId, owner);
+        if (!found) throw new NotFoundException('Message not found');
+        const copied = await this.repository.branch(messageId, owner, title);
+        if (!copied) throw new NotFoundException('Message not found');
+        const visible = copied.messages.filter((row) => !hidden(row));
+        const count = copied.messages.filter((row) => row.role === 'user' || (row.role === 'assistant' && row.content.trim())).length;
+        return { conversation: conversationView(copied.conversation, count, false), messages: visible.map(messageView) };
+    }
+
+    /** Search inside the person's own conversations; never another account's, administrators included. */
+    async search(query: string, limit: number): Promise<Array<{
+        conversationId: string;
+        conversationTitle: string;
+        messageId: string;
+        role: 'user' | 'assistant';
+        snippet: string;
+        createdAt: string;
+    }>> {
+        const rows = await this.repository.searchOwned(actorLabel(), query, limit);
+        return rows
+            .filter((row) => row.role === 'user' || row.role === 'assistant')
+            .map((row) => ({
+                conversationId: row.conversationId,
+                conversationTitle: row.conversationTitle,
+                messageId: row.messageId,
+                role: row.role as 'user' | 'assistant',
+                snippet: snippetAround(row.content, query),
+                createdAt: row.createdAt.toISOString(),
+            }));
+    }
+
     /** Aborts the run of a conversation; the run itself stores "Stopped." and closes its tool rows. */
     async stop(conversationId: string): Promise<boolean> {
         const conversation = await this.owned(conversationId);
@@ -346,7 +381,7 @@ export class AssistantService implements OnModuleInit {
             if (!request || !allowed) failure = 'The proposal has no request to run';
             else {
                 try {
-                    outcome = await this.tools.forSend({ actor, role, scope: conversation.scope }).execute(request.tool, request.args);
+                    outcome = await this.tools.forSend({ actor, role, scope: conversation.scope, conversationId: conversation.id }).execute(request.tool, request.args);
                     failure = outcomeFailure(outcome);
                 } catch (error) {
                     failure = toolError(error);
@@ -385,6 +420,22 @@ export class AssistantService implements OnModuleInit {
         return { filename: exportFilename(conversation.title, conversation.createdAt), markdown: buildMarkdown({ title: conversation.title, createdAt: conversation.createdAt, rows }) };
     }
 
+    /** A copy meant for sharing: tool steps optional, every text redacted. */
+    async exportShare(conversationId: string, includeToolCalls: boolean): Promise<{ filename: string; markdown: string; redactions: number }> {
+        const thread = await this.repository.thread(conversationId, actorLabel());
+        if (!thread) throw new NotFoundException('Conversation not found');
+        const { conversation, messages } = thread;
+        let redactions = 0;
+        const rows = messages
+            .filter((row) => !hidden(row) && (includeToolCalls || row.role !== 'tool'))
+            .map((row) => {
+                const result = redactSecrets(row.role === 'tool' ? summarizeTool(row.content) : row.content);
+                redactions += result.total;
+                return { role: row.role, content: result.text, toolName: row.toolName, tool: includeToolCalls ? (row.tool ?? null) : null, createdAt: row.createdAt };
+            });
+        return { filename: exportFilename(`${conversation.title} (shared)`, conversation.createdAt), markdown: buildMarkdown({ title: conversation.title, createdAt: conversation.createdAt, rows }), redactions };
+    }
+
     /** The background work of one message. It never throws: whatever goes wrong becomes an assistant message. */
     private async run(input: { conversation: AgentAssistantConversationRow; actor: string; role: 'admin' | 'viewer'; provider: string; model: string | null; controller: AbortController }): Promise<void> {
         const { conversation, actor, role, controller } = input;
@@ -404,7 +455,7 @@ export class AssistantService implements OnModuleInit {
             const model: LoopModel = { chat: ({ messages, tools, signal }) => plugin.chat!(ctx, { model: input.model, messages, tools, signal }) };
             const result = await runAssistantLoop({
                 model,
-                tools: this.tools.forSend({ actor, role, scope: conversation.scope }),
+                tools: this.tools.forSend({ actor, role, scope: conversation.scope, conversationId: conversation.id }),
                 system: buildSystemPrompt({ role, today: new Date().toISOString().slice(0, 10), scope: conversation.scope }),
                 history,
                 describeError: toolError,

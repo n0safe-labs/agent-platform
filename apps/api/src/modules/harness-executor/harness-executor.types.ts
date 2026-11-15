@@ -1,0 +1,158 @@
+import type {
+    HarnessAbAssignment,
+    HarnessAbVariant,
+    HarnessApprovalKind,
+    HarnessBudgets,
+    HarnessCompletionCheck,
+    HarnessLayer,
+    HarnessLayerSpec,
+    HarnessOutputContract,
+    HarnessPhaseRole,
+    HarnessRuntimeCapabilityInput,
+    HarnessStopCondition,
+    HarnessVariableValues,
+} from '@agent-platform/api-contracts';
+
+/** Where a harness document lives. `kind` defaults to `harness`. */
+export interface HarnessDocumentRef {
+    kind?: string;
+    scope: string;
+    key: string;
+    /** Pin the document to this version instead of reading the current one. */
+    version?: number;
+}
+
+export interface ResolvedHarnessDocument {
+    kind: string;
+    scope: string;
+    key: string;
+    version: number;
+}
+
+export interface HarnessAbOptions {
+    /** Share of job ids routed to variant `b`, 0..100. Defaults to the document's `metadata.abPercentage`, then 50 when a `b` exists. */
+    percentage?: number;
+    /** Variant `a`. Defaults to the requested document. */
+    a?: HarnessDocumentRef;
+    /** Variant `b`. Defaults to `metadata.abKey` / `metadata.abVersion` in the requested document's scope. */
+    b?: HarnessDocumentRef;
+}
+
+export interface HarnessPhaseModelRoutingInput {
+    default?: string;
+    byPhase?: Record<string, string>;
+    byRole?: Record<string, string>;
+}
+
+export interface HarnessExecutorRequest {
+    document: HarnessDocumentRef;
+    /** Subject for A/B routing. The same job id always lands on the same variant. */
+    jobId?: string;
+    variables?: Record<string, unknown>;
+    /** Extra patches merged over the stored document, org < project < repository. */
+    layers?: HarnessLayerSpec[];
+    /** What the worker declares it can do; absence skips capability negotiation. */
+    runtime?: HarnessRuntimeCapabilityInput;
+    /** Refuse when required capabilities are missing. Defaults true. */
+    requireCapabilities?: boolean;
+    /** Extra capability aliases: capability -> names the runtime may offer instead. */
+    substitutes?: Record<string, readonly string[]>;
+    /** Per-phase model routing; overrides `metadata.modelRouting`. */
+    models?: HarnessPhaseModelRoutingInput;
+    ab?: HarnessAbOptions;
+}
+
+export type HarnessCapabilityKind = 'feature' | 'tool' | 'provider';
+
+export interface HarnessCapabilityGap {
+    /** The requirement as written in the spec. */
+    capability: string;
+    kind: HarnessCapabilityKind;
+    name: string;
+    reason: string;
+    /** Alternatives this runtime actually declares, so a caller can act on them. */
+    substitutes: string[];
+    /** Alternatives known to be close, declared or not. */
+    alternatives: string[];
+}
+
+export interface HarnessPhaseGate {
+    phaseId: string;
+    /** Position in the resolved execution order (dependencies first). */
+    order: number;
+    requires: string[];
+    /** Ids listed in `requires` that the harness does not define. */
+    unknownRequires: string[];
+    approval: HarnessApprovalKind;
+}
+
+export interface HarnessExecutionPhase {
+    id: string;
+    name: string;
+    role: HarnessPhaseRole;
+    systemPrompt: string;
+    prompt: string;
+    toolAllowlist: string[];
+    toolDenylist: string[];
+    budgets: HarnessBudgets;
+    outputContract: HarnessOutputContract;
+    stopConditions: HarnessStopCondition[];
+    approval: HarnessApprovalKind;
+    /** Model for this phase, from routing; null means the job default applies. */
+    model: string | null;
+    gate: HarnessPhaseGate;
+}
+
+export interface HarnessModelRouting {
+    default: string | null;
+    byPhase: Record<string, string>;
+    byRole: Record<string, string>;
+}
+
+export interface HarnessExecutionRefusal {
+    reasons: string[];
+    missingVariables: string[];
+    invalidVariables: string[];
+    unresolvedPlaceholders: string[];
+    missingCapabilities: string[];
+}
+
+export interface HarnessExecutionProfile {
+    ok: boolean;
+    specId: string;
+    specVersion: string;
+    /** The version that was actually read (pinned or current), after A/B routing. */
+    document: ResolvedHarnessDocument;
+    /** Null when no A/B variant is configured, or when routing was skipped. */
+    ab: HarnessAbAssignment | null;
+    variant: HarnessAbVariant;
+    layers: HarnessLayer[];
+    variables: HarnessVariableValues;
+    systemPrompt: string;
+    phases: HarnessExecutionPhase[];
+    toolAllowlist: string[];
+    budgets: HarnessBudgets;
+    completionChecks: HarnessCompletionCheck[];
+    gates: HarnessPhaseGate[];
+    modelRouting?: HarnessModelRouting;
+    warnings: string[];
+    missingCapabilities: HarnessCapabilityGap[];
+    /** Null when the harness can run; populated with every blocking reason otherwise. */
+    refusal: HarnessExecutionRefusal | null;
+}
+
+export interface HarnessJobContext {
+    jobId?: string;
+    task?: string;
+    repositoryFullName?: string;
+    eventKind?: string;
+    projectInstructions?: string;
+}
+
+export interface HarnessJobCompletionContract {
+    checks: HarnessCompletionCheck[];
+    requiredPhases: string[];
+    requiredOutputs: string[];
+    criteria: string[];
+    verifyCommand: string;
+}

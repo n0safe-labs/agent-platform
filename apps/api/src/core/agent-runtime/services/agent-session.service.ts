@@ -1,8 +1,9 @@
+import { parseAgentNotice } from '../utils/agent-notice';
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { AgentHostClient } from '../ahp/ahp-client';
 import type { AhpActionEnvelope, AhpSessionState } from '../ahp/ahp.types';
-import { formLabels, parseAgentComment, parseAgentMessage, parseEnvironmentNote, parseEnvironmentRequest, parseMemoryNote, parsePresentCard, parseQuestionForm, parseWorkClaim, type QuestionForm } from '@agent-platform/api-contracts';
+import { formLabels, parseAgentComment, parseAgentMessage, parseEnvironmentNote, parseEnvironmentRequest, parseMemoryNote, parseParentMessage, parsePresentCard, parseQuestionForm, parseWorkClaim, type QuestionForm } from '@agent-platform/api-contracts';
 import { redactSecrets } from '../utils/redaction';
 
 export interface AgentSessionEvent {
@@ -486,6 +487,12 @@ export class AgentSessionService {
                 });
                 break;
             }
+            case 'chat/notice': {
+                // How the agent's own run is going (context compacted, repeating itself, budget low): validated, then shown in the session.
+                const notice = parseAgentNotice(action.notice);
+                if (notice) await emit({ type: 'notice', payload: { notice } });
+                break;
+            }
             case 'chat/present': {
                 // A card the agent wants people to see (status, findings, a table...): validated here, shown in the session.
                 const card = parsePresentCard(action.card);
@@ -522,6 +529,11 @@ export class AgentSessionService {
             case 'chat/message': {
                 const message = parseAgentMessage(action.message);
                 if (message) await emit({ type: 'message', payload: { message } });
+                break;
+            }
+            case 'chat/parent-message': {
+                const message = parseParentMessage(action.message);
+                if (message) await emit({ type: 'parent_message', payload: { message } });
                 break;
             }
             case 'chat/questions': {

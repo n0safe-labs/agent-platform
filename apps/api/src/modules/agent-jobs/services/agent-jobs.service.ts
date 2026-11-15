@@ -56,6 +56,8 @@ export interface CreateAgentJobInput {
     triggerRequest?: string | null;
     /** The effective policy that allowed this job; it keeps governing the run. */
     policySnapshot?: Record<string, unknown> | null;
+    /** Eval suite/case an eval job belongs to. */
+    evalContext?: Record<string, unknown> | null;
     timeoutSeconds?: number | null;
     trigger: AgentJobTriggerName;
     triggerActor?: string | null;
@@ -64,8 +66,12 @@ export interface CreateAgentJobInput {
     /** What a review or test run is about when it is not one ticket or pull request (see utils/review-target). */
     target?: Record<string, unknown> | null;
     parentJobId?: string | null;
+    /** Assistant conversation that asked for the work, when one did. */
+    originConversationId?: string | null;
     linkedRefs?: LinkedRef[];
     mentionedHandles?: string[];
+    /** Higher is claimed first; ties run oldest first. */
+    priority?: number;
     idempotencyKey?: string | null;
 }
 
@@ -130,13 +136,16 @@ export class AgentJobsService {
             triggerCommentId: input.triggerCommentId ?? null,
             triggerRequest: input.triggerRequest ?? null,
             policySnapshot: input.policySnapshot ?? null,
+            evalContext: input.evalContext ?? null,
             timeoutSeconds: input.timeoutSeconds ?? config?.jobTimeoutSeconds ?? 900,
+            priority: input.priority ?? 0,
             maxAttempts: 3,
             state: 'QUEUED',
             role,
             targetType,
             target: input.target ?? null,
             parentJobId: input.parentJobId ?? null,
+            originConversationId: input.originConversationId ?? null,
             linkedRefs: input.linkedRefs ?? [],
             mentionedHandles: input.mentionedHandles ?? [],
         };
@@ -222,6 +231,11 @@ export class AgentJobsService {
             payload: { childJobId: job.id, repositoryFullName: input.repositoryFullName },
         });
         return { job, spawned: true };
+    }
+
+    /** Remember which assistant conversation asked for a job, so the chat and the job page can link back to each other. */
+    async attachConversation(jobId: string, conversationId: string): Promise<void> {
+        await this.jobsRepository.patch(jobId, { originConversationId: conversationId });
     }
 
     async listChildren(parentJobId: string): Promise<AgentJob[]> {
@@ -450,10 +464,23 @@ export class AgentJobsService {
         return updated;
     }
 
-    /** The parent's thread follows its sub-tasks: tell it when one starts, waits or ends (not on every internal step). */
+    /**
+     * The parent's thread follows its sub-tasks: tell it when one starts, waits or ends (not on every internal step). The
+     * event lands on the parent's own stream, so the open session sees the child's progress without a refresh.
+     */
     private reportToParent(job: AgentJob): void {
         if (!job.parentJobId) return;
-        if (job.state === 'RUNNING' || job.state === 'WAITING_FOR_INPUT' || isTerminal(job.state)) void this.followUp.childrenReport(job.parentJobId);
+        if (job.state !== 'RUNNING' && job.state !== 'WAITING_FOR_INPUT' && !isTerminal(job.state)) return;
+        void this.followUp.childrenReport(job.parentJobId);
+        const name = job.issueTitle ?? `#${job.issueNumber}`;
+        const what = job.state === 'RUNNING' ? 'started working' : job.state === 'WAITING_FOR_INPUT' ? 'is waiting for a person' : job.state === 'SUCCEEDED' ? 'finished' : job.state === 'CANCELLED' ? 'was cancelled' : job.state === 'TIMED_OUT' ? 'timed out' : 'failed';
+        void this.events
+            .record(job.parentJobId, 'job.sub_agent_update', {
+                level: job.state === 'WAITING_FOR_INPUT' ? 'warn' : job.state === 'FAILED' || job.state === 'TIMED_OUT' ? 'error' : 'info',
+                message: `Sub-agent “${name}” ${what}`,
+                payload: { childJobId: job.id, childState: job.state, childTitle: job.issueTitle, href: `/jobs/${job.id}` },
+            })
+            .catch(() => undefined);
     }
 
     private deriveIdempotencyKey(input: CreateAgentJobInput): string {

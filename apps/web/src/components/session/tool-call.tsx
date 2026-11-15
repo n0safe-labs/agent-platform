@@ -26,7 +26,11 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@n0safe-labs/ui/components/shadcn/collapsible';
 import { duration } from '@/lib/format';
 import { describeTool, groupSummary, toolKind, type Chip, type ToolKind } from '@/lib/tool-view';
+import { diffStat, toolDomId } from '@/lib/job-view';
+import { explainToolPrompt } from '@/lib/hitl';
 import { CopyButton } from './copy-button';
+import { ExplainStep } from './hitl';
+import { Highlight } from './highlight';
 import { richOutput } from './tool-output';
 import type { ToolPart } from '@/lib/session';
 import { cn } from '@/lib/utils';
@@ -178,11 +182,17 @@ function useElapsed(startedAt: string, running: boolean): string {
     return running ? duration(Math.max(0, now - new Date(startedAt).getTime())) : '';
 }
 
-export const ToolCall = memo(function ToolCall({ tool, expand }: { tool: ToolPart; expand: ExpandSignal }) {
+export const ToolCall = memo(function ToolCall({ tool, expand, variant = 'row', focused = false, query }: { tool: ToolPart; expand: ExpandSignal; variant?: 'row' | 'change'; focused?: boolean; query?: string }) {
     const [open, setOpen] = useState(false);
     useEffect(() => {
         if (expand.n) setOpen(expand.open);
     }, [expand]);
+    // A call that is the target of a jump or a search match shows what it did.
+    useEffect(() => {
+        if (focused && query?.trim()) setOpen(true);
+    }, [focused, query]);
+    const stat = variant === 'change' ? diffStat(tool) : null;
+    const failed = toolFailed(tool);
     const view = describeTool(tool);
     const { Icon, tone } = KIND_ICON[view.kind];
     const detail = prettyJson(tool.input);
@@ -191,26 +201,42 @@ export const ToolCall = memo(function ToolCall({ tool, expand }: { tool: ToolPar
     const rich = open ? richOutput(tool, view) : null;
     const elapsed = useElapsed(tool.startedAt, tool.status === 'running');
     // Say what the call did; the agent's own name for the tool is still there on hover and in the details.
-    const chips = view.chips;
+    // A change row shows +/- instead of the generic chips.
+    const chips = variant === 'change' ? view.chips.filter((chip) => !/^[+−]/.test(chip.text) && !/ lines?$/.test(chip.text)) : view.chips;
     return (
-        <Collapsible open={open} onOpenChange={setOpen} className="min-w-0 max-w-full">
-            <CollapsibleTrigger
-                disabled={!expandable}
-                title={tool.name}
-                className="flex w-full min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-md px-2 py-1 text-left text-sm outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-transparent"
-            >
-                <StatusIcon tool={tool} />
-                <Icon className={cn('size-3.5 shrink-0', tone)} aria-hidden="true" />
-                {view.server ? <span className="max-w-24 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{view.server}</span> : null}
-                {/* The verb may shrink a little; the target takes what is left and is cut with an ellipsis, never wider than the row. */}
-                <span className="max-w-[40%] shrink-0 truncate font-medium">{view.verb}</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{view.target}</span>
-                {/* Chips are a bonus: they clip instead of pushing the row wider. */}
-                {chips.length ? <span className="flex min-w-0 max-w-[45%] shrink items-center gap-1 overflow-hidden">{chips.slice(0, 3).map((chip) => <ChipView key={chip.text} chip={chip} />)}</span> : null}
-                {tool.status === 'denied' ? <span className="shrink-0 text-xs text-destructive">denied</span> : null}
-                {tool.status === 'running' ? <span className="shrink-0 text-xs tabular-nums text-info">{elapsed}</span> : tool.durationMs !== undefined ? <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{tool.durationMs < 1000 ? `${tool.durationMs}ms` : duration(tool.durationMs)}</span> : null}
-                {expandable ? <ChevronRightIcon className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none', open && 'rotate-90')} aria-hidden="true" /> : null}
-            </CollapsibleTrigger>
+        <Collapsible
+            open={open}
+            onOpenChange={setOpen}
+            id={toolDomId(tool.id)}
+            title={`Started ${new Date(tool.startedAt).toLocaleString()}`}
+            className={cn(
+                'min-w-0 max-w-full scroll-mt-16 rounded-md transition-shadow',
+                variant === 'change' && 'border border-l-2 bg-card/60 ' + (failed ? 'border-l-destructive' : view.kind === 'delete' ? 'border-l-destructive/70' : 'border-l-warning/70'),
+                failed && 'bg-destructive/5 ring-1 ring-destructive/30',
+                focused && 'ring-2 ring-primary',
+            )}
+        >
+            <div className="flex min-w-0 max-w-full items-center gap-0.5">
+                <CollapsibleTrigger
+                    disabled={!expandable}
+                    title={tool.name}
+                    className="flex w-full min-w-0 max-w-full flex-1 items-center gap-2 overflow-hidden rounded-md px-2 py-1 text-left text-sm outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:hover:bg-transparent"
+                >
+                    <StatusIcon tool={tool} />
+                    <Icon className={cn('size-3.5 shrink-0', tone)} aria-hidden="true" />
+                    {view.server ? <span className="max-w-24 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{view.server}</span> : null}
+                    {/* The verb may shrink a little; the target takes what is left and is cut with an ellipsis, never wider than the row. */}
+                    <span className="max-w-[40%] shrink-0 truncate font-medium">{view.verb}</span>
+                    <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"><Highlight text={view.target} query={query} /></span>
+                    {stat ? <span className="shrink-0 font-mono text-[11px] tabular-nums"><span className="text-success">+{stat.additions}</span> <span className="text-destructive">−{stat.deletions}</span></span> : null}
+                    {/* Chips are a bonus: they clip instead of pushing the row wider. */}
+                    {chips.length ? <span className="flex min-w-0 max-w-[45%] shrink items-center gap-1 overflow-hidden">{chips.slice(0, 3).map((chip) => <ChipView key={chip.text} chip={chip} />)}</span> : null}
+                    {tool.status === 'denied' ? <span className="shrink-0 text-xs text-destructive">denied</span> : null}
+                    {tool.status === 'running' ? <span className="shrink-0 text-xs tabular-nums text-info">{elapsed}</span> : tool.durationMs !== undefined ? <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{tool.durationMs < 1000 ? `${tool.durationMs}ms` : duration(tool.durationMs)}</span> : null}
+                    {expandable ? <ChevronRightIcon className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none', open && 'rotate-90')} aria-hidden="true" /> : null}
+                </CollapsibleTrigger>
+                <ExplainStep prompt={explainToolPrompt(tool)} />
+            </div>
             <CollapsibleContent className="min-w-0 max-w-full overflow-hidden">
                 {open ? (
                     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 px-2 pb-2 pt-1">
@@ -254,7 +280,7 @@ export const ToolCall = memo(function ToolCall({ tool, expand }: { tool: ToolPar
 });
 
 /** Consecutive tool calls read as one step: what they did, timed, and open only when it matters. */
-export const ToolGroup = memo(function ToolGroup({ tools, expand }: { tools: ToolPart[]; expand: ExpandSignal }) {
+export const ToolGroup = memo(function ToolGroup({ tools, expand, focusId, query }: { tools: ToolPart[]; expand: ExpandSignal; focusId?: string | null; query?: string }) {
     const running = tools.some((tool) => tool.status === 'running');
     const failed = tools.filter(toolFailed).length;
     const total = tools.reduce((sum, tool) => sum + (tool.durationMs ?? 0), 0);
@@ -269,6 +295,13 @@ export const ToolGroup = memo(function ToolGroup({ tools, expand }: { tools: Too
     useEffect(() => {
         if (running) setOpen(true); // a call starting is news
     }, [running]);
+    const holdsFocus = Boolean(focusId) && tools.some((tool) => toolDomId(tool.id) === focusId);
+    useEffect(() => {
+        if (holdsFocus) {
+            setOpen(true);
+            setShown(tools.length);
+        }
+    }, [holdsFocus, tools.length]);
     return (
         <Collapsible open={open} onOpenChange={setOpen} className="min-w-0 max-w-full overflow-hidden rounded-lg border bg-card/50">
             <CollapsibleTrigger className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-left text-xs text-muted-foreground outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring">
@@ -290,7 +323,7 @@ export const ToolGroup = memo(function ToolGroup({ tools, expand }: { tools: Too
                             Show {Math.min(hidden, GROUP_CAP)} earlier of {hidden}
                         </Button>
                     ) : null}
-                    {visible.map((tool) => <ToolCall key={tool.id} tool={tool} expand={expand} />)}
+                    {visible.map((tool) => <ToolCall key={tool.id} tool={tool} expand={expand} focused={toolDomId(tool.id) === focusId} {...(query ? { query } : {})} />)}
                 </div>
             </CollapsibleContent>
         </Collapsible>

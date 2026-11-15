@@ -1,0 +1,314 @@
+import { Injectable } from '@nestjs/common';
+import type { PlatformCheckRun, PlatformOperations, PlatformOperationsOverview, PlatformPullRequestReview, PlatformWorkflowJob } from '@agent-platform/plugin-sdk';
+import { GitHubAppService } from './github-app.service';
+import { GithubRepositoriesRepository } from './github-apps.repository';
+
+const MAX = 8;
+
+/** Read-only operational surfaces of one repository. Every optional surface fails independently and is reported. */
+@Injectable()
+export class GithubOperationsService implements PlatformOperations {
+    constructor(
+        private readonly github: GitHubAppService,
+        private readonly repositories: GithubRepositoriesRepository,
+    ) {}
+
+    private async clientFor(repositoryFullName: string) {
+        const repository = await this.repositories.findByFullName(repositoryFullName);
+        if (!repository) throw new Error(`${repositoryFullName} is not accessible to this GitHub App`);
+        const [owner, repo] = repository.fullName.split('/');
+        if (!owner || !repo) throw new Error(`Invalid repository name ${repository.fullName}`);
+        return { octokit: await this.github.installationClient(repository.installationId), owner, repo, repository };
+    }
+
+    async rerunFailedWorkflow(_ctx: unknown, repositoryFullName: string, runId: number): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        await octokit.rest.actions.reRunWorkflowFailedJobs({ owner, repo, run_id: runId });
+    }
+
+    async rerunWorkflow(_ctx: unknown, repositoryFullName: string, runId: number): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        await octokit.rest.actions.reRunWorkflow({ owner, repo, run_id: runId });
+    }
+
+    async cancelWorkflow(_ctx: unknown, repositoryFullName: string, runId: number): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        await octokit.rest.actions.cancelWorkflowRun({ owner, repo, run_id: runId });
+    }
+
+    async runJobs(_ctx: unknown, repositoryFullName: string, runId: number): Promise<PlatformWorkflowJob[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.actions.listJobsForWorkflowRun({ owner, repo, run_id: runId, per_page: 50 });
+        return response.data.jobs.map((job) => ({
+            id: job.id,
+            name: job.name,
+            status: job.status ?? 'unknown',
+            conclusion: job.conclusion ?? null,
+            startedAt: job.started_at ?? null,
+            completedAt: job.completed_at ?? null,
+            url: job.html_url ?? null,
+            steps: (job.steps ?? []).map((step) => ({ number: step.number, name: step.name, status: step.status, conclusion: step.conclusion ?? null })),
+        }));
+    }
+
+    async listCheckRuns(_ctx: unknown, repositoryFullName: string, ref: string): Promise<PlatformCheckRun[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.checks.listForRef({ owner, repo, ref, per_page: 100 });
+        return response.data.check_runs.map((run) => ({
+            name: run.name,
+            state: run.status,
+            conclusion: run.conclusion ?? null,
+            url: run.html_url ?? run.details_url ?? null,
+            summary: run.output?.title ?? run.output?.summary ?? null,
+        }));
+    }
+
+    async listPullRequestReviews(_ctx: unknown, repositoryFullName: string, limit = 5): Promise<PlatformPullRequestReview[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const pullRequests = await octokit.rest.pulls.list({ owner, repo, state: 'all', sort: 'updated', direction: 'desc', per_page: Math.min(Math.max(1, limit), 20) });
+        const perPullRequest = await Promise.all(
+            pullRequests.data.map(async (pull) => {
+                const response = await octokit.rest.pulls.listReviews({ owner, repo, pull_number: pull.number, per_page: 10 });
+                return response.data.map((review) => ({
+                    number: pull.number,
+                    title: pull.title,
+                    author: review.user?.login ?? 'ghost',
+                    state: review.state,
+                    submittedAt: review.submitted_at ?? null,
+                    body: (review.body ?? '').slice(0, 400),
+                    url: review.html_url ?? pull.html_url,
+                }));
+            }),
+        );
+        return perPullRequest.flat();
+    }
+
+    async setIssueLabel(_ctx: unknown, repositoryFullName: string, issueNumber: number, label: string, action: 'add' | 'remove'): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        if (action === 'add') await octokit.rest.issues.addLabels({ owner, repo, issue_number: issueNumber, labels: [label] });
+        else await octokit.rest.issues.removeLabel({ owner, repo, issue_number: issueNumber, name: label });
+    }
+
+    async listDiscussions(_ctx: unknown, repositoryFullName: string, limit = MAX): Promise<Array<{ number: number; title: string; url: string; category: string; comments: number; answered: boolean; updatedAt: string }>> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const data = await octokit.graphql<{
+            repository: {
+                discussions: {
+                    nodes: Array<{
+                        number: number;
+                        title: string;
+                        url: string;
+                        updatedAt: string;
+                        answerChosenAt: string | null;
+                        category: { name: string } | null;
+                        comments: { totalCount: number };
+                    }>;
+                };
+            } | null;
+        }>(
+            `query($owner: String!, $name: String!, $first: Int!) {
+                repository(owner: $owner, name: $name) {
+                    discussions(first: $first, orderBy: { field: UPDATED_AT, direction: DESC }) {
+                        nodes { number title url updatedAt answerChosenAt category { name } comments { totalCount } }
+                    }
+                }
+            }`,
+            { owner, name: repo, first: Math.min(25, Math.max(1, limit)) },
+        );
+        return (data.repository?.discussions.nodes ?? []).map((discussion) => ({
+            number: discussion.number,
+            title: discussion.title,
+            url: discussion.url,
+            category: discussion.category?.name ?? 'General',
+            comments: discussion.comments.totalCount,
+            answered: Boolean(discussion.answerChosenAt),
+            updatedAt: discussion.updatedAt,
+        }));
+    }
+
+    async discussionCategories(_ctx: unknown, repositoryFullName: string): Promise<Array<{ id: string; name: string }>> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const data = await octokit.graphql<{ repository: { discussionCategories: { nodes: Array<{ id: string; name: string }> } } | null }>(
+            `query($owner: String!, $name: String!) {
+                repository(owner: $owner, name: $name) { discussionCategories(first: 25) { nodes { id name } } }
+            }`,
+            { owner, name: repo },
+        );
+        return data.repository?.discussionCategories.nodes ?? [];
+    }
+
+    async createDiscussion(_ctx: unknown, repositoryFullName: string, input: { categoryId: string; title: string; body: string }): Promise<{ url: string }> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const data = await octokit.graphql<{ repository: { id: string } | null }>(
+            `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } }`,
+            { owner, name: repo },
+        );
+        const repositoryId = data.repository?.id;
+        if (!repositoryId) throw new Error(`No repository ${repositoryFullName}`);
+        const created = await octokit.graphql<{ createDiscussion: { discussion: { url: string } } }>(
+            `mutation($repositoryId: ID!, $categoryId: ID!, $title: String!, $body: String!) {
+                createDiscussion(input: { repositoryId: $repositoryId, categoryId: $categoryId, title: $title, body: $body }) { discussion { url } }
+            }`,
+            { repositoryId, categoryId: input.categoryId, title: input.title, body: input.body },
+        );
+        return { url: created.createDiscussion.discussion.url };
+    }
+
+    async replyToDiscussion(_ctx: unknown, repositoryFullName: string, discussionNumber: number, body: string): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const data = await octokit.graphql<{ repository: { discussion: { id: string } | null } | null }>(
+            `query($owner: String!, $name: String!, $number: Int!) {
+                repository(owner: $owner, name: $name) { discussion(number: $number) { id } }
+            }`,
+            { owner, name: repo, number: discussionNumber },
+        );
+        const discussionId = data.repository?.discussion?.id;
+        if (!discussionId) throw new Error(`No discussion #${discussionNumber} in ${repositoryFullName}`);
+        await octokit.graphql(
+            `mutation($discussionId: ID!, $body: String!) {
+                addDiscussionComment(input: { discussionId: $discussionId, body: $body }) { comment { id } }
+            }`,
+            { discussionId, body },
+        );
+    }
+
+    async resolveSecretScanningAlert(_ctx: unknown, repositoryFullName: string, alertNumber: number, resolution: string): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        await octokit.rest.secretScanning.updateAlert({ owner, repo, alert_number: alertNumber, state: 'resolved', resolution: resolution as 'false_positive' | 'wont_fix' | 'revoked' | 'used_in_tests' });
+    }
+
+    async dismissCodeScanningAlert(_ctx: unknown, repositoryFullName: string, alertNumber: number, reason: string): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        await octokit.rest.codeScanning.updateAlert({ owner, repo, alert_number: alertNumber, state: 'dismissed', dismissed_reason: reason as 'false positive' | "won't fix" | 'used in tests' });
+    }
+
+    async dismissDependabotAlert(_ctx: unknown, repositoryFullName: string, alertNumber: number, reason: string): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        await octokit.rest.dependabot.updateAlert({ owner, repo, alert_number: alertNumber, state: 'dismissed', dismissed_reason: reason as 'fix_started' | 'inaccurate' | 'no_bandwidth' | 'not_used' | 'tolerable_risk' });
+    }
+
+    async overview(_ctx: unknown, repositoryFullName: string): Promise<PlatformOperationsOverview> {
+        const { octokit, owner, repo, repository } = await this.clientFor(repositoryFullName);
+        const notes: string[] = [];
+
+        const [actions, deployments, releases] = await Promise.all([
+            octokit.rest.actions
+                .listWorkflowRunsForRepo({ owner, repo, per_page: MAX })
+                .then((response) =>
+                    response.data.workflow_runs.map((run) => ({
+                        id: run.id,
+                        name: run.name ?? run.display_title ?? `Run ${run.id}`,
+                        status: run.status ?? 'unknown',
+                        conclusion: run.conclusion ?? null,
+                        url: run.html_url ?? null,
+                        createdAt: run.created_at,
+                        attempt: run.run_attempt ?? 1,
+                    })),
+                )
+                .catch((error) => {
+                    notes.push(`Actions: ${messageOf(error)}`);
+                    return [];
+                }),
+            octokit.rest.repos
+                .listDeployments({ owner, repo, per_page: MAX })
+                .then(async (response) => {
+                    const rows = await Promise.all(
+                        response.data.map(async (deployment) => {
+                            // The latest status is the real state; a deployment row alone only says it was created.
+                            const status = await octokit.rest.repos
+                                .listDeploymentStatuses({ owner, repo, deployment_id: deployment.id, per_page: 1 })
+                                .then((statuses) => statuses.data[0] ?? null)
+                                .catch(() => null);
+                            return {
+                                id: deployment.id,
+                                environment: deployment.environment,
+                                ref: deployment.ref,
+                                state: status?.state ?? 'pending',
+                                url: status?.environment_url ?? null,
+                                createdAt: deployment.created_at,
+                            };
+                        }),
+                    );
+                    return rows;
+                })
+                .catch((error) => {
+                    notes.push(`Deployments: ${messageOf(error)}`);
+                    return [];
+                }),
+            octokit.rest.repos
+                .listReleases({ owner, repo, per_page: MAX })
+                .then((response) => response.data.map((release) => ({
+                    tag: release.tag_name,
+                    name: release.name ?? release.tag_name,
+                    publishedAt: release.published_at ?? null,
+                    url: release.html_url,
+                })))
+                .catch((error) => {
+                    notes.push(`Releases: ${messageOf(error)}`);
+                    return [];
+                }),
+        ]);
+
+
+        let dependabotAlerts: Array<{ number: number; packageName: string; severity: string; summary: string; url: string | null }> = [];
+        let dependabot: number | null = null;
+        try {
+            const alerts = await octokit.paginate(octokit.rest.dependabot.listAlertsForRepo, { owner, repo, per_page: 100, state: 'open' });
+            dependabot = alerts.length;
+            dependabotAlerts = alerts.slice(0, MAX).map((alert) => ({
+                number: alert.number,
+                packageName: alert.dependency.package?.name ?? 'unknown',
+                severity: alert.security_advisory.severity,
+                summary: alert.security_advisory.summary,
+                url: alert.html_url ?? null,
+            }));
+        } catch (error) {
+            notes.push(`Dependabot alerts: ${messageOf(error)}`);
+        }
+
+        let codeScanningAlerts: Array<{ number: number; rule: string; severity: string; description: string; url: string | null }> = [];
+        let codeScanning: number | null = null;
+        try {
+            const alerts = await octokit.paginate(octokit.rest.codeScanning.listAlertsForRepo, { owner, repo, per_page: 100, state: 'open' });
+            codeScanning = alerts.length;
+            codeScanningAlerts = alerts.slice(0, MAX).map((alert) => ({
+                number: alert.number,
+                rule: alert.rule?.id ?? alert.rule?.name ?? 'rule',
+                severity: alert.rule?.severity ?? alert.rule?.security_severity_level ?? 'unknown',
+                description: alert.rule?.description ?? 'Code scanning alert',
+                url: alert.html_url ?? null,
+            }));
+        } catch (error) {
+            notes.push(`Code scanning alerts: ${messageOf(error)}`);
+        }
+
+        let secretScanningAlerts: Array<{ number: number; secretType: string; validity: string; url: string | null }> = [];
+        let secretScanning: number | null = null;
+        try {
+            const alerts = await octokit.paginate(octokit.rest.secretScanning.listAlertsForRepo, { owner, repo, per_page: 100, state: 'open' });
+            secretScanning = alerts.length;
+            secretScanningAlerts = alerts.slice(0, MAX).map((alert) => ({
+                number: alert.number ?? 0,
+                secretType: alert.secret_type_display_name ?? alert.secret_type ?? 'secret',
+                validity: alert.validity ?? 'unknown',
+                url: alert.html_url ?? null,
+            }));
+        } catch (error) {
+            notes.push(`Secret scanning alerts: ${messageOf(error)}`);
+        }
+
+        const security = {
+            dependabot,
+            codeScanning,
+            secretScanning,
+            notes,
+            dependabotAlerts,
+            codeScanningAlerts,
+            secretScanningAlerts,
+        };
+
+        return { repository: repository.fullName, actions, deployments, releases, security };
+    }
+}
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));

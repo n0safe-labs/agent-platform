@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { and, asc, count, desc, eq, gte, inArray, isNull, lte, or, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, ilike, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import { DatabaseService } from '@/core/database/database.service';
 import { agentJobs } from '@/config/drizzle/schema';
 import { WORKER_STATES, type AgentJobState } from '../interfaces/agent-job-state';
@@ -7,9 +7,20 @@ import type { NewAgentJob } from '@/config/drizzle/schema';
 
 export type AgentJob = typeof agentJobs.$inferSelect;
 
+/** Everything the scheduler and the dashboard need in one read: totals plus per-dimension concurrency. */
+export interface SchedulingCounts {
+    active: number;
+    queued: number;
+    byProject: { project: string; active: number; queued: number }[];
+    activeByUser: Record<string, number>;
+    activeByModel: Record<string, number>;
+}
+
 export interface AgentJobListParams {
     repositoryFullName?: string;
     issueNumber?: number;
+    query?: string;
+    conversationId?: string;
     state?: AgentJobState;
     trigger?: string;
     limit?: number;
@@ -70,6 +81,8 @@ export class AgentJobsRepository {
         const {
             repositoryFullName,
             issueNumber,
+            query,
+            conversationId,
             state,
             trigger,
             limit = 20,
@@ -81,6 +94,19 @@ export class AgentJobsRepository {
         const conditions: SQL[] = [];
         if (repositoryFullName) conditions.push(eq(agentJobs.repositoryFullName, repositoryFullName));
         if (issueNumber) conditions.push(eq(agentJobs.issueNumber, issueNumber));
+        if (conversationId) conditions.push(eq(agentJobs.originConversationId, conversationId));
+        if (query) {
+            const escaped = query.replace(/[\\%_]/g, (character) => `\\${character}`);
+            const like = `%${escaped}%`;
+            conditions.push(
+                or(
+                    ilike(agentJobs.issueTitle, like),
+                    ilike(agentJobs.repositoryFullName, like),
+                    ilike(agentJobs.sourceScope, like),
+                    sql`${agentJobs.issueNumber}::text ilike ${like}`,
+                )!,
+            );
+        }
         if (state) conditions.push(eq(agentJobs.state, state));
         if (trigger) conditions.push(eq(agentJobs.trigger, trigger as never));
 
@@ -187,7 +213,64 @@ export class AgentJobsRepository {
         return Number(rows[0]?.count ?? 0);
     }
 
-    /** Queued jobs whose backoff window has elapsed, oldest first. */
+    /**
+     * Queue and concurrency counts grouped the way admission checks them. Queued + worker-holding states only, so a
+     * parked or finished job never consumes a quota.
+     */
+    async schedulingCounts(): Promise<SchedulingCounts> {
+        const project = sql<string>`${agentJobs.sourcePlugin} || ':' || coalesce(${agentJobs.sourceScope}, ${agentJobs.repositoryFullName})`;
+        const tracked = [...new Set<AgentJobState>([...WORKER_STATES, 'QUEUED'])];
+        const projectRows = await this.db
+            .select({ project, state: agentJobs.state, count: sql<number>`count(*)::int` })
+            .from(agentJobs)
+            .where(inArray(agentJobs.state, tracked))
+            .groupBy(project, agentJobs.state);
+        const byProject = new Map<string, { active: number; queued: number }>();
+        let active = 0;
+        let queued = 0;
+        for (const row of projectRows) {
+            const entry = byProject.get(row.project) ?? { active: 0, queued: 0 };
+            const value = Number(row.count);
+            if (row.state === 'QUEUED') {
+                entry.queued += value;
+                queued += value;
+            } else {
+                entry.active += value;
+                active += value;
+            }
+            byProject.set(row.project, entry);
+        }
+
+        const grouped = async (column: SQL<string>): Promise<Record<string, number>> => {
+            const rows = await this.db
+                .select({ key: column, count: sql<number>`count(*)::int` })
+                .from(agentJobs)
+                .where(inArray(agentJobs.state, [...WORKER_STATES]))
+                .groupBy(column);
+            const out: Record<string, number> = {};
+            for (const row of rows) {
+                if (row.key) out[row.key] = Number(row.count);
+            }
+            return out;
+        };
+
+        const [activeByUser, activeByModel] = await Promise.all([
+            grouped(sql<string>`coalesce(${agentJobs.triggerActor}, '')`),
+            grouped(sql<string>`coalesce(${agentJobs.agentModel}, '')`),
+        ]);
+
+        return {
+            active,
+            queued,
+            byProject: [...byProject.entries()]
+                .map(([name, counts]) => ({ project: name, ...counts }))
+                .sort((a, b) => b.active - a.active || b.queued - a.queued || a.project.localeCompare(b.project)),
+            activeByUser,
+            activeByModel,
+        };
+    }
+
+    /** Queued jobs whose backoff window has elapsed: priority DESC, then oldest first. Paused jobs are never claimed. */
     /** Reviews and test runs, newest first. */
     async listReviews(limit = 40): Promise<AgentJob[]> {
         return await this.db.select().from(agentJobs).where(inArray(agentJobs.role, ['code_reviewer', 'issue_triage', 'qa_tester', 'investigator'])).orderBy(desc(agentJobs.createdAt)).limit(limit);
@@ -201,10 +284,11 @@ export class AgentJobsRepository {
             .where(
                 and(
                     eq(agentJobs.state, 'QUEUED'),
+                    eq(agentJobs.paused, false),
                     or(isNull(agentJobs.nextAttemptAt), lte(agentJobs.nextAttemptAt, now)),
                 ),
             )
-            .orderBy(asc(agentJobs.createdAt))
+            .orderBy(desc(agentJobs.priority), asc(agentJobs.createdAt))
             .limit(limit);
     }
 
@@ -245,6 +329,15 @@ export class AgentJobsRepository {
             .select({ count: count() })
             .from(agentJobs)
             .where(eq(agentJobs.parentJobId, parentJobId));
+        return Number(rows[0]?.count ?? 0);
+    }
+
+    /** How many replays were started from this job (the safety cap). */
+    async countReplays(sourceJobId: string): Promise<number> {
+        const rows = await this.db
+            .select({ count: count() })
+            .from(agentJobs)
+            .where(sql`${agentJobs.policySnapshot}->>'replayedFromJobId' = ${sourceJobId}`);
         return Number(rows[0]?.count ?? 0);
     }
 

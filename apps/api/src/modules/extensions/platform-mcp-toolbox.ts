@@ -29,6 +29,9 @@ export interface ToolboxContext {
     tickets?: boolean;
 }
 
+/** Read-only in code and tickets, but their findings belong in Project notes: these roles may write knowledge. */
+export const KNOWLEDGE_WRITING_ROLES: readonly string[] = ['investigator', 'issue_triage'];
+
 const str = (description: string, extra: Record<string, unknown> = {}) => ({ type: 'string', description, ...extra });
 const NEEDS_APPROVAL = 'Needs a person\'s approval: if it answers needs_approval, stop and end your turn with request_capability of kind action, naming this tool and the target it gave.';
 
@@ -153,7 +156,7 @@ export const toolSpec = (name: string): ToolSpec | undefined => PLATFORM_TOOLS.f
 
 /** Whether a job may use (and is offered) a tool. Read-only roles never get tools that write. */
 export function toolAllowed(spec: ToolSpec, ctx: ToolboxContext): boolean {
-    if (spec.write && READ_ONLY_ROLES.includes(ctx.role)) return false;
+    if (spec.write && READ_ONLY_ROLES.includes(ctx.role) && !(spec.name === 'knowledge_write' && KNOWLEDGE_WRITING_ROLES.includes(ctx.role))) return false;
     if (spec.needsTickets && ctx.tickets === false) return false;
     if (spec.needsComments && (ctx.followUp ?? 'status') === 'off') return false;
     return true;
@@ -189,6 +192,10 @@ export function describeToolbox(job: { role: string; policySnapshot?: Record<str
             'When one answers `needs_approval`, stop and end your turn with `request_capability` of kind `action` (tool and target as given); after the decision the same call works.',
         );
     }
-    if (READ_ONLY_ROLES.includes(job.role)) lines.push('', 'This role is read-only: tools that write are not offered.');
+    if (READ_ONLY_ROLES.includes(job.role)) {
+        lines.push('', has('knowledge_write')
+            ? 'This role is read-only in code and tickets. `knowledge_write` is limited to this project\'s "Project notes"; nothing in the repository is changed.'
+            : 'This role is read-only: tools that write are not offered.');
+    }
     return lines.join('\n');
 }

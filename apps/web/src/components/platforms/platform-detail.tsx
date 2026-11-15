@@ -7,6 +7,9 @@ import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { LoadingButton, Notice, PageHeader, toast } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { BotSetup } from './create-bot';
+import { GithubCapabilities } from './github-capabilities';
+import { GithubOperations } from './github-operations';
+import { GithubOrganizations } from './github-organizations';
 import { AssigneeCard, SpeakerCard } from './identity-cards';
 import { CAPABILITY_LABEL } from './platform-grid';
 import type { Platform } from './plugin-card';
@@ -82,6 +85,9 @@ export function PlatformDetail({ platform, canWrite, banner }: { platform: Platf
                 <>
                     <BotCard status={status} bot={bot} canWrite={canWrite} refreshing={reread.isPending} onRefresh={() => reread.mutate({ platform: id })} onRotate={() => setRotating(true)} />
                     <InstallNotices status={status} />
+                    <GithubCapabilities status={status} />
+                    <GithubOperations status={status} />
+                    <GithubOrganizations status={status} />
                     {status.scopes.length === 0 ? (
                         <Notice tone="info" title="Next">
                             Enable projects under <Link to="/repositories" className="underline underline-offset-4">Projects</Link>, and link platforms to each other under <Link to="/links" className="underline underline-offset-4">Links</Link>.

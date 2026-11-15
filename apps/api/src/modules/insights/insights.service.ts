@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { CodeInsight, ScopeHint } from '@agent-platform/plugin-sdk';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
@@ -55,7 +55,8 @@ export class InsightsService implements Insights {
 
     constructor(
         private readonly registry: PluginRegistry,
-        private readonly now: () => number = Date.now,
+        // Tests pass a clock; Nest must not try to inject it (a function-typed parameter has no provider).
+        @Optional() private readonly now: () => number = Date.now,
     ) {}
 
     // ------------------------------------------------------------------------------------------------ host resolution

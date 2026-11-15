@@ -36,8 +36,15 @@ function build(options: { repos?: string[]; prs?: any[]; inbox?: any } = {}) {
         knowledgeSources: vi.fn(async () => [{ name: 'Docs', kind: 'web', scope: 'global', status: 'idle', live: false, enabled: true, lastSyncAt: new Date('2026-11-01T00:00:00Z'), error: null }]),
     };
     const environments = { runs: vi.fn(async () => [{ jobId: JOB, environmentName: 'staging', summary: 'ok', passed: 3, failed: 1, skipped: 0, createdAt: new Date('2026-11-12T10:00:00Z') }, { jobId: JOB, environmentName: 'preview', summary: '', passed: 1, failed: 0, skipped: 0, createdAt: new Date('2026-11-11T10:00:00Z') }]), list: vi.fn(async () => []) };
-    const service = new AssistantToolsService(registry as any, reviews as any, environments as any, jobs as any, {} as any, {} as any, {} as any, insights as any, repository as any);
-    return { service, reviews, jobs, insights, repository, environments };
+    const playbook = { id: '44444444-4444-4444-4444-444444444444', slug: 'weekly-summary', name: 'Weekly summary', description: 'What changed', mode: 'investigate', enabled: true, instruction: 'x {{repository}}', variables: [{ key: 'repository', label: 'Repository', type: 'repository', required: true, default: null, options: [], help: '' }] };
+    const playbooks = {
+        list: vi.fn(async () => [playbook, { ...playbook, id: '5', slug: 'off', name: 'Off', enabled: false }]),
+        getBySlug: vi.fn(async (slug: string) => (slug === 'weekly-summary' ? playbook : null)),
+        render: vi.fn(async (_id: string, vars: Record<string, string>) => ({ instruction: 'x', missing: vars.repository ? [] : ['repository'] })),
+        run: vi.fn(async () => ({ jobId: '22222222-2222-2222-2222-222222222222', created: true })),
+    };
+    const service = new AssistantToolsService(registry as any, reviews as any, environments as any, jobs as any, {} as any, {} as any, {} as any, insights as any, repository as any, playbooks as any);
+    return { service, reviews, jobs, insights, repository, environments, playbooks };
 }
 
 const ctx = (role: 'admin' | 'viewer' = 'admin') => ({ actor: 'sam', role, scope: null });
@@ -228,5 +235,39 @@ describe('platform tools', () => {
             const values = [item.label, item.scope, item.repository].filter(Boolean);
             expect(new Set(values).size).toBe(values.length);
         }
+    });
+});
+
+describe('playbook tools', () => {
+    it('lists the enabled playbooks with their variables', async () => {
+        const out = await run(build(), 'list_playbooks', {});
+        expect(out.text).toContain('weekly-summary');
+        expect(out.text).toContain('repository*');
+        expect(out.text).not.toContain('off:');
+        expect((await run(build(), 'list_playbooks', { query: 'zzz' })).text).toContain('No playbook matches');
+    });
+
+    it('runs a playbook through the service and returns a job card with the mode as intent', async () => {
+        const b = build();
+        const out = await run(b, 'run_playbook', { slug: 'weekly-summary', variables: { repository: 'N0SAFE/deployer' } });
+        expect(b.playbooks.run).toHaveBeenCalledWith({ playbookId: '44444444-4444-4444-4444-444444444444', variables: { repository: 'N0SAFE/deployer' }, actor: 'sam' });
+        expect(out.card).toMatchObject({ type: 'job', intent: 'investigate' });
+    });
+
+    it('asks for a missing variable and never starts without it', async () => {
+        const b = build();
+        const out = await run(b, 'run_playbook', { slug: 'weekly-summary', variables: {} });
+        expect(out.text).toContain('needs Repository');
+        expect(b.playbooks.run).not.toHaveBeenCalled();
+        expect((await run(b, 'run_playbook', { slug: 'nope' })).text).toContain('no playbook');
+    });
+
+    it('counts against the jobs-per-message cap', async () => {
+        const b = build();
+        const tools = b.service.forSend(ctx());
+        for (let i = 0; i < MAX_JOBS_PER_MESSAGE; i++) await tools.execute('run_playbook', { slug: 'weekly-summary', variables: { repository: 'N0SAFE/deployer' } });
+        const out = await tools.execute('run_playbook', { slug: 'weekly-summary', variables: { repository: 'N0SAFE/deployer' } });
+        expect(out.text).toContain('Refused');
+        expect(b.playbooks.run).toHaveBeenCalledTimes(MAX_JOBS_PER_MESSAGE);
     });
 });

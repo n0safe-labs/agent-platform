@@ -34,6 +34,7 @@ export function BotCard({ status, bot, canWrite, refreshing, onRefresh, onRotate
                             <a href={status.installUrl}>{status.installed ? 'Manage access' : `Install on ${name}`}</a>
                         </Button>
                     ) : null}
+                    {status.appSettingsUrl ? <Button asChild variant="outline"><a href={status.appSettingsUrl} target="_blank" rel="noreferrer">App settings</a></Button> : null}
                     {status.rotate && canWrite ? <Button variant="outline" onClick={onRotate}>Replace credentials</Button> : null}
                     <LoadingButton variant="ghost" title="Updates arrive automatically; this re-reads everything once" loading={refreshing} disabled={!canWrite} onClick={onRefresh}>Refresh</LoadingButton>
                 </div>

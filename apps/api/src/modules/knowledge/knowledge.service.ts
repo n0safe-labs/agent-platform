@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { KnowledgeSourceSettings } from '@agent-platform/plugin-sdk';
 import type { AgentKnowledgeSourceRow } from '@/config/drizzle/schema';
 import { rank } from '../agent-jobs/utils/retrieval';
@@ -6,7 +6,7 @@ import { KnowledgeRepository } from './repositories/knowledge.repository';
 import { KnowledgePluginsService, withTimeout } from './services/knowledge-plugins.service';
 import { createHash, randomUUID } from 'node:crypto';
 import { chunkDocument } from './utils/chunker';
-import { planWrite, PROJECT_NOTES_NAME, TEAM_KNOWLEDGE_NAME, type WriteMode } from './utils/notes';
+import { planWrite, PERSON_AUTHOR, PROJECT_NOTES_NAME, TEAM_KNOWLEDGE_NAME, MAX_NOTE_TITLE, type WriteMode } from './utils/notes';
 import { makeSnippet, mergeHits, MAX_SNIPPET, type KnowledgeHitView } from './utils/hits';
 
 export type { KnowledgeHitView } from './utils/hits';
@@ -24,6 +24,36 @@ export interface KnowledgeReadResult {
     truncated: boolean;
     sourceName: string;
 }
+
+export interface NotesPageSummaryView {
+    id: string;
+    title: string;
+    author: string | null;
+    updatedAt: string;
+    chars: number;
+    preview: string;
+}
+
+export interface NotesOverviewView {
+    source: { id: string; name: string; scope: string };
+    pages: NotesPageSummaryView[];
+    /** Matching pages in all (before the {@link NOTES_PAGE_LIMIT} window). */
+    total: number;
+}
+
+export interface NotesPageView {
+    id: string;
+    title: string;
+    body: string;
+    author: string | null;
+    updatedAt: string;
+}
+
+/** The overview never reads past this many pages, however far it is paged (search narrows before this window). */
+const NOTES_PAGE_LIMIT = 200;
+const NOTES_PREVIEW_CHARS = 240;
+
+const previewOf = (body: string): string => body.replace(/\s+/g, ' ').trim().slice(0, NOTES_PREVIEW_CHARS);
 
 /**
  * What agents (and the dashboard) ask of the knowledge bases: search across the sources visible in some scopes, and read a
@@ -93,15 +123,91 @@ export class KnowledgeService {
     }
 
     /** Apply a write by an agent to a text source, under the authorship rules of {@link planWrite}. */
-    async writePage(input: { jobId: string; source: AgentKnowledgeSourceRow; mode: WriteMode; title?: string; body: string; page?: string }): Promise<{ ok: true; id: string; title: string; action: string; asNote: boolean } | { ok: false; reason: string }> {
+    async writePage(input: { jobId: string; author?: string; source: AgentKnowledgeSourceRow; mode: WriteMode; title?: string; body: string; page?: string }): Promise<{ ok: true; id: string; title: string; action: string; asNote: boolean } | { ok: false; reason: string }> {
         if (input.source.kind !== 'text') return { ok: false, reason: `“${input.source.name}” is not a notes source: only text sources can be written to` };
         const lookup = input.page?.trim() || (input.mode === 'create' ? '' : (input.title ?? ''));
         const found = input.mode === 'create' ? await this.repo.findDocByTitle(input.source.id, input.title ?? '') : lookup ? await this.findPage(input.source, lookup) : null;
-        const plan = planWrite({ mode: input.mode, jobId: input.jobId, ...(input.title !== undefined ? { title: input.title } : {}), body: input.body, existing: found ? { title: found.title, body: found.body, author: found.author } : null });
+        const plan = planWrite({ mode: input.mode, jobId: input.jobId, ...(input.author !== undefined ? { author: input.author } : {}), ...(input.title !== undefined ? { title: input.title } : {}), body: input.body, existing: found ? { title: found.title, body: found.body, author: found.author } : null });
         if (!plan.ok) return plan;
         const hash = createHash('sha256').update(`${plan.title}\n${plan.body}`).digest('hex');
         const row = await this.repo.upsertDoc(input.source.id, { uri: found?.uri ?? `text:${randomUUID()}`, title: plan.title, url: found?.url ?? null, body: plan.body, hash, author: plan.author }, chunkDocument(plan.title, plan.body));
         return { ok: true, id: row.id, title: row.title, action: input.mode === 'create' ? 'created' : input.mode === 'replace' ? 'replaced' : plan.asNote ? 'added an Agent note to' : 'appended to', asNote: plan.asNote };
+    }
+
+    // ------------------------------------------------------------------ project notes, written by people
+
+    private async notesSource(scope: string): Promise<AgentKnowledgeSourceRow> {
+        if (scope.trim() === 'global') throw new BadRequestException('Project notes belong to a project; the organisation-wide notes are “Team knowledge”');
+        return await this.ensureProjectNotes(scope);
+    }
+
+    /** The "Project notes" source of a scope and its pages, newest first, each with a short plain-text preview. */
+    async notesOverview(input: { scope: string; query?: string; limit: number; offset: number }): Promise<NotesOverviewView> {
+        const source = await this.notesSource(input.scope);
+        const query = input.query?.trim() ?? '';
+        const offset = Math.max(0, Math.min(Math.floor(input.offset) || 0, NOTES_PAGE_LIMIT));
+        // Never read past the cap, however the caller pages.
+        const limit = Math.max(0, Math.min(Math.floor(input.limit) || 1, NOTES_PAGE_LIMIT - offset));
+        const [total, docs] = await Promise.all([
+            this.repo.countNoteDocs(source.id, query),
+            limit ? this.repo.listNoteDocs(source.id, { query, limit, offset }) : Promise.resolve([]),
+        ]);
+        return {
+            source: { id: source.id, name: source.name, scope: source.scope },
+            pages: docs.map((doc) => ({ id: doc.id, title: doc.title, author: doc.author ?? null, updatedAt: doc.updatedAt.toISOString(), chars: doc.chars, preview: previewOf(doc.preview) })),
+            total,
+        };
+    }
+
+    /** Rename one page of the scope's project notes, refusing a title another page already uses (ignoring case). */
+    async notesRename(input: { scope: string; id: string; title: string }): Promise<NotesPageSummaryView> {
+        const source = await this.notesSource(input.scope);
+        const doc = await this.repo.findDoc(input.id);
+        if (!doc || doc.sourceId !== source.id) throw new NotFoundException('Unknown project note');
+        const title = input.title.trim().replace(/\s+/g, ' ');
+        if (!title) throw new BadRequestException('title is required');
+        if (title.length > MAX_NOTE_TITLE) throw new BadRequestException(`title is longer than ${MAX_NOTE_TITLE} characters`);
+        if (title !== doc.title) {
+            const clash = await this.repo.findDocByTitle(source.id, title);
+            if (clash && clash.id !== doc.id) throw new BadRequestException(`a page titled "${clash.title}" already exists`);
+            const hash = createHash('sha256').update(`${title}\n${doc.body}`).digest('hex');
+            // Rewrite the page so its chunks carry the new title (a search hit shows the title it matched).
+            const row = await this.repo.upsertDoc(source.id, { uri: doc.uri, title, url: doc.url, body: doc.body, hash }, chunkDocument(title, doc.body));
+            return { id: row.id, title: row.title, author: row.author ?? null, updatedAt: row.updatedAt.toISOString(), chars: row.chars, preview: previewOf(row.body) };
+        }
+        return { id: doc.id, title: doc.title, author: doc.author ?? null, updatedAt: doc.updatedAt.toISOString(), chars: doc.chars, preview: previewOf(doc.body) };
+    }
+
+    /** One page of the scope's project notes, with its full text (to edit it). */
+    async notesPage(input: { scope: string; id: string }): Promise<NotesPageView | null> {
+        const source = await this.notesSource(input.scope);
+        const doc = await this.repo.findDoc(input.id);
+        return doc && doc.sourceId === source.id ? { id: doc.id, title: doc.title, body: doc.body, author: doc.author ?? null, updatedAt: doc.updatedAt.toISOString() } : null;
+    }
+
+    /** Write a page of the scope's project notes as a person (create it, append a note to one, or replace one whole). */
+    async notesWrite(input: { scope: string; mode: WriteMode; title?: string; body: string; page?: string; actor: string }): Promise<{ docId: string; title: string; action: string }> {
+        const source = await this.notesSource(input.scope);
+        const result = await this.writePage({
+            // A person, not an agent job: planWrite records them as `user` and lets them edit any page of the notes.
+            jobId: input.actor,
+            author: PERSON_AUTHOR,
+            source,
+            mode: input.mode,
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            body: input.body,
+            ...(input.page !== undefined ? { page: input.page } : {}),
+        });
+        if (!result.ok) throw new BadRequestException(result.reason);
+        return { docId: result.id, title: result.title, action: result.action };
+    }
+
+    /** Delete one page of the scope's project notes (and refuse a page of any other source). */
+    async notesRemove(input: { scope: string; id: string }): Promise<boolean> {
+        const source = await this.notesSource(input.scope);
+        const doc = await this.repo.findDoc(input.id);
+        if (!doc || doc.sourceId !== source.id) throw new NotFoundException('Unknown project note');
+        return await this.repo.deleteDoc(doc.id);
     }
 
     async search(input: { scopes: string[]; query: string; limit: number }): Promise<KnowledgeHitView[]> {

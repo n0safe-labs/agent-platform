@@ -7,3 +7,7 @@ export * from './agent-knowledge';
 export * from './agent-extensions';
 export * from './agent-assistant';
 export * from './agent-settings';
+export * from './agent-playbooks';
+export * from './agent-schedules';
+export * from './agent-costs';
+export * from './agent-documents';

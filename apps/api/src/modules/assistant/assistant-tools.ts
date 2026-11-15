@@ -10,6 +10,7 @@ import type { AgentJobState } from '@/modules/agent-jobs/interfaces/agent-job-st
 import { AGENT_JOB_STATES } from '@/modules/agent-jobs/interfaces/agent-job-state';
 import { KnowledgeService } from '@/modules/knowledge/knowledge.service';
 import { InsightsService } from '@/modules/insights/insights.service';
+import { PlaybooksService } from '@/modules/playbooks/playbooks.service';
 import {
     checksCard,
     commitsCard,
@@ -58,6 +59,8 @@ export interface ToolContext {
     role: 'admin' | 'viewer';
     /** `<platform>:<project>` of the conversation. */
     scope: string | null;
+    /** The conversation that asked, so started jobs can link back to it. */
+    conversationId?: string | null;
 }
 
 type Args = Record<string, unknown>;
@@ -248,6 +251,20 @@ const NEW_DEFINITIONS: ChatTool[] = [
         parameters: { type: 'object', properties: {} },
     },
     {
+        name: 'list_playbooks',
+        description: 'List the playbooks (reusable task templates such as "Security review of a pull request" or "Weekly summary") with their slug, what they do and the variables they ask for. Optionally only those matching a word.',
+        parameters: { type: 'object', properties: { query: { type: 'string' } } },
+    },
+    {
+        name: 'run_playbook',
+        description: 'Run a playbook by its slug with its variables, e.g. {"slug":"weekly-summary","variables":{"repository":"owner/name"}}. Starts a job like start_review does. Only when the person asked for it; list_playbooks tells which variables exist. Never invent values.',
+        parameters: {
+            type: 'object',
+            properties: { slug: { type: 'string' }, variables: { type: 'object', description: 'Variable key to value, as text. A pull request is owner/name#123 or a link.' }, project: projectProp },
+            required: ['slug'],
+        },
+    },
+    {
         name: 'propose_action',
         description: 'Ask the person to confirm an action before it happens (Confirm / Cancel in the dashboard). Does NOTHING by itself. Use it when you had to infer something (latest PR, a project from a loose name, an environment) or the action cancels, retries or messages a job.',
         parameters: {
@@ -290,6 +307,7 @@ export class AssistantToolsService {
         private readonly knowledge: KnowledgeService,
         private readonly insights: InsightsService,
         private readonly repository: AssistantRepository,
+        private readonly playbooks: PlaybooksService,
     ) {}
 
     forSend(ctx: ToolContext): LoopTools {
@@ -322,7 +340,7 @@ export class AssistantToolsService {
 
     /** @internal used by ToolRun. */
     get deps() {
-        return { reviews: this.reviews, environments: this.environments, jobs: this.jobs, orchestrator: this.orchestrator, memory: this.memory, knowledge: this.knowledge, insights: this.insights, repository: this.repository };
+        return { reviews: this.reviews, environments: this.environments, jobs: this.jobs, orchestrator: this.orchestrator, memory: this.memory, knowledge: this.knowledge, insights: this.insights, repository: this.repository, playbooks: this.playbooks };
     }
 }
 
@@ -361,6 +379,8 @@ class ToolRun {
             case 'platform_stats': return await this.platformStats(args);
             case 'list_test_runs': return await this.listTestRuns(args);
             case 'list_knowledge_sources': return await this.listKnowledgeSources();
+            case 'list_playbooks': return await this.listPlaybooks(args);
+            case 'run_playbook': return await this.runPlaybook(args);
             case 'propose_action': return await this.proposeAction(args);
             default: return { text: `Error: there is no tool called "${name}".` };
         }
@@ -485,6 +505,13 @@ class ToolRun {
             ...(reportTo ? { reportTo } : {}),
         };
         const { job, created } = await this.service.deps.reviews.request(request as unknown as Parameters<ReviewsService['request']>[0], this.ctx.actor);
+        if (created && this.ctx.conversationId) {
+            try {
+                await this.service.deps.jobs.attachConversation(job.id, this.ctx.conversationId);
+            } catch {
+                // The job runs anyway; the chat falls back to the message cards.
+            }
+        }
         this.started += 1;
         const verb = mode === 'review' ? 'Review' : mode === 'test' ? 'Test' : 'Investigation';
         const label = `${verb} of ${targetLabel(target.target)} in ${work.label}${created ? '' : ' (already running)'}`;
@@ -498,6 +525,79 @@ class ToolRun {
             // The row returned by the request is good enough.
         }
         return { text, actions: [jobAction(job.id, label)], card: jobCard(fresh, mode) };
+    }
+
+    // ---------------------------------------------------------- playbooks
+    private async listPlaybooks(args: Args): Promise<ToolOutcome> {
+        const query = str(args.query, 100)?.toLowerCase();
+        const all = (await this.service.deps.playbooks.list(this.ctx.scope ?? undefined)).filter((playbook) => playbook.enabled);
+        const rows = query ? all.filter((playbook) => `${playbook.slug} ${playbook.name} ${playbook.description} ${playbook.category}`.toLowerCase().includes(query)) : all;
+        const actions: AssistantAction[] = [{ kind: 'lookup', label: query ? `Listed playbooks matching “${query}”` : 'Listed playbooks', jobId: null, href: null }];
+        if (!rows.length) return { text: query ? `No playbook matches "${query}".` : 'There are no playbooks yet.', actions };
+        const lines = rows.slice(0, 30).map((playbook) => {
+            const variables = playbook.variables.map((variable) => `${variable.key}${variable.required ? '*' : ''} (${variable.type}${variable.default ? `, default ${variable.default}` : ''})`).join(', ');
+            return `- ${playbook.slug}: ${playbook.name} [${playbook.mode}] ${playbook.description} Variables: ${variables || 'none'}`;
+        });
+        return { text: `Playbooks (* = required):\n${lines.join('\n')}`, actions };
+    }
+
+    private async runPlaybook(args: Args): Promise<ToolOutcome> {
+        if (this.started >= MAX_JOBS_PER_MESSAGE) return { text: `Refused: at most ${MAX_JOBS_PER_MESSAGE} jobs can be started from one message. Tell the person what is already started and ask them to send another message for the rest.`, card: refusedCard(`At most ${MAX_JOBS_PER_MESSAGE} jobs can be started from one message.`) };
+        const slug = str(args.slug, 80);
+        if (!slug) return { text: 'Error: slug is required: call list_playbooks.' };
+        const playbooks = this.service.deps.playbooks;
+        const playbook = await playbooks.getBySlug(slug);
+        if (!playbook || !playbook.enabled) return { text: `There is no playbook "${slug}". Call list_playbooks and use one of its slugs.`, card: refusedCard(`No playbook called “${slug}”.`) };
+
+        const given: Record<string, string> = {};
+        const raw = args.variables && typeof args.variables === 'object' && !Array.isArray(args.variables) ? (args.variables as Record<string, unknown>) : {};
+        for (const variable of playbook.variables) {
+            const value = raw[variable.key];
+            if (typeof value === 'string' && value.trim()) given[variable.key] = value.trim().slice(0, 2000);
+            else if (typeof value === 'number' && Number.isFinite(value)) given[variable.key] = String(value);
+        }
+        // A repository the person did not name: the one the conversation is about, or the project they pointed at.
+        const repositoryVariable = playbook.variables.find((variable) => variable.type === 'repository' && !given[variable.key]);
+        if (repositoryVariable) {
+            const hint = str(args.project, 300) ?? (this.ctx.scope ? splitScopeRef(this.ctx.scope).project : undefined);
+            if (hint) {
+                const resolved = resolveProject((await this.service.candidates()).filter((candidate) => candidate.repository), hint);
+                if (resolved.kind === 'one') given[repositoryVariable.key] = resolved.candidate.id;
+            }
+        }
+        for (const variable of playbook.variables) {
+            if (variable.type !== 'repository' || !given[variable.key] || /^(?:[\w-]+:)?[\w.-]+\/[\w.-]+$/.test(given[variable.key]!)) continue;
+            const resolved = resolveProject((await this.service.candidates()).filter((candidate) => candidate.repository), given[variable.key]!);
+            if (resolved.kind === 'one') given[variable.key] = resolved.candidate.id;
+        }
+
+        const { missing } = await playbooks.render(playbook.id, given);
+        if (missing.length) return { text: `Error: ${playbook.name} needs ${missing.map((key) => playbook.variables.find((variable) => variable.key === key)?.label ?? key).join(', ')}. Ask the person for it (one short question); do not guess.` };
+
+        let result: { jobId: string; created: boolean };
+        try {
+            result = await playbooks.run({ playbookId: playbook.id, variables: given, actor: this.ctx.actor });
+        } catch (error) {
+            return { text: `Error: ${toolError(error)}`, card: refusedCard(toolError(error)) };
+        }
+        if (result.created && this.ctx.conversationId) {
+            try {
+                await this.service.deps.jobs.attachConversation(result.jobId, this.ctx.conversationId);
+            } catch {
+                // As above: the link is a convenience, never a reason to fail the start.
+            }
+        }
+        this.started += 1;
+        const mode = playbook.mode === 'test' ? 'test' : playbook.mode === 'review' ? 'review' : 'investigate';
+        const label = `Playbook “${playbook.name}”${result.created ? '' : ' (already running)'}`;
+        const text = result.created ? `Started job ${result.jobId} from the playbook “${playbook.name}”. Follow it at /jobs/${result.jobId}.` : `The same request was already started a moment ago: job ${result.jobId}. Follow it at /jobs/${result.jobId}. Nothing new was started.`;
+        let fresh: JobLike = { id: result.jobId, state: 'QUEUED', role: 'agent', issueTitle: playbook.name, repositoryFullName: given[repositoryVariable?.key ?? ''] ?? '', issueNumber: null, resultSummary: null } as unknown as JobLike;
+        try {
+            fresh = (await this.service.deps.jobs.getJobOrThrow(result.jobId)) as unknown as JobLike;
+        } catch {
+            // The placeholder row is good enough.
+        }
+        return { text, actions: [jobAction(result.jobId, label)], card: jobCard(fresh, mode) };
     }
 
     // ------------------------------------------------------------- writes

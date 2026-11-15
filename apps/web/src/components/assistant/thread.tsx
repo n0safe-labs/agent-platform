@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDownIcon, RotateCcwIcon } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
+import { ArrowDownIcon, ChevronDownIcon, ChevronUpIcon, RadioTowerIcon, RotateCcwIcon, SearchIcon, XIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
+import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Notice } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
-import { MAX_MESSAGE, actionTargets, groupTurns, isRepositoryName, lastUserText, mergeMessages, nextFeedback, pollInterval, rememberConversation, scopeName, visibleSuggestions, withContext, withFeedback, type Feedback, type StepView } from '@/lib/assistant';
+import { MAX_MESSAGE, actionTargets, dayKey, dayLabel, findMessageIds, groupTurns, isRepositoryName, lastUserText, mergeMessages, messageUrl, nextFeedback, pollInterval, rememberConversation, scopeName, visibleSuggestions, withContext, withFeedback, type Feedback, type StepView } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
+import { backgroundPrompt, collectBackgroundEvents, type BackgroundEvent } from '@/lib/background-events';
+import { stateMeta } from '@/lib/format';
+import type { PinnedMessage } from '@/lib/pins';
 import { cn } from '@/lib/utils';
 import { CardActionsProvider, type ProjectItem } from './cards';
 import { projectUseText } from './cards/git-view-models';
@@ -33,18 +38,70 @@ export interface AssistantThreadProps {
     /** Send this at once as a new conversation (the `?ask=` link). */
     autoSend?: string | null | undefined;
     onAutoSent?: () => void;
+    /** A search hit opened from the quick switcher: scroll to it and mark it. */
+    focusMessageId?: string | null | undefined;
+    /** Bumped when the person jumps to the same message again (a pinned message clicked twice). */
+    focusTick?: number | undefined;
+    /** Messages pinned in this conversation; the chat page owns the storage. */
+    pins?: PinnedMessage[] | undefined;
+    onTogglePin?: ((message: AssistantMessage) => void) | undefined;
 }
 
 /** A step that never finished (the assistant was stopped or the server restarted) is shown as interrupted, not spinning. */
 const settle = (steps: Step[]): Step[] => steps.map((step) => (step.status === 'running' ? { ...step, status: 'error', error: step.error ?? 'Stopped before it finished.' } : step));
 
+/** A quiet rule between two days of conversation; the thread never invents a date. */
+function DayDivider({ iso }: { iso: string }) {
+    const label = dayLabel(iso);
+    if (!label) return null;
+    return (
+        <div className="flex items-center gap-3 py-0.5" role="separator" aria-label={label}>
+            <span className="h-px flex-1 bg-border" aria-hidden="true" />
+            <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{label}</span>
+            <span className="h-px flex-1 bg-border" aria-hidden="true" />
+        </div>
+    );
+}
+
+/** Jobs the assistant started that changed while the conversation is open: the main thread's background inbox. */
+function BackgroundFeed({ events, onAsk, onDismiss }: { events: BackgroundEvent[]; onAsk: (event: BackgroundEvent) => void; onDismiss: () => void }) {
+    if (!events.length) return null;
+    return (
+        <section className="grid gap-1.5 rounded-xl border border-info/30 bg-info/5 px-2.5 py-2 text-xs" aria-label="Background work updates">
+            <div className="flex items-center gap-1.5 font-medium text-info">
+                <RadioTowerIcon className="size-3.5" aria-hidden="true" />
+                <span className="flex-1">Background work</span>
+                <button type="button" className="grid size-5 place-items-center rounded text-muted-foreground hover:bg-background/60 hover:text-foreground" aria-label="Dismiss the background updates" onClick={onDismiss}><XIcon className="size-3" /></button>
+            </div>
+            <ul className="grid gap-1">
+                {events.map((event) => {
+                    const meta = stateMeta({ state: event.state });
+                    return (
+                        <li key={event.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className={cn('size-1.5 shrink-0 rounded-full', meta.tone === 'ok' ? 'bg-success' : meta.tone === 'err' ? 'bg-destructive' : meta.tone === 'warn' ? 'bg-warning' : 'bg-info')} aria-hidden="true" />
+                            <span className="min-w-0 truncate font-medium text-foreground" title={event.title}>{event.title}</span>
+                            <span className="text-muted-foreground">{meta.label}</span>
+                            <Link to="/jobs/$jobId" params={{ jobId: event.jobId }} className="underline underline-offset-4 hover:text-foreground">Open</Link>
+                            <button type="button" className="rounded border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-background/60 hover:text-foreground" onClick={() => onAsk(event)}>Tell the assistant</button>
+                        </li>
+                    );
+                })}
+            </ul>
+        </section>
+    );
+}
+
 /** One conversation: the messages, the live work timeline, the composer. Used by the chat page and the side panel. */
-export function AssistantThread({ conversationId, onConversationId, compact = false, context, autoSend, onAutoSent }: AssistantThreadProps) {
+export function AssistantThread({ conversationId, onConversationId, compact = false, context, autoSend, onAutoSent, focusMessageId, focusTick = 0, pins, onTogglePin }: AssistantThreadProps) {
     const queryClient = useQueryClient();
     const { isMember } = useAuth();
-    const { draft, setDraft, input, fill } = useDraft();
+    const { draft, setDraft, input, fill } = useDraft(conversationId ?? 'new');
     const [scope, setScope] = useState('');
     const [pending, setPending] = useState<string | null>(null);
+    const [findOpen, setFindOpen] = useState(false);
+    const [findQuery, setFindQuery] = useState('');
+    const [findAt, setFindAt] = useState(-1);
+    const findInput = useRef<HTMLInputElement>(null);
     const lastText = useRef('');
     const apply = useApplyResult();
 
@@ -55,8 +112,29 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
         refetchInterval: (query) => pollInterval(query.state.data?.conversation.busy),
     });
     const scopes = useQuery({ ...orpc.codeHost.scopes.queryOptions({ input: {} }), enabled: isMember });
+    // Background work this conversation started: jobs report their transitions here, like a background task in a harness.
+    const linkedJobs = useQuery({
+        ...orpc.agentJobs.list.queryOptions({ input: { conversationId: conversationId ?? '', limit: 20 } }),
+        enabled: isMember && Boolean(conversationId),
+        refetchInterval: conversationId ? 15_000 : false,
+    });
+    const previousJobs = useRef<Map<string, string> | null>(null);
+    const [background, setBackground] = useState<BackgroundEvent[]>([]);
+    useEffect(() => {
+        previousJobs.current = null;
+        setBackground([]);
+    }, [conversationId]);
+    useEffect(() => {
+        if (!linkedJobs.data) return;
+        const { events, next } = collectBackgroundEvents(previousJobs.current, linkedJobs.data.jobs);
+        previousJobs.current = next;
+        if (events.length) setBackground((old) => [...events, ...old].slice(0, 6));
+    }, [linkedJobs.data]);
 
     const messages = useMemo(() => (conversationId ? (thread.data?.messages ?? []) : []), [conversationId, thread.data]);
+    // Typed messages only: their turns carry the anchors the find bar scrolls to (tool steps live inside one turn).
+    const findIds = useMemo(() => findMessageIds(messages.filter((message) => message.role !== 'tool'), findQuery), [messages, findQuery]);
+    const activeFindId = findAt >= 0 ? findIds[findAt] : null;
     const busy = Boolean(conversationId && thread.data?.conversation.busy);
     const rawPlaces = scopes.data?.scopes ?? [];
     const severalPlatforms = new Set(rawPlaces.map((place) => place.platform)).size > 1;
@@ -106,6 +184,14 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
             onSuccess: (data, variables) => apply(data, { editedId: variables.messageId }, true),
         }),
     );
+    const branch = useMutation(
+        orpc.assistant.branch.mutationOptions({
+            onSuccess: (data) => {
+                rememberConversation(data.conversation.id);
+                onConversationId(data.conversation.id);
+            },
+        }),
+    );
     const feedback = useMutation(
         orpc.assistant.feedback.mutationOptions({
             onMutate: (variables) => {
@@ -144,6 +230,46 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
         if (conversationId) rememberConversation(conversationId);
     }, [conversationId]);
 
+    // A new chat on a wide screen puts the caret where the person is about to type; never on a phone, where it opens the keyboard.
+    useEffect(() => {
+        if (conversationId || autoSend || compact) return;
+        if (window.matchMedia('(min-width: 768px)').matches) input.current?.focus();
+    }, [conversationId, autoSend, compact, input]);
+
+    // Find in the conversation: Ctrl/Cmd+F, a match counter, and one scroll target per match.
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f') return;
+            event.preventDefault();
+            setFindOpen(true);
+            requestAnimationFrame(() => {
+                findInput.current?.focus();
+                findInput.current?.select();
+            });
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, []);
+    useEffect(() => {
+        setFindAt(findIds.length ? 0 : -1);
+    }, [findQuery, findIds.length]);
+    useEffect(() => {
+        if (!activeFindId) return;
+        document.getElementById(`msg-${activeFindId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, [activeFindId]);
+    // A hit from the quick switcher arrives before the thread has painted: look again once it has, and only once.
+    const focusedOnce = useRef<string | null>(null);
+    useEffect(() => {
+        if (!focusMessageId) return;
+        const key = `${focusMessageId}:${focusTick}`;
+        if (focusedOnce.current === key) return;
+        if (!messages.some((message) => message.id === focusMessageId)) return;
+        focusedOnce.current = key;
+        const go = () => document.getElementById(`msg-${focusMessageId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        const timers = [window.setTimeout(go, 80), window.setTimeout(go, 400)];
+        return () => timers.forEach((timer) => window.clearTimeout(timer));
+    }, [focusMessageId, focusTick, messages.length]);
+
     // When the assistant finishes: refresh the list (busy dot, title) and the jobs it may have started.
     const wasBusy = useRef(false);
     useEffect(() => {
@@ -170,6 +296,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
     const empty = !pending && !loading && !thread.isError && (!conversationId || !messages.length);
     const lastTurn = turns[turns.length - 1];
     const { lastReplyId, lastUserId } = actionTargets(messages);
+    const pinnedIds = useMemo(() => new Set((pins ?? []).map((pin) => pin.id)), [pins]);
     const waitingForFirstStep = (busy || send.isPending) && (!lastTurn || lastTurn.kind === 'user');
 
     const useProject = (item: ProjectItem) => {
@@ -177,12 +304,54 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
         if (place && !conversationId) setScope(`${place.platform}:${place.id}`);
         fill(projectUseText(item));
     };
+    const matchClass = (id: string) => {
+        if (!findQuery.trim() || !findIds.includes(id)) return '';
+        return id === activeFindId ? 'bg-warning/10 ring-2 ring-warning/40' : 'bg-warning/5';
+    };
+    const focusClass = (id: string) => (id === focusMessageId ? 'bg-info/5 ring-2 ring-info/40' : '');
+    const permalinkFor = (id: string) => (conversationId ? messageUrl(conversationId, id) : undefined);
 
     return (
         <CardActionsProvider value={{ compose: fill }}>
         <div className="flex h-full min-h-0 flex-col">
             <div className="relative min-h-0 flex-1">
-                <div ref={scroller} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain">
+                <div className="absolute top-2 right-2 z-20">
+                    {findOpen ? (
+                        <div className="flex items-center gap-1 rounded-lg border bg-background/95 p-1 shadow-sm backdrop-blur" role="search">
+                            <SearchIcon className="ml-1 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <Input
+                                ref={findInput}
+                                value={findQuery}
+                                onChange={(event) => setFindQuery(event.target.value)}
+                                onKeyDown={(event) => {
+                                    if (event.key === 'Enter') {
+                                        event.preventDefault();
+                                        setFindAt((at) => (findIds.length ? (at + (event.shiftKey ? -1 : 1) + findIds.length) % findIds.length : -1));
+                                    } else if (event.key === 'Escape') {
+                                        event.preventDefault();
+                                        setFindOpen(false);
+                                        setFindQuery('');
+                                        setFindAt(-1);
+                                    }
+                                }}
+                                placeholder="Find in conversation"
+                                aria-label="Find in conversation"
+                                className="h-7 w-36 border-0 bg-transparent px-1 text-xs shadow-none focus-visible:ring-0 sm:w-44"
+                            />
+                            <span className="min-w-12 px-1 text-center text-[11px] text-muted-foreground tabular-nums" role="status">
+                                {findQuery.trim() ? (findIds.length ? `${findAt + 1}/${findIds.length}` : 'No match') : ''}
+                            </span>
+                            <Button type="button" size="icon-xs" variant="ghost" aria-label="Previous match" disabled={!findIds.length} onClick={() => setFindAt((at) => (at - 1 + findIds.length) % findIds.length)}><ChevronUpIcon /></Button>
+                            <Button type="button" size="icon-xs" variant="ghost" aria-label="Next match" disabled={!findIds.length} onClick={() => setFindAt((at) => (at + 1) % findIds.length)}><ChevronDownIcon /></Button>
+                            <Button type="button" size="icon-xs" variant="ghost" aria-label="Close the find bar" onClick={() => { setFindOpen(false); setFindQuery(''); setFindAt(-1); }}><XIcon /></Button>
+                        </div>
+                    ) : (
+                        <Button type="button" size="icon-xs" variant="ghost" className="bg-background/80 shadow-xs backdrop-blur" aria-label="Find in conversation" title="Find in conversation (Ctrl+F)" onClick={() => { setFindOpen(true); requestAnimationFrame(() => { findInput.current?.focus(); findInput.current?.select(); }); }}>
+                            <SearchIcon />
+                        </Button>
+                    )}
+                </div>
+                <div ref={scroller} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain scrollbar-thin">
                     <div ref={content} className={cn('mx-auto grid w-full max-w-[46rem]', compact ? 'gap-4 px-3 py-4' : 'gap-6 px-4 py-6 sm:px-6')} role="log" aria-live="polite" aria-relevant="additions text" aria-busy={busy}>
                         {loading ? (
                             <div className="grid gap-5" aria-label="Loading the conversation">
@@ -203,52 +372,76 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
 
                         {turns.map((turn, index) => {
                             const trailing = index === turns.length - 1;
+                            const stampOf = (entry: (typeof turns)[number] | undefined) =>
+                                !entry ? '' : entry.kind === 'user' || entry.kind === 'reply' ? entry.message.createdAt : (entry.steps[0]?.message.createdAt ?? '');
+                            const stamp = stampOf(turn);
+                            const dayBreak = stamp && dayKey(stamp) !== dayKey(stampOf(turns[index - 1])) ? <DayDivider iso={stamp} /> : null;
                             if (turn.kind === 'user') {
                                 const editable = turn.message.id === lastUserId && idle && !pending;
                                 return (
-                                    <UserMessage
-                                        key={turn.message.id}
-                                        content={turn.message.content}
-                                        createdAt={turn.message.createdAt}
-                                        edit={editable ? { saving: edit.isPending, error: edit.isError ? edit.error.message : null, onSave: (text) => edit.mutateAsync({ messageId: turn.message.id, text }).then(() => true, () => false) } : undefined}
-                                    />
+                                    <Fragment key={turn.message.id}>
+                                        {dayBreak}
+                                        <div id={`msg-${turn.message.id}`} className={cn('scroll-mt-24 rounded-xl', matchClass(turn.message.id), focusClass(turn.message.id))}>
+                                            <UserMessage
+                                                content={turn.message.content}
+                                                createdAt={turn.message.createdAt}
+                                                permalink={permalinkFor(turn.message.id)}
+                                                onBranch={conversationId ? () => branch.mutate({ messageId: turn.message.id }) : undefined}
+                                                pin={onTogglePin ? { pinned: pinnedIds.has(turn.message.id), onToggle: () => onTogglePin(turn.message) } : undefined}
+                                                edit={editable ? { saving: edit.isPending, error: edit.isError ? edit.error.message : null, onSave: (text) => edit.mutateAsync({ messageId: turn.message.id, text }).then(() => true, () => false) } : undefined}
+                                            />
+                                        </div>
+                                    </Fragment>
                                 );
                             }
                             if (turn.kind === 'steps') {
                                 const live = busy && trailing;
                                 return (
-                                    <AssistantTurn
-                                        key={turn.steps[0]?.id}
-                                        compact={compact}
-                                        before={<StepsGroup steps={live ? turn.steps : settle(turn.steps)} live={live} onStop={doStop} stopping={stop.isPending} onUseProject={useProject} compact={compact} />}
-                                    />
+                                    <Fragment key={turn.steps[0]?.id ?? `steps-${index}`}>
+                                        {dayBreak}
+                                        <AssistantTurn
+                                            compact={compact}
+                                            before={<StepsGroup steps={live ? turn.steps : settle(turn.steps)} live={live} onStop={doStop} stopping={stop.isPending} onUseProject={useProject} compact={compact} />}
+                                        />
+                                    </Fragment>
                                 );
                             }
                             const reply = turn.message;
                             const isLastReply = reply.id === lastReplyId;
                             const chips = visibleSuggestions(reply.suggestions, { busy: !idle || Boolean(pending), latest: trailing });
                             return (
-                                <AssistantTurn
-                                    key={reply.id}
-                                    compact={compact}
-                                    content={reply.content}
-                                    createdAt={reply.createdAt}
-                                    actions={
-                                        <ReplyActions
+                                <Fragment key={reply.id}>
+                                    {dayBreak}
+                                    <div id={`msg-${reply.id}`} className={cn('scroll-mt-24 rounded-xl', matchClass(reply.id), focusClass(reply.id))}>
+                                        <AssistantTurn
+                                            compact={compact}
                                             content={reply.content}
+                                            messageId={reply.id}
                                             createdAt={reply.createdAt}
-                                            feedback={reply.feedback}
-                                            onFeedback={(value) => rate(reply, value)}
-                                            onRegenerate={isLastReply && idle && !pending ? () => regenerate.mutate({ conversationId: reply.conversationId }) : undefined}
-                                            regenerating={regenerate.isPending}
-                                            alwaysVisible={Boolean(reply.feedback)}
+                                            actions={
+                                                <ReplyActions
+                                                    content={reply.content}
+                                                    createdAt={reply.createdAt}
+                                                    permalink={permalinkFor(reply.id)}
+                                                    feedback={reply.feedback}
+                                                    onFeedback={(value) => rate(reply, value)}
+                                                    onRegenerate={isLastReply && idle && !pending ? () => regenerate.mutate({ conversationId: reply.conversationId }) : undefined}
+                                                    regenerating={regenerate.isPending}
+                                                    alwaysVisible={Boolean(reply.feedback)}
+                                                    pinned={onTogglePin ? pinnedIds.has(reply.id) : undefined}
+                                                    onPin={onTogglePin ? () => onTogglePin(reply) : undefined}
+                                                    onBranch={conversationId ? () => branch.mutate({ messageId: reply.id }) : undefined}
+                                                    branching={branch.isPending}
+                                                />
+                                            }
+                                            after={<SuggestionChips items={chips} onPick={submit} />}
+                                            before={turn.steps.length ? <StepsGroup steps={settle(turn.steps)} live={false} onUseProject={useProject} compact={compact} /> : null}
                                         />
-                                    }
-                                    after={<SuggestionChips items={chips} onPick={submit} />}
-                                    before={turn.steps.length ? <StepsGroup steps={settle(turn.steps)} live={false} onUseProject={useProject} compact={compact} /> : null}
-                                />
+                                    </div>
+                                </Fragment>
                             );
                         })}
+                        <BackgroundFeed events={background} onAsk={(event) => fill(backgroundPrompt(event))} onDismiss={() => setBackground([])} />
                         {pending ? <UserMessage content={pending} createdAt="" pending /> : null}
                         {waitingForFirstStep ? <AssistantTurn before={<Typing />} /> : null}
                     </div>

@@ -7,7 +7,6 @@ import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@n0safe-labs/ui/components/shadcn/table';
-import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { ToggleGroup, ToggleGroupItem } from '@n0safe-labs/ui/components/shadcn/toggle-group';
 import { ConfirmDialog, Field, ListSkeleton, LoadingButton, SelectField, SwitchField, toast } from '@/components/app/kit';
 import { ReachableList, useReachable } from '@/components/links/shared';
@@ -17,12 +16,9 @@ import type { TabProps } from '@/components/projects/types';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 
-const PLACEHOLDER = 'Backend lives in acme/api (write). Shared types in acme/types (read-only). Never touch infra/.';
-
-/** Instructions for the agent, the repositories it may use besides the project's own, and the access-request switch. */
+/** The repositories the agent may use besides the project's own, and the autonomy/tool switches. */
 export function WorkspaceTab({ draft, set, where, platforms }: TabProps) {
     const { canWrite } = useAuth();
-    const instructionsId = useId();
     const queryClient = useQueryClient();
     const input = { sourcePlugin: where.platform, sourceScope: where.id };
     const list = useQuery(orpc.projects.listRepositories.queryOptions({ input }));
@@ -59,10 +55,8 @@ export function WorkspaceTab({ draft, set, where, platforms }: TabProps) {
                 <AlertDescription>The agent works in the project&apos;s code repository. It can read or write the repositories listed here and nothing else. If it needs more it asks, and an administrator decides.</AlertDescription>
             </Alert>
 
-            <Section title="Instructions" hint="Tell the agent how this project works and where code goes. It reads this at the start of every job.">
-                <Field htmlFor={instructionsId}>
-                    <Textarea id={instructionsId} rows={6} maxLength={20000} value={draft.instructions} placeholder={PLACEHOLDER} className="resize-y" onChange={(event) => set({ instructions: event.target.value })} />
-                </Field>
+            <Section title="Instructions" hint={<>How this project works and where code goes. Edit it under <strong>Standards</strong>; it is added to every job.</>}>
+                <p className="text-sm text-muted-foreground">{draft.instructions.trim() ? `${draft.instructions.length.toLocaleString()} characters stored with the project.` : 'No project instructions yet.'}</p>
             </Section>
 
             <Section

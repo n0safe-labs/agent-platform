@@ -9,6 +9,7 @@ import { ChangesPanel, PromptPanel, TimelinePanel } from './session/panels';
 import { SubAgentsPanel, childStats } from './session/subagents';
 import { SummaryHeader } from './session/summary';
 import { Transcript } from './session/transcript';
+import { useTranscriptController } from './session/transcript-controller';
 import { useJobSession, useNow, type JobDetail, type JobSessionData } from './session/use-job-session';
 
 function Count({ n, warn }: { n: number; warn?: boolean }) {
@@ -16,7 +17,7 @@ function Count({ n, warn }: { n: number; warn?: boolean }) {
 }
 
 /** A sub-agent's own session, fetched only while its row is open. */
-function ChildSession({ childId }: { childId: string }) {
+export function ChildSession({ childId }: { childId: string }) {
     const data = useJobSession(childId);
     if (!data.job) return <Skeleton className="h-40" />;
     return <SessionView data={data} job={data.job} variant="stacked" nested />;
@@ -34,12 +35,13 @@ export function SessionView({ data, job, variant = 'split', nested = false }: { 
     const totals = changeTotals(session.changes);
     const pending = accessRequests.filter((request) => request.status === 'pending').length;
     const split = variant === 'split';
+    const controller = useTranscriptController(session, sessionLive);
 
     return (
         <div className="grid gap-3">
             <SummaryHeader job={job} session={session} live={sessionLive} now={now} childStats={stats} className={nested ? 'static' : undefined} />
             <div className={cn('grid items-start gap-3', split && 'lg:grid-cols-[minmax(0,1fr)_minmax(0,26rem)]')}>
-                <Transcript job={job} session={session} live={sessionLive} accessRequests={accessRequests} className={nested ? 'h-[50vh]' : split ? 'h-[70vh] min-h-96' : 'h-[60vh] min-h-80'} />
+                <Transcript job={job} session={session} live={sessionLive} accessRequests={accessRequests} controller={controller} className={nested ? 'h-[50vh]' : split ? 'h-[70vh] min-h-96' : 'h-[60vh] min-h-80'} />
                 <Tabs defaultValue="timeline" className="min-w-0 gap-2 rounded-lg border bg-card p-2">
                     <TabsList className="w-full justify-start overflow-x-auto scrollbar-none">
                         <TabsTrigger className="flex-none px-3" value="timeline">Timeline</TabsTrigger>

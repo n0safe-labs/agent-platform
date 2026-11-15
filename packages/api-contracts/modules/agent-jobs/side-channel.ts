@@ -112,6 +112,20 @@ export function parseAgentMessage(raw: unknown): AgentMessage | null {
     return { to, kind: (MESSAGE_KINDS as readonly string[]).includes(String(value.kind)) ? (value.kind as MessageKind) : 'note', body };
 }
 
+/** A note or question for the job that spawned this one; no address needed, the controller knows the parent. */
+export interface ParentMessage {
+    kind: MessageKind;
+    body: string;
+}
+
+export function parseParentMessage(raw: unknown): ParentMessage | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const value = raw as Record<string, unknown>;
+    const body = clean(value.body, 1000);
+    if (!body) return null;
+    return { kind: (MESSAGE_KINDS as readonly string[]).includes(String(value.kind)) ? (value.kind as MessageKind) : 'note', body };
+}
+
 // ---------------------------------------------------------------- environments
 export const MAX_ENVIRONMENTS_PER_JOB = 5;
 export const MAX_ENVIRONMENT_REQUESTS_PER_JOB = 2;

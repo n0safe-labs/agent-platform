@@ -11,6 +11,7 @@ import {
     parseRepositoryRef,
     resolveProject,
     safeUrl,
+    snippetAround,
     splitScopeRef,
     summarizeTool,
     targetLabel,
@@ -21,6 +22,15 @@ import {
 
 const c = (platform: string, id: string, extra: Partial<ProjectCandidate> = {}): ProjectCandidate => ({ platform, id, label: id, scope: true, repository: true, ...extra });
 const projects = [c('github', 'N0SAFE/deployer'), c('github', 'N0SAFE/deployer-docs'), c('github', 'acme/portal'), c('github', 'acme/portal-api'), c('jira', 'CHK', { label: 'Checkout', repository: false }), c('github', 'acme/shop-web'), c('github', 'other/shop-web')];
+
+describe('search snippets', () => {
+    it('collapses whitespace and cuts around the first match', () => {
+        expect(snippetAround('  the   checkout\n fails ', 'checkout')).toBe('the checkout fails');
+        expect(snippetAround('x'.repeat(200) + 'needle' + 'y'.repeat(200), 'needle')).toMatch(/^….*needle.*…$/);
+        expect(snippetAround('short', 'missing')).toBe('short');
+        expect(snippetAround('', 'x')).toBe('');
+    });
+});
 
 describe('project matching', () => {
     it('normalizes the words around a project name', () => {

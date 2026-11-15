@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionTargets, applyMention, detectMention, exportFilename, groupConversations, isRepositoryName, matchPlaces, mergeRewrite, nextFeedback, pullRequestRef, visibleSuggestions, withFeedback, CAPABILITIES, EXAMPLE_PROMPTS, SLASH_COMMANDS, argRows, charCounter, cleanAsk, clockTime, examplePrompts, expandSlash, filterConversations, firstPlaceholder, fillProject, groupMessages, groupTurns, hasPlaceholder, highlightTerms, jobIdFromPath, lastUserText, mergeMessages, pageContext, pollInterval, runningMs, scopeName, sendBlock, shouldSend, slashCommand, slashMatches, stepDuration, stepOf, stepsSummary, toolLabel, withContext } from './assistant';
+import { actionTargets, applyMention, detectMention, exportFilename, findMessageIds, groupConversations, isRepositoryName, jobQuestion, matchPlaces, mergeRewrite, messageUrl, nextFeedback, pullRequestRef, visibleSuggestions, withFeedback, CAPABILITIES, EXAMPLE_PROMPTS, SLASH_COMMANDS, argRows, charCounter, cleanAsk, clockTime, dayKey, dayLabel, examplePrompts, expandSlash, filterConversations, firstPlaceholder, fillProject, groupMessages, groupTurns, hasPlaceholder, highlightTerms, jobIdFromPath, lastUserText, mergeMessages, pageContext, pollInterval, relatedJobs, runningMs, scopeName, sendBlock, shouldSend, slashCommand, slashMatches, stepDuration, stepOf, stepsSummary, toolLabel, withContext } from './assistant';
 
 describe('examplePrompts', () => {
     it('keeps the placeholders until a project is picked', () => {
@@ -243,6 +243,75 @@ describe('message actions', () => {
         expect(mergeRewrite(old, [{ id: '3', role: 'user' }, { id: '6', role: 'tool' }], { editedId: '3' }).map((m) => m.id)).toEqual(['1', '2', '3', '6']);
         expect(mergeRewrite(old, [{ id: '7', role: 'tool' }], { regenerate: true }).map((m) => m.id)).toEqual(['1', '2', '3', '7']);
         expect(mergeRewrite(old, [{ id: '8', role: 'tool' }], { editedId: 'missing' }).map((m) => m.id)).toEqual(['1', '2', '3', '4', '5', '8']);
+    });
+});
+
+describe('message permalinks', () => {
+    it('addresses the conversation and the message', () => {
+        expect(messageUrl('c-1', 'm-1', 'https://agents.example')).toBe('https://agents.example/chat?c=c-1&m=m-1');
+        expect(messageUrl('a b', 'm/1', '')).toBe('/chat?c=a+b&m=m%2F1');
+    });
+});
+
+describe('job questions', () => {
+    it('carries the human reference, the title and the id', () => {
+        expect(jobQuestion({ id: 'j-1', sourceRef: '#112', issueTitle: 'Fix checkout' })).toContain('#112');
+        expect(jobQuestion({ id: 'j-1', sourceRef: '#112', issueTitle: 'Fix checkout' })).toContain('Fix checkout');
+        expect(jobQuestion({ id: 'j-1', sourceRef: '#112', issueTitle: 'Fix checkout' })).toContain('j-1');
+        expect(jobQuestion({ id: 'j-2', sourceRef: '#7', issueTitle: null })).toContain('j-2');
+    });
+});
+
+describe('find in a conversation', () => {
+    const messages = [
+        { id: 'u1', role: 'user', content: 'Review the checkout flow', created: '' },
+        { id: 'a1', role: 'assistant', content: 'The checkout fails when the cart is empty.', created: '' },
+        { id: 't1', role: 'tool', content: '', toolName: 'search_knowledge', tool: { label: 'Searched knowledge', args: { query: 'checkout' } } },
+    ];
+    it('matches every word across text, tool name and arguments', () => {
+        expect(findMessageIds(messages, 'checkout')).toEqual(['u1', 'a1', 't1']);
+        expect(findMessageIds(messages, 'cart empty')).toEqual(['a1']);
+        expect(findMessageIds(messages, 'searched knowledge')).toEqual(['t1']);
+        expect(findMessageIds(messages, 'nothing')).toEqual([]);
+    });
+    it('needs a query', () => {
+        expect(findMessageIds(messages, '   ')).toEqual([]);
+    });
+});
+
+describe('work linked from a conversation', () => {
+    it('collects jobs from cards, proposals and actions once, first place winning by id', () => {
+        const messages = [
+            { actions: [{ label: 'Started a review', jobId: 'j1', href: '/jobs/j1' }] },
+            { tool: { card: { type: 'job', job: { id: 'j1', title: 'Review #112', state: 'RUNNING', repository: 'acme/shop', href: '/jobs/j1' } } } },
+            { tool: { card: { type: 'jobs', items: [{ id: 'j2', title: 'Fix checkout', state: 'SUCCEEDED', repository: 'acme/shop', href: null }] } } },
+            { tool: { card: { type: 'proposal', jobId: 'j3', title: 'Test staging' } } },
+            { tool: { card: { type: 'projects', items: [] } } },
+        ];
+        expect(relatedJobs(messages)).toEqual([
+            { id: 'j1', title: 'Review #112', state: 'RUNNING', repository: 'acme/shop', href: '/jobs/j1' },
+            { id: 'j2', title: 'Fix checkout', state: 'SUCCEEDED', repository: 'acme/shop', href: null },
+            { id: 'j3', title: 'Test staging', state: '', repository: null, href: null },
+        ]);
+        expect(relatedJobs([])).toEqual([]);
+    });
+});
+
+describe('day separators', () => {
+    const now = new Date(2026, 0, 10, 12);
+    const at = (day: number) => new Date(2026, 0, day, 9).toISOString();
+    it('names today, yesterday and older days', () => {
+        expect(dayLabel(at(10), now)).toBe('Today');
+        expect(dayLabel(at(9), now)).toBe('Yesterday');
+        expect(dayLabel(at(6), now)).toBe(new Date(at(6)).toLocaleDateString(undefined, { weekday: 'long' }));
+        const older = new Date(2025, 11, 20, 9);
+        expect(dayLabel(older.toISOString(), now)).toBe(older.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }));
+        expect(dayLabel('nope', now)).toBe('');
+    });
+    it('compares local calendar days', () => {
+        expect(dayKey(at(10))).toBe(dayKey(new Date(2026, 0, 10, 23).toISOString()));
+        expect(dayKey(at(10))).not.toBe(dayKey(at(11)));
+        expect(dayKey('nope')).toBe('');
     });
 });
 

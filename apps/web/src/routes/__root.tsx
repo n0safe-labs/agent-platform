@@ -2,8 +2,11 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { HeadContent, Link, Navigate, Outlet, Scripts, createRootRoute, useLocation } from '@tanstack/react-router';
-import { BookOpenIcon, ClipboardCheckIcon, GlobeIcon, FolderGitIcon, PuzzleIcon, InboxIcon, LayersIcon, LayoutDashboardIcon, LogOutIcon, MessageSquareIcon, RadioTowerIcon, PlugIcon, SlidersHorizontalIcon, SparklesIcon, UsersIcon } from 'lucide-react';
+import { BookOpenIcon, ClipboardCheckIcon, GlobeIcon, FolderGitIcon, PuzzleIcon, InboxIcon, LayersIcon, LayoutDashboardIcon, LogOutIcon, MessageSquareIcon, RadioTowerIcon, PlugIcon, SearchIcon, SlidersHorizontalIcon, SparklesIcon, FlaskConicalIcon, UsersIcon } from 'lucide-react';
+import { BackgroundDock } from '@/components/app/background-dock';
+import { CommandPalette, openCommandPalette } from '@/components/app/command-palette';
 import { Notice, Spinner, UserAvatar } from '@/components/app/kit';
+import { JobWatcher } from '@/components/job/job-watcher';
 import { SectionTabs } from '@/components/app/section-tabs';
 import { isActive, navSections, tabsFor } from '@/lib/nav';
 import type { IconName } from '@/lib/nav';
@@ -192,7 +195,9 @@ const NAV_ICONS: Record<IconName, ReactNode> = {
     inbox: <InboxIcon />,
     integrations: <PlugIcon />,
     projects: <FolderGitIcon />,
+    studio: <LayersIcon />,
     rules: <LayersIcon />,
+    labs: <FlaskConicalIcon />,
     settings: <SlidersHorizontalIcon />,
     people: <UsersIcon />,
 };
@@ -292,6 +297,7 @@ function AuthGate({ children }: { children: ReactNode }) {
                             <SparklesIcon className="size-4" />
                         </span>
                         <span className="truncate group-data-[collapsible=icon]:hidden">Agent Platform</span>
+                        {full ? <Button variant="ghost" size="icon" className="ml-auto size-7 group-data-[collapsible=icon]:hidden" title="Quick open (Ctrl+P)" aria-label="Quick open" onClick={openCommandPalette}><SearchIcon /></Button> : null}
                     </div>
                 </SidebarHeader>
                 <SidebarContent>
@@ -354,6 +360,7 @@ function AuthGate({ children }: { children: ReactNode }) {
                 <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4 md:hidden">
                     <SidebarTrigger />
                     <span className="font-semibold">Agent Platform</span>
+                    {full ? <Button variant="ghost" size="icon" className="ml-auto size-8" title="Quick open (Ctrl+P)" aria-label="Quick open" onClick={openCommandPalette}><SearchIcon /></Button> : null}
                 </header>
                 <main className="mx-auto w-full max-w-7xl flex-1 p-4 md:p-8" id="main">
                     {setupMode ? (
@@ -374,7 +381,7 @@ function AuthGate({ children }: { children: ReactNode }) {
                     )}
                 </main>
             </SidebarInset>
-            {full ? <AssistantPanel /> : null}
+            {full ? <><AssistantPanel /><CommandPalette /><JobWatcher /><BackgroundDock /></> : null}
         </SidebarProvider>
     );
 }

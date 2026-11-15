@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS "agent_playbooks" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"slug" text NOT NULL,
+	"name" text NOT NULL,
+	"description" text DEFAULT '' NOT NULL,
+	"category" text DEFAULT 'General' NOT NULL,
+	"icon" text,
+	"mode" text DEFAULT 'investigate' NOT NULL,
+	"instruction" text NOT NULL,
+	"variables" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"target_variable" text,
+	"environment_variable" text,
+	"scope" text DEFAULT 'global' NOT NULL,
+	"builtin" boolean DEFAULT false NOT NULL,
+	"enabled" boolean DEFAULT true NOT NULL,
+	"version" integer DEFAULT 0 NOT NULL,
+	"created_by" text DEFAULT 'system' NOT NULL,
+	"created_at" timestamp DEFAULT now() NOT NULL,
+	"updated_at" timestamp DEFAULT now() NOT NULL,
+	CONSTRAINT "agent_playbooks_slug_unique" UNIQUE("slug")
+);

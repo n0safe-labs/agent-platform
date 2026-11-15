@@ -63,6 +63,14 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     async say(input: { toJobId: string | null; scope: string; body: string; kind: string }, actor: string): Promise<void> {
         await this.coordination.createMessage({ fromJobId: null, toJobId: input.toJobId, scope: input.scope, kind: input.kind, body: input.body.slice(0, 1000), source: 'user' });
         await this.coordination.appendLog({ level: 'info', kind: 'note', message: `${actor} wrote: ${input.body.slice(0, 160)}`, jobIds: input.toJobId ? [input.toJobId] : [], payload: null });
+        // A message aimed at one job is also an event on its session: the dashboard shows it live, not only after a restart.
+        if (input.toJobId) {
+            await this.events.record(input.toJobId, 'job.message_received', {
+                level: input.kind === 'warning' ? 'warn' : 'info',
+                message: `${actor} wrote: ${input.body.slice(0, 500)}`,
+                payload: { actor, kind: input.kind, body: input.body.slice(0, 1000) },
+            });
+        }
     }
 
     async tick(): Promise<void> {

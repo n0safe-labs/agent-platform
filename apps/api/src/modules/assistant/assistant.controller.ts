@@ -21,6 +21,11 @@ export class AssistantController {
         return implement(assistantContract.conversations).handler(async () => ({ conversations: await this.assistant.conversations() }));
     }
 
+    @Implement(assistantContract.search)
+    search() {
+        return implement(assistantContract.search).handler(async ({ input }) => ({ hits: await this.assistant.search(input.query, input.limit) }));
+    }
+
     @Implement(assistantContract.messages)
     messages() {
         return implement(assistantContract.messages).handler(async ({ input }) => await this.assistant.messages(input.conversationId));
@@ -66,6 +71,11 @@ export class AssistantController {
         return implement(assistantContract.edit).handler(async ({ input }) => await this.assistant.edit(input.messageId, input.text));
     }
 
+    @Implement(assistantContract.branch)
+    branch() {
+        return implement(assistantContract.branch).handler(async ({ input }) => await this.assistant.branch(input.messageId, input.title));
+    }
+
     @Implement(assistantContract.decide)
     decide() {
         return implement(assistantContract.decide).handler(async ({ input }) => await this.assistant.decide(input.messageId, input.decision));
@@ -74,5 +84,10 @@ export class AssistantController {
     @Implement(assistantContract.exportMarkdown)
     exportMarkdown() {
         return implement(assistantContract.exportMarkdown).handler(async ({ input }) => await this.assistant.exportMarkdown(input.conversationId));
+    }
+
+    @Implement(assistantContract.exportShare)
+    exportShare() {
+        return implement(assistantContract.exportShare).handler(async ({ input }) => await this.assistant.exportShare(input.conversationId, input.includeToolCalls));
     }
 }

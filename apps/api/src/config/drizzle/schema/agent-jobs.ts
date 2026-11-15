@@ -99,6 +99,8 @@ export const agentJobs = pgTable(
         target: jsonb('target').$type<Record<string, unknown>>(),
         /** Parent job when this job was spawned as a sub-agent. */
         parentJobId: uuid('parent_job_id'),
+        /** The assistant conversation that started this job, when one did. */
+        originConversationId: uuid('origin_conversation_id'),
         /** Cross-repository references the job may read/write (scoped). */
         linkedRefs: jsonb('linked_refs')
             .$type<Array<{ repositoryFullName: string; number: number; type: 'issue' | 'pull_request' }>>()
@@ -117,12 +119,19 @@ export const agentJobs = pgTable(
         triggerRequest: text('trigger_request'),
         /** Policy as resolved when the job was created (audit: what allowed this). */
         policySnapshot: jsonb('policy_snapshot').$type<Record<string, unknown>>(),
+        /** Eval suite/case an eval job belongs to, so completion can record its output. */
+        evalContext: jsonb('eval_context').$type<Record<string, unknown>>(),
         agentModel: text('agent_model'),
         sessionUri: text('session_uri'),
         chatUri: text('chat_uri'),
         eventSeq: integer('event_seq').notNull().default(0),
 
         // Scheduling / limits.
+        /** Higher runs first; ties are broken by createdAt (oldest first). */
+        priority: integer('priority').notNull().default(0),
+        /** Set by a person: a queued job is not claimed, a running job is only asked to stop safely. */
+        paused: boolean('paused').notNull().default(false),
+        pausedAt: timestamp('paused_at'),
         attempts: integer('attempts').notNull().default(0),
         maxAttempts: integer('max_attempts').notNull().default(3),
         nextAttemptAt: timestamp('next_attempt_at'),
@@ -149,6 +158,7 @@ export const agentJobs = pgTable(
         stateIdx: index('agent_jobs_state_created_idx').on(table.state, table.createdAt),
         repositoryIdx: index('agent_jobs_repository_idx').on(table.repositoryFullName, table.createdAt),
         issueIdx: index('agent_jobs_issue_idx').on(table.repositoryFullName, table.issueNumber),
+        assistantConversationIdx: index('agent_jobs_assistant_conversation_idx').on(table.originConversationId, table.createdAt),
     }),
 );
 
@@ -174,6 +184,28 @@ export const agentJobEvents = pgTable(
     (table) => ({
         uniqueSeqPerJob: unique().on(table.jobId, table.seq),
         jobSeqIdx: index('agent_job_events_job_seq_idx').on(table.jobId, table.seq),
+    }),
+);
+
+// ==========================================
+// AGENT JOB CHECKPOINTS (step metadata; the worker does not write or restore these yet)
+// ==========================================
+
+export const agentJobCheckpoints = pgTable(
+    'agent_job_checkpoints',
+    {
+        id: uuid('id').primaryKey().defaultRandom(),
+        jobId: uuid('job_id')
+            .notNull()
+            .references(() => agentJobs.id, { onDelete: 'cascade' }),
+        /** The model step the snapshot was taken after. */
+        step: integer('step').notNull(),
+        /** Snapshot metadata (paths, hashes, counters); never file contents. */
+        state: jsonb('state').$type<Record<string, unknown>>().notNull().default({}),
+        createdAt: timestamp('created_at').notNull().defaultNow(),
+    },
+    (table) => ({
+        jobStepIdx: index('agent_job_checkpoints_job_step_idx').on(table.jobId, table.step),
     }),
 );
 
@@ -257,6 +289,10 @@ export const agentRepositoryConfigs = pgTable(
         instructions: text('instructions').notNull().default(''),
         /** Harness plugin id whose system prompt this project's jobs run under; null = the platform's default harness. */
         harness: text('harness'),
+        /** Versioned harness document (Studio) compiled for this project's jobs; null = the plugin/default prompt. */
+        harnessDocument: text('harness_document'),
+        /** Pin the harness document to a version; null = current version. */
+        harnessDocumentVersion: integer('harness_document_version'),
         /** The agent may ask for access to repositories outside the project (an admin decides). */
         allowAccessRequests: boolean('allow_access_requests').notNull().default(true),
         /** How much the agent may involve people: interactive (may ask) | autonomous (decides alone, never waits). */
@@ -267,6 +303,8 @@ export const agentRepositoryConfigs = pgTable(
         toolPreset: text('tool_preset').notNull().default('full'),
         /** How much care a run gets: auto (assessed per task) | quick | standard | thorough. Decides the advisor and verifier phases. */
         effort: text('effort').notNull().default('auto'),
+        /** MCP servers for this project: { [serverName]: { enabled, headers } }. Empty = all globally enabled servers. */
+        mcpServers: jsonb('mcp_servers').$type<Record<string, { enabled?: boolean; headers?: Record<string, string> }>>().notNull().default({}),
 
         createdBy: text('created_by'),
         createdAt: timestamp('created_at').notNull().defaultNow(),
@@ -774,6 +812,8 @@ export type AgentJob = typeof agentJobs.$inferSelect;
 export type NewAgentJob = typeof agentJobs.$inferInsert;
 export type AgentJobEvent = typeof agentJobEvents.$inferSelect;
 export type NewAgentJobEvent = typeof agentJobEvents.$inferInsert;
+export type AgentJobCheckpoint = typeof agentJobCheckpoints.$inferSelect;
+export type NewAgentJobCheckpoint = typeof agentJobCheckpoints.$inferInsert;
 export type AgentRepositoryConfig = typeof agentRepositoryConfigs.$inferSelect;
 export type NewAgentRepositoryConfig = typeof agentRepositoryConfigs.$inferInsert;
 export type AgentWebhookDelivery = typeof agentWebhookDeliveries.$inferSelect;

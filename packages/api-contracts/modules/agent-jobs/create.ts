@@ -20,6 +20,8 @@ export const agentJobCreateInput = z.object({
     role: z.enum(['issue_solver', 'code_reviewer', 'issue_triage', 'qa_tester', 'investigator']).optional(),
     /** Deduplicates retried submissions from clients. */
     idempotencyKey: z.string().max(255).optional(),
+    /** Higher is claimed first (default 0); ties run oldest first. */
+    priority: z.coerce.number().int().min(-1000).max(1000).optional(),
 });
 
 export const agentJobCreateOutput = z.object({

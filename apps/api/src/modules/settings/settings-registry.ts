@@ -11,7 +11,7 @@ export type SettingType = 'select' | 'multiselect' | 'toggle' | 'number' | 'list
 export type SettingScope = 'global' | 'project';
 export type SettingSource = 'project' | 'global' | 'env' | 'default';
 
-export const SETTING_GROUPS = ['Web access', 'Agents', 'Assistant', 'Approvals', 'Orchestrator', 'Limits'] as const;
+export const SETTING_GROUPS = ['Web access', 'Agents', 'Assistant', 'Approvals', 'Orchestrator', 'Limits', 'Budgets'] as const;
 export type SettingGroup = (typeof SETTING_GROUPS)[number];
 
 export interface SettingOption {
@@ -295,6 +295,51 @@ export const SETTINGS: readonly SettingDefinition[] = [
         max: 86400,
         step: 30,
         unit: 'seconds',
+    },
+    {
+        key: 'budgets.monthlyUsd',
+        group: 'Budgets',
+        label: 'Monthly budget',
+        help: 'What agent jobs may cost in a calendar month (UTC), in the cost currency. 0 means no limit. A project can set its own; the global value is the default for projects without one.',
+        type: 'number',
+        default: 0,
+        scopes: ['global', 'project'],
+        min: 0,
+        max: 10_000_000,
+        step: 1,
+        unit: 'USD',
+    },
+    {
+        key: 'budgets.action',
+        group: 'Budgets',
+        label: 'When the budget is reached',
+        help: 'Notify only posts an orchestrator message at 80% and 100%. Block also refuses new jobs for that project until next month.',
+        type: 'select',
+        default: 'notify',
+        scopes: ['global', 'project'],
+        options: [opt('notify', 'Notify', 'Warn at 80% and 100%; jobs keep running'), opt('block', 'Block', 'Refuse new jobs once the budget is reached')],
+    },
+    {
+        key: 'costs.prices',
+        group: 'Budgets',
+        label: 'Model prices',
+        help: 'USD per 1M tokens, one entry per model as model=input:output (for example gpt-4o=2.5:10). A trailing * matches a prefix (claude-*=3:15, provider/* too). Without an entry a model shows no cost; AGENT_MODEL_PRICES (JSON) is the fallback when this list is empty.',
+        type: 'list',
+        default: [],
+        scopes: ['global'],
+        itemPattern: '[^=\\s]+=[0-9]+(\\.[0-9]+)?:[0-9]+(\\.[0-9]+)?',
+        itemHint: 'model=input:output, such as gpt-4o=2.5:10',
+        maxItems: 200,
+    },
+    {
+        key: 'costs.currency',
+        group: 'Budgets',
+        label: 'Currency label',
+        help: 'The label shown next to costs. Prices and budgets are entered in this currency; nothing is converted.',
+        type: 'text',
+        default: 'USD',
+        scopes: ['global'],
+        maxLength: 8,
     },
 ];
 

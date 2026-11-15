@@ -377,6 +377,17 @@ export function describeJob(job: JobLike, detailed = false): Record<string, unkn
 }
 
 /** A one-line summary of a tool answer for the person's screen (the model gets the full text). */
+/** One line around the first match, for a search hit; whitespace collapsed, long text cut on both sides. */
+export function snippetAround(text: string, query: string, max = 160): string {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    const needle = query.trim().toLowerCase();
+    const at = needle ? clean.toLowerCase().indexOf(needle) : -1;
+    const start = Math.max(0, (at >= 0 ? at : 0) - Math.floor(max / 3));
+    const slice = clean.slice(start, start + max);
+    return `${start > 0 ? '…' : ''}${slice}${start + max < clean.length ? '…' : ''}`;
+}
+
 export function summarizeTool(text: string): string {
     const line = text.split('\n').find((part) => part.trim()) ?? '';
     return line.length > 160 ? `${line.slice(0, 157)}...` : line;

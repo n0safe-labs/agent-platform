@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, forwardRef } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { EnvService } from '@/config/env/env.module';
 import { AgentSessionService } from '@/core/agent-runtime/services/agent-session.service';
@@ -37,11 +37,17 @@ import { CapabilitiesService } from './capabilities.service';
 import { PlatformMcpService, describeToolbox } from '@/modules/extensions/platform-mcp.service';
 import { PromptContextService } from '@/modules/extensions/prompt-context.service';
 import { SettingsService } from '@/modules/settings/settings.service';
+import { CostsService } from '@/modules/costs/costs.service';
+import { HarnessExecutorService } from '@/modules/harness-executor/harness-executor.service';
+import { SkillsService } from '@/modules/skills/skills.service';
+import { EvalsService } from '@/modules/evals/evals.service';
+import { NATIVE_TOOLS } from '@agent-platform/plugin-sdk';
 import { NO_GRANTS, parseCapabilityRequests, stripCapabilityBlocks } from '../utils/capability-requests';
 import { EnvironmentsService } from './environments.service';
 import { renderEnvironments, toolEnvironments } from '../utils/environments';
 import { READ_ONLY_ROLES, type AgentRole } from '../utils/roles';
 import { parseReviewTarget, reviewRequestOf, storedBody, targetInstruction } from '../utils/review-target';
+import { renderProjectSkills } from '../utils/project-skills';
 
 /** How many runs a job may have before link-approved access stops re-running it on its own. */
 const MAX_AUTO_ATTEMPTS = 4;
@@ -79,7 +85,20 @@ export class AgentWorkerService {
         private readonly platformMcp: PlatformMcpService,
         private readonly promptContext: PromptContextService,
         private readonly settings: SettingsService,
+        private readonly costs: CostsService,
+        private readonly harnessExecutor: HarnessExecutorService,
+        private readonly skills: SkillsService,
+        @Inject(forwardRef(() => EvalsService)) private readonly evals: EvalsService,
     ) {}
+
+    /** Optional loop tuning an operator set on the API: only valid values are passed on (AGENT_CONTEXT_BUDGET_TOKENS, AGENT_SELF_CHECK). */
+    private loopTuningEnv(): Record<string, string> {
+        const out: Record<string, string> = {};
+        const budget = Number.parseInt(process.env.AGENT_CONTEXT_BUDGET_TOKENS ?? '', 10);
+        if (Number.isFinite(budget) && budget >= 2000) out.AGENT_CONTEXT_BUDGET_TOKENS = String(Math.min(2_000_000, budget));
+        if (process.env.AGENT_SELF_CHECK === '0') out.AGENT_SELF_CHECK = '0';
+        return out;
+    }
 
     /** Operator-defined env vars forwarded to workers (model-access credentials only). */
     private passthroughEnv(): Record<string, string> {
@@ -182,6 +201,7 @@ export class AgentWorkerService {
             // The harness is the system prompt; MCP servers add tools. Both only apply to the platform's own runtime.
             const native = launch.runtime === 'native-agent';
             let harnessPrompt = '';
+            let harnessMaxSteps: number | null = null;
             // How the run's tools are named and which it gets: the harness decides, the role can only narrow it.
             const toolEnv: Record<string, string> = {};
             // A review or a triage looks and reports: it is never given tools that change files, whatever the prompt says.
@@ -216,11 +236,83 @@ export class AgentWorkerService {
                     await this.events.record(job.id, 'agent.harness_failed', { level: 'warn', message: `The harness failed (${sanitizeError(error)}); the agent runs under its built-in prompt` });
                 }
             }
+            // A Studio harness document wins over the plugin/default prompt. Project scope first, then global.
+            if (native && config?.harnessDocument) {
+                try {
+                    let profile = null;
+                    for (const scope of [`${job.sourcePlugin}:${jobScope}`, 'global']) {
+                        try {
+                            profile = await this.harnessExecutor.buildProfile({
+                                document: { scope, key: config.harnessDocument, ...(config.harnessDocumentVersion ? { version: config.harnessDocumentVersion } : {}) },
+                                jobId: job.id,
+                                variables: {
+                                    repository: job.repositoryFullName,
+                                    issue: `${job.sourceScope ?? job.repositoryFullName}#${job.issueNumber}`,
+                                    title: job.issueTitle ?? '',
+                                    role: job.role,
+                                    task: job.prompt ?? '',
+                                },
+                                runtime: {
+                                    name: launch.runtime,
+                                    version: '1.0.0',
+                                    features: ['git', 'shell', 'mcp', 'browser', ...(READ_ONLY_ROLES.includes(job.role as AgentRole) ? [] : ['write'])],
+                                    tools: [...NATIVE_TOOLS],
+                                    providers: [providerId],
+                                },
+                            });
+                            break;
+                        } catch (error) {
+                            const notFound = error instanceof Error && /No harness document|not found/i.test(error.message);
+                            if (!notFound) throw error;
+                        }
+                    }
+                    if (!profile) throw new Error(`Harness document “${config.harnessDocument}” was not found in this project or globally`);
+                    if (profile.refusal) {
+                        const reason = profile.refusal.reasons.join('; ') || 'the harness cannot run here';
+                        await this.events.record(job.id, 'agent.harness_refused', { level: 'error', message: `Harness “${config.harnessDocument}” refused: ${reason}` });
+                        throw new Error(`Harness refused: ${reason}`);
+                    }
+                    harnessPrompt = profile.systemPrompt.slice(0, 20_000);
+                    const allowed = profile.toolAllowlist.filter((name) => /^[a-z][a-z0-9_]*$/.test(name));
+                    if (allowed.length) toolEnv.AGENT_TOOLS = allowed.join(',');
+                    if (profile.budgets.maxSteps) harnessMaxSteps = profile.budgets.maxSteps;
+                    const contract = this.harnessExecutor.buildCompletionContract(profile);
+                    const checks = contract.checks.map((check) => `- ${check.kind}: ${check.value}`).join('\n');
+                    if (checks) harnessPrompt += `\n\n## Completion contract\n${checks}`;
+                    await this.events.record(job.id, 'agent.harness', {
+                        message: `Studio harness “${config.harnessDocument}” v${profile.document.version}${profile.ab ? ` (variant ${profile.variant})` : ''}`,
+                        payload: { document: profile.document, variant: profile.variant, warnings: profile.warnings },
+                    });
+                } catch (error) {
+                    this.logger.warn(`Could not compile the Studio harness: ${sanitizeError(error)}`);
+                    await this.events.record(job.id, 'agent.harness_refused', { level: 'error', message: sanitizeError(error) });
+                    throw error;
+                }
+            }
             // What a person or a rule granted this job (more web, steps, time, credentials, tools, a bigger worker).
             const granted = await this.capabilities.effective(job).catch(() => NO_GRANTS);
             // The web: off unless the operator turned it on, or a person granted hosts to this job.
             // Web, explore and search come from the central settings store (project overrides, then global, then the environment default).
             const projectKey = `${job.sourcePlugin}:${jobScope}`;
+            // Studio skills the team registered for this project: prompt context, so the agent starts with the playbooks.
+            if (native) {
+                const resolution = await this.skills.resolve(projectKey).catch((error) => {
+                    this.logger.warn(`Could not resolve project skills: ${sanitizeError(error)}`);
+                    return null;
+                });
+                const usable = (resolution?.skills ?? []).filter((skill) => skill.surfaces.includes('job'));
+                const skillsPrompt = renderProjectSkills(usable);
+                if (skillsPrompt) harnessPrompt = `${harnessPrompt}${harnessPrompt ? '\n\n' : ''}${skillsPrompt}`;
+                if (usable.length) {
+                    await this.events.record(job.id, 'agent.skills', { message: `${usable.length} project skill${usable.length === 1 ? '' : 's'} in the prompt: ${usable.map((skill) => skill.key).join(', ')}` });
+                }
+                if (resolution && (resolution.conflicts.length || resolution.missing.length)) {
+                    await this.events.record(job.id, 'agent.skills_warning', {
+                        level: 'warn',
+                        message: `Skills not fully resolved: ${[...resolution.conflicts.map((conflict) => conflict.message), ...resolution.missing.map((key) => `missing ${key}`)].join('; ')}`,
+                    });
+                }
+            }
             const configuredHosts = ((await this.settings.getValue<string[]>('web.hosts', projectKey).catch(() => [])) ?? []).map((host) => host.trim()).filter(Boolean);
             const searchUrl = (await this.settings.getValue<string>('web.searchUrl').catch(() => '')) || '';
             let webMode: 'off' | 'allowlist' | 'public' = ((await this.settings.getValue<string>('web.mode', projectKey).catch(() => 'off')) as 'off' | 'allowlist' | 'public') ?? 'off';
@@ -262,8 +354,25 @@ export class AgentWorkerService {
                 const allowed = toolEnvironments(testEnvironments);
                 if (native) toolEnv[allowed.length ? 'AGENT_TEST_ENVS' : 'AGENT_TESTING'] = allowed.length ? JSON.stringify(allowed) : '1';
             }
+            // Global servers, minus the ones this project switched off; the project may also name headers a server needs.
+            const projectMcp = config?.mcpServers ?? {};
+            const hasProjectMcp = Object.keys(projectMcp).length > 0;
+            const headersOf = (name: string) => {
+                const headers = projectMcp[name]?.headers ?? {};
+                return Object.fromEntries(Object.entries(headers).filter(([key, value]) => /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(key) && !/[\r\n]/.test(value)));
+            };
             const mcpServers = native
-                ? [{ ...this.platformMcp.serverFor(job) }, ...(await this.mcp.enabledForWorkers().catch(() => [])), ...(await this.mcp.namedForWorkers(granted.tools).catch(() => []))].filter((server, index, all) => all.findIndex((other) => other.name === server.name) === index)
+                ? [
+                      { ...this.platformMcp.serverFor(job) },
+                      ...(await this.mcp.enabledForWorkers().catch(() => [])),
+                      ...(await this.mcp.namedForWorkers(granted.tools).catch(() => [])),
+                  ]
+                      .filter((server, index, all) => all.findIndex((other) => other.name === server.name) === index)
+                      .filter((server) => server.name === 'platform' || !hasProjectMcp || projectMcp[server.name]?.enabled !== false && Object.hasOwn(projectMcp, server.name))
+                      .map((server) => {
+                          const headers = server.name === 'platform' ? null : headersOf(server.name);
+                          return headers && Object.keys(headers).length ? { ...server, headers } : server;
+                      })
                 : [];
 
             await this.jobs.transition(
@@ -313,12 +422,15 @@ export class AgentWorkerService {
                     ...((config?.allowAccessRequests ?? true) ? { AGENT_ACCESS_REQUESTS: '1' } : {}),
                     AGENT_AUTONOMY: autonomy,
                     ...(effort.phases.length ? { AGENT_PHASES: effort.phases.join(',') } : {}),
-                    AGENT_MAX_STEPS: String(Math.min(500, Math.max(5, (config?.maxSteps ?? 60) + granted.steps))),
+                    AGENT_MAX_STEPS: String(Math.min(500, Math.max(5, (harnessMaxSteps ?? config?.maxSteps ?? 60) + granted.steps))),
                     AGENT_CONTEXT_REQUESTS: '1',
+                    ...this.loopTuningEnv(),
                     // The sharing tools: every run may remember and coordinate; comments follow the project's follow-up level.
                     AGENT_SHARED: '1',
+                    // Only a sub-agent gets the tool that reports back to the job that spawned it.
+                    ...(job.parentJobId ? { AGENT_PARENT_JOB_ID: job.parentJobId } : {}),
                     ...(this.followUp.levelOf(job) !== 'off' ? { AGENT_COMMENTS: '1' } : {}),
-                    ...(mcpServers.length ? { AGENT_MCP_SERVERS: JSON.stringify(mcpServers.map((server) => ({ name: server.name, url: server.url, ...(server.token ? { token: server.token } : {}) }))) } : {}),
+                    ...(mcpServers.length ? { AGENT_MCP_SERVERS: JSON.stringify(mcpServers.map((server) => ({ name: server.name, url: server.url, ...(server.token ? { token: server.token } : {}), ...('headers' in server && server.headers ? { headers: server.headers } : {}) }))) } : {}),
                 },
                 labels: { 'agent-platform.repository': job.repositoryFullName },
             });
@@ -513,7 +625,7 @@ export class AgentWorkerService {
                             });
                         }
                         // What the agent asked the platform to do for it (comment, remember, claim, message).
-                        if (['comment', 'remember', 'claim', 'message', 'environment', 'environment_request'].includes(event.type)) await this.sideEffects.handle(job, event.type, event.payload);
+                        if (['comment', 'remember', 'claim', 'message', 'parent_message', 'environment', 'environment_request'].includes(event.type)) await this.sideEffects.handle(job, event.type, event.payload);
                         await this.events.record(job.id, `agent.${event.type}`, {
                             level: event.type.includes('fail') ? 'error' : 'info',
                             message: event.message,
@@ -706,12 +818,37 @@ export class AgentWorkerService {
                     { message: `Job succeeded (publication ${publication.skippedReason ?? 'skipped'})` },
                 );
             }
+            await this.recordEvalRun(job.id).catch((error) => this.events.record(job.id, 'eval.record_failed', { level: 'warn', message: sanitizeError(error) }).catch(() => undefined));
         } catch (error) {
             await this.fail(job.id, classifyError(error), sanitizeError(error));
         } finally {
             await this.sideEffects.finished(job).catch(() => undefined);
+            await this.costs.recordForJob((await this.jobsRepository.findById(job.id).catch(() => null)) ?? job).catch(() => undefined);
             await this.cleanup(job.id);
         }
+    }
+
+    /** Records the eval run an eval job belongs to; a recording failure never changes the job's outcome. */
+    private async recordEvalRun(jobId: string): Promise<void> {
+        const fresh = await this.jobsRepository.findById(jobId);
+        const context = fresh?.evalContext as { scope?: string; suiteKey?: string; caseKey?: string; experimentKey?: string | null; variant?: string | null; harness?: string; model?: string | null } | null | undefined;
+        if (!fresh || !context?.suiteKey || !context.caseKey) return;
+        const durationMs = fresh.startedAt ? Math.max(0, Date.now() - fresh.startedAt.getTime()) : undefined;
+        const run = await this.evals.recordRun({
+            ...(context.scope ? { scope: context.scope } : {}),
+            suiteKey: context.suiteKey,
+            caseKey: context.caseKey,
+            jobId: fresh.id,
+            experimentKey: context.experimentKey ?? null,
+            variant: context.variant ?? null,
+            harness: context.harness ?? null,
+            model: context.model ?? null,
+            outputs: { [context.caseKey]: { output: fresh.resultSummary ?? null, ...(durationMs === undefined ? {} : { durationMs }) } },
+        });
+        await this.events.record(fresh.id, 'eval.recorded', {
+            message: `Eval run ${run.key} recorded: ${Math.round(run.summary.score * 100)}% (${run.summary.passed}/${run.summary.total})`,
+            payload: { suiteKey: context.suiteKey, caseKey: context.caseKey, variant: context.variant ?? null, score: run.summary.score },
+        });
     }
 
     /** Stop and remove the worker; tracked separately so cleanup survives failures. */

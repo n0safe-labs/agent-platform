@@ -93,3 +93,8 @@ export function parseToolList(raw) {
     const names = String(raw ?? '').split(',').map((entry) => entry.trim()).filter((entry) => /^[a-z][a-z0-9_]*$/.test(entry));
     return names.length ? names : null;
 }
+
+const ALL_STYLE_NAMES = new Map(Object.values(STYLES).flatMap((map) => Object.entries(map).map(([internal, entry]) => [entry.name, internal])));
+
+/** The platform's own name for a tool called under any style's spelling (Bash, bash, run_in_terminal -> run_command). Unknown names stay as they are. */
+export const canonicalToolName = (name) => ALL_STYLE_NAMES.get(name) ?? name;

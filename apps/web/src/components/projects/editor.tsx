@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { ComponentType } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Alert, AlertDescription, AlertTitle } from '@n0safe-labs/ui/components/shadcn/alert';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
@@ -6,22 +7,30 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@n0safe-labs/ui/components/shadcn/tabs';
 import { LoadingButton, toast } from '@/components/app/kit';
 import { AiTab } from '@/components/projects/ai-tab';
+import { CapabilitiesTab } from '@/components/projects/capabilities-tab';
 import { GeneralTab } from '@/components/projects/general-tab';
 import { LimitsTab } from '@/components/projects/limits-tab';
+import { McpTab } from '@/components/projects/mcp-tab';
+import { PolicyTab } from '@/components/projects/policy-tab';
+import { StandardsTab } from '@/components/projects/standards-tab';
 import { TriggersTab } from '@/components/projects/triggers-tab';
 import { WorkspaceTab } from '@/components/projects/workspace-tab';
-import { initialDraft, type Binding, type Config, type Draft, type Platform, type Target } from '@/components/projects/types';
+import { initialDraft, type Binding, type Config, type Draft, type Platform, type Target, type TabProps } from '@/components/projects/types';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { WORKER_SIZES } from '@/lib/format';
 
-const TABS = [
+const TABS: Array<{ id: string; label: string; Tab: ComponentType<TabProps>; readOnly?: boolean }> = [
     { id: 'general', label: 'General', Tab: GeneralTab },
     { id: 'triggers', label: 'Triggers', Tab: TriggersTab },
     { id: 'ai', label: 'AI', Tab: AiTab },
     { id: 'limits', label: 'Limits & safety', Tab: LimitsTab },
     { id: 'workspace', label: 'Workspace', Tab: WorkspaceTab },
-] as const;
+    { id: 'mcp', label: 'MCP', Tab: McpTab },
+    { id: 'capabilities', label: 'Capabilities', Tab: CapabilitiesTab, readOnly: true },
+    { id: 'policy', label: 'Policy test', Tab: PolicyTab, readOnly: true },
+    { id: 'standards', label: 'Standards', Tab: StandardsTab },
+];
 
 /** The project editor: one Sheet, five tabs, one Save button. Viewers see everything read-only. */
 export function ProjectEditor({ where, platforms, config, binding, onClose }: {
@@ -33,7 +42,7 @@ export function ProjectEditor({ where, platforms, config, binding, onClose }: {
     const firstCodePlatform = platforms.find((platform) => platform.provides.includes('code-host') && platform.enabled && platform.configured)?.id ?? '';
     const [draft, setDraft] = useState<Draft>(() => initialDraft(config, binding, canSelf, firstCodePlatform));
     const [error, setError] = useState<string | null>(null);
-    const [tab, setTab] = useState<(typeof TABS)[number]['id']>('general');
+    const [tab, setTab] = useState('general');
     const set = (patch: Partial<Draft>) => setDraft((current) => ({ ...current, ...patch }));
 
     const saveBinding = useMutation(orpc.bindings.save.mutationOptions());
@@ -82,6 +91,8 @@ export function ProjectEditor({ where, platforms, config, binding, onClose }: {
                 agentProvider: draft.provider,
                 agentModel: draft.model,
                 harness: draft.harness || null,
+                harnessDocument: draft.harnessDocument || null,
+                harnessDocumentVersion: draft.harnessDocumentVersion,
                 followUp: draft.followUp,
                 maxConcurrentJobs: draft.concurrency,
                 dailyJobLimit: draft.daily,
@@ -101,6 +112,7 @@ export function ProjectEditor({ where, platforms, config, binding, onClose }: {
                 maxSteps: draft.maxSteps,
                 toolPreset: draft.toolPreset,
                 effort: draft.effort,
+                mcpServers: draft.mcpServers,
             } as never);
             void invalidateRouters(queryClient, 'agentJobs', 'bindings');
             toast.success('Project saved');
@@ -121,19 +133,23 @@ export function ProjectEditor({ where, platforms, config, binding, onClose }: {
                         {where.platformName} project. How the bot behaves here, and what it may touch.{canWrite ? '' : ' You can look but not change: only administrators can edit.'}
                     </SheetDescription>
                 </SheetHeader>
-                <Tabs value={tab} onValueChange={(value) => setTab(value as typeof tab)} className="min-h-0 flex-1 gap-0">
+                <Tabs value={tab} onValueChange={(value) => setTab(value)} className="min-h-0 flex-1 gap-0">
                     <div className="overflow-x-auto px-4 pt-3">
                         <TabsList>
                             {TABS.map(({ id, label }) => <TabsTrigger key={id} value={id} className="px-3">{label}</TabsTrigger>)}
                         </TabsList>
                     </div>
-                    <fieldset disabled={!canWrite} className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
-                        {TABS.map(({ id, Tab }) => (
-                            <TabsContent key={id} value={id}>
+                    {TABS.map(({ id, Tab, readOnly }) => (
+                        <TabsContent key={id} value={id} className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
+                            {readOnly ? (
                                 <Tab draft={draft} set={set} where={where} platforms={platforms} />
-                            </TabsContent>
-                        ))}
-                    </fieldset>
+                            ) : (
+                                <fieldset disabled={!canWrite} className="contents">
+                                    <Tab draft={draft} set={set} where={where} platforms={platforms} />
+                                </fieldset>
+                            )}
+                        </TabsContent>
+                    ))}
                 </Tabs>
                 <SheetFooter className="border-t">
                     {error ? (

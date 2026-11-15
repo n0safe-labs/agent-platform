@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { AgentRuntimeModule } from '@/core/agent-runtime/agent-runtime.module';
 import { McpModule } from '@/modules/mcp/mcp.module';
 import { AgentJobsController } from './controllers/agent-jobs.controller';
@@ -51,12 +51,20 @@ import { AgentPlatformLinksRepository } from './repositories/agent-platform-link
 import { PlatformLinksService } from './services/platform-links.service';
 import { AgentMemoriesRepository } from './repositories/agent-memories.repository';
 import { AgentCoordinationRepository } from './repositories/agent-coordination.repository';
+import { AgentCheckpointsRepository } from './repositories/agent-checkpoints.repository';
 import { SharedMemoryService } from './services/shared-memory.service';
 import { ActivityService } from './services/activity.service';
 import { AgentSideEffectsService } from './services/agent-side-effects.service';
 import { OrchestratorService } from './services/orchestrator.service';
+import { AgentJobControlService } from './services/agent-job-control.service';
+import { AgentCheckpointsService } from './services/agent-checkpoints.service';
+import { AgentRuntimeCapabilitiesService } from './services/agent-runtime-capabilities.service';
 import { CiFollowUpService } from './services/ci-followup.service';
 import { InsightsModule } from '@/modules/insights/insights.module';
+import { CostsModule } from '@/modules/costs/costs.module';
+import { HarnessExecutorModule } from '@/modules/harness-executor/harness-executor.module';
+import { SkillsModule } from '@/modules/skills/skills.module';
+import { EvalsModule } from '@/modules/evals/evals.module';
 import { OrchestratorController } from './controllers/orchestrator.controller';
 
 /**
@@ -67,7 +75,7 @@ import { OrchestratorController } from './controllers/orchestrator.controller';
  * cross-repo scoping, sub-agents, SSE streaming.
  */
 @Module({
-    imports: [AgentRuntimeModule, McpModule, SettingsModule, ExtensionsModule, KnowledgeModule, InsightsModule],
+    imports: [AgentRuntimeModule, McpModule, SettingsModule, ExtensionsModule, KnowledgeModule, InsightsModule, CostsModule, HarnessExecutorModule, SkillsModule, forwardRef(() => EvalsModule)],
     controllers: [
         AgentJobsController,
         CodeHostController,
@@ -115,10 +123,14 @@ import { OrchestratorController } from './controllers/orchestrator.controller';
         ContextRequestsService,
         AgentMemoriesRepository,
         AgentCoordinationRepository,
+        AgentCheckpointsRepository,
         SharedMemoryService,
         ActivityService,
         AgentSideEffectsService,
         OrchestratorService,
+        AgentJobControlService,
+        AgentCheckpointsService,
+        AgentRuntimeCapabilitiesService,
         AgentEnvironmentsRepository,
         EnvironmentsService,
         ReviewsService,

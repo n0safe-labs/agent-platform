@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { MAX_COMMENTS_PER_JOB, MAX_ENVIRONMENTS_PER_JOB, MAX_ENVIRONMENT_REQUESTS_PER_JOB, MAX_MESSAGES_PER_JOB, type AgentComment, type AgentMessage, type EnvironmentNote, type EnvironmentRequestNote, type MemoryNote, type WorkClaim } from '@agent-platform/api-contracts';
+import { MAX_COMMENTS_PER_JOB, MAX_ENVIRONMENTS_PER_JOB, MAX_ENVIRONMENT_REQUESTS_PER_JOB, MAX_MESSAGES_PER_JOB, type AgentComment, type AgentMessage, type EnvironmentNote, type EnvironmentRequestNote, type MemoryNote, type ParentMessage, type WorkClaim } from '@agent-platform/api-contracts';
 import type { AgentJob } from '@/config/drizzle/schema';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { AgentCoordinationRepository } from '../repositories/agent-coordination.repository';
@@ -40,6 +40,7 @@ export class AgentSideEffectsService {
             else if (type === 'remember') await this.remember(job, payload?.note as MemoryNote);
             else if (type === 'claim') await this.claim(job, payload?.claim as WorkClaim);
             else if (type === 'message') await this.message(job, payload?.message as AgentMessage);
+            else if (type === 'parent_message') await this.parentMessage(job, payload?.message as ParentMessage);
             else if (type === 'environment') await this.environment(job, payload?.environment as EnvironmentNote);
             else if (type === 'environment_request') await this.environmentRequest(job, payload?.request as EnvironmentRequestNote);
         } catch (error) {
@@ -104,6 +105,34 @@ export class AgentSideEffectsService {
         }
         await this.coordination.createMessage({ fromJobId: job.id, toJobId: message.to === 'all' ? null : message.to, scope: projectScope(job), kind: message.kind, body: message.body, source: 'agent' });
         await this.events.record(job.id, 'agent.message_sent', { message: `Told ${message.to === 'all' ? 'the other agents in this project' : 'another agent'}: ${message.body.slice(0, 120)}`, payload: { to: message.to } });
+        // The recipient's own session sees the message arrive, without waiting for its next restart.
+        if (message.to !== 'all') {
+            await this.events.record(message.to, 'agent.message_received', {
+                level: message.kind === 'warning' ? 'warn' : 'info',
+                message: `${message.kind === 'question' ? 'A question' : message.kind === 'warning' ? 'A warning' : 'A note'} from another agent: ${message.body.slice(0, 500)}`,
+                payload: { fromJobId: job.id, kind: message.kind, body: message.body, href: `/jobs/${job.id}` },
+            });
+        }
+    }
+
+    /** A sub-agent's note for its parent: stored as coordination, and shown live on the parent's session. */
+    private async parentMessage(job: AgentJob, message: ParentMessage | undefined): Promise<void> {
+        if (!message) return;
+        if (!job.parentJobId) {
+            await this.events.record(job.id, 'agent.parent_message_refused', { level: 'warn', message: 'Not sent: this job has no parent job' });
+            return;
+        }
+        if ((await this.coordination.countMessagesFrom(job.id)) >= MAX_MESSAGES_PER_JOB) {
+            await this.events.record(job.id, 'agent.parent_message_refused', { level: 'warn', message: `Not sent to the parent: at most ${MAX_MESSAGES_PER_JOB} messages per run` });
+            return;
+        }
+        await this.coordination.createMessage({ fromJobId: job.id, toJobId: job.parentJobId, scope: projectScope(job), kind: message.kind, body: message.body, source: 'agent' });
+        await this.events.record(job.id, 'agent.parent_message_sent', { message: `Told the parent job: ${message.body.slice(0, 120)}`, payload: { parentJobId: job.parentJobId } });
+        await this.events.record(job.parentJobId, 'agent.message_received', {
+            level: message.kind === 'warning' ? 'warn' : 'info',
+            message: `${message.kind === 'question' ? 'A question' : message.kind === 'warning' ? 'A warning' : 'A note'} from sub-agent “${job.issueTitle ?? `#${job.issueNumber}`}”: ${message.body.slice(0, 500)}`,
+            payload: { fromJobId: job.id, kind: message.kind, body: message.body, href: `/jobs/${job.id}` },
+        });
     }
 
     private counts(job: AgentJob) {

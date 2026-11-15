@@ -140,6 +140,16 @@ export const assistantConversationSchema = z.object({
     updatedAt: z.string(),
 });
 
+/** One matching message across the person's own conversations. */
+export const assistantSearchHitSchema = z.object({
+    conversationId: z.string(),
+    conversationTitle: z.string(),
+    messageId: z.string(),
+    role: z.enum(['user', 'assistant']),
+    snippet: z.string(),
+    createdAt: z.string(),
+});
+
 export const assistantStatusSchema = z.object({
     ready: z.boolean(),
     /** Why not, in words an operator can act on. */
@@ -157,6 +167,10 @@ export const assistantContract = oc.tag('Assistant').prefix('/assistant').router
         .route({ method: 'GET', path: '/conversations', summary: 'The person’s conversations' })
         .input(z.object({}))
         .output(z.object({ conversations: z.array(assistantConversationSchema) })),
+    search: oc
+        .route({ method: 'GET', path: '/search', summary: 'Search the text of the person’s own conversations' })
+        .input(z.object({ query: z.string().trim().min(2).max(120), limit: z.coerce.number().int().min(1).max(30).default(10) }))
+        .output(z.object({ hits: z.array(assistantSearchHitSchema) })),
     messages: oc
         .route({ method: 'GET', path: '/messages', summary: 'The messages of one conversation' })
         .input(z.object({ conversationId: z.string() }))
@@ -197,6 +211,10 @@ export const assistantContract = oc.tag('Assistant').prefix('/assistant').router
         .route({ method: 'POST', path: '/edit', summary: 'Change one of your messages: everything after it is dropped and the assistant answers again' })
         .input(z.object({ messageId: z.string(), text: z.string().trim().min(1).max(8000) }))
         .output(z.object({ conversation: assistantConversationSchema, messages: z.array(assistantMessageSchema) })),
+    branch: oc
+        .route({ method: 'POST', path: '/branch', summary: 'Start a new conversation that keeps the messages up to one of yours' })
+        .input(z.object({ messageId: z.string(), title: z.string().trim().min(1).max(120).optional() }))
+        .output(z.object({ conversation: assistantConversationSchema, messages: z.array(assistantMessageSchema) })),
     decide: oc
         .route({ method: 'POST', path: '/decide', summary: 'Confirm or cancel something the assistant proposed' })
         .input(z.object({ messageId: z.string(), decision: z.enum(['confirm', 'cancel']) }))
@@ -205,6 +223,10 @@ export const assistantContract = oc.tag('Assistant').prefix('/assistant').router
         .route({ method: 'GET', path: '/export', summary: 'The conversation as a markdown document' })
         .input(z.object({ conversationId: z.string() }))
         .output(z.object({ filename: z.string(), markdown: z.string() })),
+    exportShare: oc
+        .route({ method: 'GET', path: '/export-share', summary: 'A redacted markdown copy safe to hand to someone else' })
+        .input(z.object({ conversationId: z.string(), includeToolCalls: z.boolean().default(false) }))
+        .output(z.object({ filename: z.string(), markdown: z.string(), redactions: z.number() })),
     remove: oc
         .route({ method: 'POST', path: '/remove', summary: 'Delete a conversation' })
         .input(z.object({ conversationId: z.string() }))

@@ -12,6 +12,7 @@ function service(env: Record<string, string>) {
         findCurrent: vi.fn().mockResolvedValue(null),
         upsertBySlug: vi.fn(async (values: Record<string, unknown>) => ({ id: 'row-1', ...values })),
         setPrivateKey: vi.fn(async (id: string, privateKeyEnc: string) => ({ id, slug: 'atlas', appId: '123', privateKeyEnc })),
+        setAccess: vi.fn(async (id: string, permissions: Record<string, string> | null, events: string[] | null) => ({ id, slug: 'atlas', appId: '123', permissions, events, features: [] })),
     };
     const svc = new GitHubAppService({ get: (key: string) => (config as Record<string, unknown>)[key] } as never, apps as never, {} as never, {} as never);
     return { svc, apps };
@@ -31,6 +32,16 @@ describe('GitHub App manifest URLs', () => {
         expect(manifest.url).toBe('http://localhost:3000'); // homepage stays the dashboard
     });
 
+    it('creates the App under an organization and requests optional capability packs', () => {
+        const { svc } = service({ PUBLIC_API_URL: 'https://bot.example.com' });
+        const setup = svc.buildManifestSetup('acme', 'atlas', ['actions', 'security']);
+        expect(setup.action).toContain('/organizations/acme/settings/apps/new');
+        expect(setup.manifest.default_permissions).toMatchObject({ actions: 'read', security_events: 'read', issues: 'write' });
+        expect(setup.manifest.default_events).toEqual(expect.arrayContaining(['workflow_run', 'code_scanning_alert', 'issues']));
+        expect(svc.takeState(setup.state)).toEqual({ owner: 'acme', features: ['actions', 'security'] });
+        expect(svc.takeState(setup.state)).toBeNull();
+    });
+
     it('puts the issued state into the action URL the browser posts to', () => {
         const { svc } = service({});
         const { action, state } = svc.buildManifestSetup();
@@ -43,7 +54,7 @@ describe('GitHub App manifest URLs', () => {
         const { manifest } = service({}).svc.buildManifestSetup();
         expect(manifest.redirect_url).toBe('http://localhost:3005/plugins/github/manifest/callback');
         expect(manifest).not.toHaveProperty('hook_attributes');
-        expect(manifest).not.toHaveProperty('default_events');
+        expect(manifest.default_events).toContain('issue_comment');
         expect(service({ PUBLIC_API_URL: 'http://192.168.1.20:3005' }).svc.buildManifestSetup().manifest).not.toHaveProperty('hook_attributes');
     });
 
@@ -61,7 +72,7 @@ describe('GitHub App manifest URLs', () => {
     it('requests read access to organization projects only when asked', () => {
         const { svc } = service({});
         expect(svc.buildManifestSetup(undefined, 'atlas').manifest.default_permissions).not.toHaveProperty('organization_projects');
-        expect(svc.buildManifestSetup(undefined, 'atlas', { projects: true }).manifest.default_permissions).toMatchObject({ organization_projects: 'read', issues: 'write' });
+        expect(svc.buildManifestSetup(undefined, 'atlas', ['projects']).manifest.default_permissions).toMatchObject({ organization_projects: 'read', issues: 'write' });
     });
 });
 

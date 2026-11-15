@@ -44,6 +44,8 @@ export interface Draft {
     provider: string;
     model: string | null;
     harness: string;
+    harnessDocument: string;
+    harnessDocumentVersion: number | null;
     allowedProviders: string[];
     allowedModels: string[];
     concurrency: number;
@@ -64,6 +66,8 @@ export interface Draft {
     maxSteps: number;
     toolPreset: 'full' | 'no-shell' | 'read-only';
     effort: 'auto' | 'quick' | 'standard' | 'thorough';
+    /** Per-project MCP servers and the headers they need; empty = every globally enabled server. */
+    mcpServers: Record<string, { enabled?: boolean; headers?: Record<string, string> }>;
 }
 
 export interface TabProps {
@@ -105,6 +109,8 @@ export function initialDraft(config: Config | undefined, binding: Binding | unde
         provider: config?.agentProvider ?? 'copilot-cli',
         model: config?.agentModel ?? null,
         harness: config?.harness ?? '',
+        harnessDocument: config?.harnessDocument ?? '',
+        harnessDocumentVersion: config?.harnessDocumentVersion ?? null,
         allowedProviders: config?.allowedProviders ?? [],
         allowedModels: config?.allowedModels ?? [],
         concurrency: config?.maxConcurrentJobs ?? 1,
@@ -125,5 +131,6 @@ export function initialDraft(config: Config | undefined, binding: Binding | unde
         maxSteps: config?.maxSteps ?? 60,
         toolPreset: config?.toolPreset ?? 'full',
         effort: config?.effort ?? 'auto',
+        mcpServers: config?.mcpServers ?? {},
     };
 }

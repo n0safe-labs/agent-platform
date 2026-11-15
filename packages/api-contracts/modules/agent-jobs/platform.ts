@@ -1,6 +1,6 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
-import { agentRepositoryConfigSchema, agentRuntimeHealthSchema, agentRoleSchema } from './schemas';
+import { agentRepositoryConfigSchema, agentRuntimeCapabilitiesSchema, agentRuntimeHealthSchema, agentRoleSchema } from './schemas';
 
 export const agentRuntimeHealthContract = oc
     .route({
@@ -10,6 +10,15 @@ export const agentRuntimeHealthContract = oc
     })
     .input(z.object({}))
     .output(agentRuntimeHealthSchema);
+
+export const agentRuntimeCapabilitiesContract = oc
+    .route({
+        method: 'GET',
+        path: '/runtime/capabilities',
+        summary: 'What the configured runtime can really do (missing features are false)',
+    })
+    .input(z.object({}))
+    .output(agentRuntimeCapabilitiesSchema);
 
 export const agentPricingContract = oc
     .route({
@@ -80,11 +89,25 @@ export const agentRepositoryConfigUpsertInput = z.object({
     followReplies: z.boolean().optional(),
     instructions: z.string().max(20000).optional(),
     harness: z.string().max(64).nullable().optional(),
+    /** Versioned Studio harness document key. */
+    harnessDocument: z.string().trim().max(120).nullable().optional(),
+    /** Pin the harness document version; null = current. */
+    harnessDocumentVersion: z.coerce.number().int().min(1).nullable().optional(),
     allowAccessRequests: z.boolean().optional(),
     autonomy: z.enum(['interactive', 'autonomous']).optional(),
     maxSteps: z.coerce.number().int().min(5).max(500).optional(),
     toolPreset: z.enum(['full', 'no-shell', 'read-only']).optional(),
     effort: z.enum(['auto', 'quick', 'standard', 'thorough']).optional(),
+    /** Project MCP settings; omit to keep every globally enabled server, send {} to use none. */
+    mcpServers: z
+        .record(
+            z.string().max(40),
+            z.object({
+                enabled: z.boolean().optional(),
+                headers: z.record(z.string().max(120), z.string().max(2000)).optional(),
+            }),
+        )
+        .optional(),
 });
 
 export const agentRepositoryConfigUpsertContract = oc

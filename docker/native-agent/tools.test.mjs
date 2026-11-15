@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { createTools, WRITE_TOOLS } from './tools.mjs';
 import { STYLES, STYLE_NAMES, parseToolList, styleTools } from './tool-styles.mjs';
 const STYLES_HAS = (style, tool) => Object.hasOwn(STYLES[style], tool);
@@ -11,8 +11,16 @@ const STYLES_HAS = (style, tool) => Object.hasOwn(STYLES[style], tool);
 // A login shell reads the user's own profile (which may change directory or print): the tests must not depend on it.
 const env = { PATH: process.env.PATH, HOME: tmpdir() };
 
+
+// Every temporary folder a test makes is removed when the file's tests finish (they used to pile up in the temp directory).
+const madeDirs = [];
+after(async () => {
+    for (const dir of madeDirs) await rm(dir, { recursive: true, force: true });
+});
+
 async function repo() {
     const root = await mkdtemp(path.join(tmpdir(), 'native-tools-'));
+    madeDirs.push(root);
     execFileSync('git', ['init', '-q'], { cwd: root });
     execFileSync('git', ['-c', 'user.email=a@b.c', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: root });
     await mkdir(path.join(root, 'src'));

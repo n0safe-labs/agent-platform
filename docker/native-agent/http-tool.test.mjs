@@ -61,7 +61,7 @@ test('writes to the sandbox work: method, headers (Authorization, Cookie) and bo
 test('the response is cut to 20 KB', async () => {
     const result = await run(tool(), { url: `${base}/big` });
     assert.ok(result.output.length < MAX_RESPONSE_CHARS + 600);
-    assert.match(result.output, /truncated/);
+    assert.match(result.output, /omitted|truncated/);
 });
 
 test('allowed redirects are followed; a redirect to a disallowed origin is refused; loops stop', async () => {

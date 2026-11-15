@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpIcon, AtSignIcon, CheckIcon, ChevronsUpDownIcon, FolderGit2Icon, GitPullRequestIcon, SlashIcon, SquareIcon, XIcon } from 'lucide-react';
+import { ArrowUpIcon, AtSignIcon, BriefcaseIcon, CheckIcon, ChevronsUpDownIcon, FolderGit2Icon, GitPullRequestIcon, MicIcon, SlashIcon, SquareIcon, XIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@n0safe-labs/ui/components/shadcn/popover';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
-import { Spinner } from '@/components/app/kit';
+import { Spinner, toast } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
-import { applyMention, charCounter, detectMention, expandSlash, firstPlaceholder, matchPlaces, pullRequestRef, sendBlock, shouldSend, slashCommand, slashMatches } from '@/lib/assistant';
+import { applyMention, charCounter, detectMention, expandSlash, firstPlaceholder, matchPlaces, pullRequestRef, readDraft, sendBlock, shouldSend, slashCommand, slashMatches, writeDraft } from '@/lib/assistant';
+import { detectJobMention, jobMentionInsert, matchJobs } from '@/lib/job-mentions';
 import { cn } from '@/lib/utils';
+import { useDictation } from './use-dictation';
 
 export interface Place {
     key: string;
@@ -16,9 +18,21 @@ export interface Place {
     group: string;
 }
 
-/** The draft and its textarea, shared by the thread (tiles, project cards) and the composer (slash commands). */
-export function useDraft() {
-    const [draft, setDraft] = useState('');
+/** The draft and its textarea, shared by the thread (tiles, project cards) and the composer (slash commands). Kept per conversation. */
+export function useDraft(storageKey = 'new') {
+    const [draft, setDraftState] = useState(() => readDraft(storageKey));
+    const setDraft = useCallback(
+        (value: string | ((current: string) => string)) =>
+            setDraftState((current) => {
+                const next = typeof value === 'function' ? value(current) : value;
+                writeDraft(storageKey, next);
+                return next;
+            }),
+        [storageKey],
+    );
+    useEffect(() => {
+        setDraftState(readDraft(storageKey));
+    }, [storageKey]);
     const input = useRef<HTMLTextAreaElement>(null);
     const fill = useCallback((text: string) => {
         setDraft(text);
@@ -30,7 +44,7 @@ export function useDraft() {
             if (hole) node.setSelectionRange(hole.start, hole.end);
             else node.setSelectionRange(text.length, text.length);
         });
-    }, []);
+    }, [setDraft]);
     return { draft, setDraft, input, fill };
 }
 
@@ -93,9 +107,9 @@ interface PickerOption {
     key: string;
     title: string;
     hint: string;
-    /** What replaces the typed `@…` or `#…`. */
+    /** What replaces the typed `@…`, `#…` or `!…`. */
     insert: string;
-    icon: 'project' | 'pull_request';
+    icon: 'project' | 'pull_request' | 'job';
 }
 
 export interface ComposerProps {
@@ -132,6 +146,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
     const menu = !menuClosed && matches && matches.length > 0 ? matches : null;
     const [caret, setCaret] = useState(0);
     const [closedAt, setClosedAt] = useState<number | null>(null);
+    const [jobsClosedAt, setJobsClosedAt] = useState<number | null>(null);
     const mention = !menu ? detectMention(draft, Math.min(caret, draft.length), defaultRepository) : null;
     const mentionOpen = mention && closedAt !== mention.start ? mention : null;
     useEffect(() => {
@@ -153,10 +168,75 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
           : prs.isError || prs.data?.error
             ? []
             : (prs.data?.items ?? []).slice(0, 10).map((item) => ({ key: String(item.number), title: `#${item.number} ${item.title}`, hint: item.author, insert: pullRequestRef(mentionOpen.repository, item.number), icon: 'pull_request' as const }));
-    const picker = options.length > 0 ? options : null;
+    // `!` names a recent job; the list is the same one the jobs page already reads, filtered by title, id or platform reference.
+    const jobMention = !menu && !mention ? detectJobMention(draft, Math.min(caret, draft.length)) : null;
+    const jobOpen = jobMention && jobsClosedAt !== jobMention.start ? jobMention : null;
+    useEffect(() => {
+        if (!jobMention) setJobsClosedAt(null);
+    }, [jobMention]);
+    const jobQuery = useDebounced(jobOpen?.query ?? '');
+    const jobs = useQuery({
+        ...orpc.agentJobs.list.queryOptions({ input: { limit: 20, ...(jobQuery ? { query: jobQuery.slice(0, 120) } : {}) } }),
+        enabled: Boolean(jobOpen),
+        retry: false,
+        staleTime: 15_000,
+    });
+    const jobOptions: PickerOption[] = jobOpen
+        ? matchJobs(jobs.data?.jobs ?? [], jobOpen.query).map((job) => ({
+              key: job.id,
+              title: job.issueTitle?.trim() || job.sourceRef || `Job ${job.id.slice(0, 8)}`,
+              hint: job.sourceRef || job.state,
+              insert: jobMentionInsert(job),
+              icon: 'job' as const,
+          }))
+        : [];
+    const picker = options.length > 0 ? options : jobOptions.length > 0 ? jobOptions : null;
+    const pickTarget = mentionOpen ?? jobOpen;
     const counter = charCounter(draft.length);
     const block = sendBlock({ ready, busy, sending, length: draft.length });
     const canSend = !block && draft.trim().length > 0;
+    const [dragging, setDragging] = useState(false);
+
+    /** Put text where the caret is (or replace the selection), then leave the caret after it. */
+    const insertAtCaret = (text: string) => {
+        const node = inputRef.current;
+        const start = node?.selectionStart ?? draft.length;
+        const end = node?.selectionEnd ?? start;
+        const next = `${draft.slice(0, start)}${text}${draft.slice(end)}`;
+        setDraft(next);
+        setCaret(start + text.length);
+        requestAnimationFrame(() => {
+            const input = inputRef.current;
+            if (!input) return;
+            input.focus();
+            input.setSelectionRange(start + text.length, start + text.length);
+        });
+    };
+
+    // Dictation adds what the browser heard where the caret is; browsers without the Web Speech API never show the button.
+    const dictation = useDictation((text) => insertAtCaret(`${text} `));
+
+    /** Text files become fenced code blocks; selected text is inserted as it is. Binary files never leave the browser. */
+    const readDropped = async (files: FileList) => {
+        const parts: string[] = [];
+        for (const file of Array.from(files)) {
+            const textLike = file.type.startsWith('text/') || /\.(md|txt|ts|tsx|js|jsx|json|css|scss|html|htm|yml|yaml|py|sh|sql|go|rs|java|rb|php|xml|svg|diff)$/i.test(file.name);
+            if (!textLike) {
+                toast.error(`${file.name} is not a text file`);
+                continue;
+            }
+            if (file.size > 400_000) {
+                toast.error(`${file.name} is too large (400 KB maximum)`);
+                continue;
+            }
+            const text = await file.text();
+            const lang = file.name.split('.').pop()?.toLowerCase() || '';
+            const clipped = text.length > 40_000 ? `${text.slice(0, 40_000)}\n…` : text;
+            if (text.length > 40_000) toast.info(`${file.name} was shortened to 40,000 characters`);
+            parts.push(`File: ${file.name}\n\n\`\`\`${lang}\n${clipped}\n\`\`\``);
+        }
+        if (parts.length) insertAtCaret(`${draft.trim() ? '\n\n' : ''}${parts.join('\n\n')}`);
+    };
 
     useEffect(() => setActive(0), [draft, caret]);
     useEffect(() => {
@@ -183,8 +263,8 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
 
     const pickMention = (index: number) => {
         const option = picker?.[index];
-        if (!option || !mentionOpen) return;
-        const next = applyMention(draft, mentionOpen, option.insert);
+        if (!option || !pickTarget) return;
+        const next = applyMention(draft, pickTarget, option.insert);
         setDraft(next.text);
         setCaret(next.caret);
         requestAnimationFrame(() => {
@@ -207,12 +287,41 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                 ) : null}
             </div>
             <form
-                className={cn('relative rounded-2xl border bg-card shadow-xs transition-shadow focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40', !ready && 'opacity-70')}
+                className={cn('relative rounded-2xl border bg-card shadow-xs transition-shadow focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40', !ready && 'opacity-70', dragging && 'border-info ring-2 ring-info/30')}
                 onSubmit={(event) => {
                     event.preventDefault();
                     send();
                 }}
+                onDragEnter={(event) => {
+                    if (!event.dataTransfer.types.includes('Files') && !event.dataTransfer.types.includes('text/plain')) return;
+                    event.preventDefault();
+                    setDragging(true);
+                }}
+                onDragOver={(event) => {
+                    if (!event.dataTransfer.types.includes('Files') && !event.dataTransfer.types.includes('text/plain')) return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = 'copy';
+                    setDragging(true);
+                }}
+                onDragLeave={(event) => {
+                    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+                    setDragging(false);
+                }}
+                onDrop={(event) => {
+                    event.preventDefault();
+                    setDragging(false);
+                    if (!ready) return;
+                    if (event.dataTransfer.files.length) {
+                        void readDropped(event.dataTransfer.files);
+                        return;
+                    }
+                    const text = event.dataTransfer.getData('text/plain');
+                    if (text) insertAtCaret(text);
+                }}
             >
+                <span className={cn('pointer-events-none absolute inset-0 z-20 place-items-center rounded-2xl border-2 border-dashed border-info bg-background/90 p-4 text-center text-sm font-medium text-info', dragging ? 'grid' : 'hidden')} aria-hidden={!dragging}>
+                    Drop text files or selected text to add them to your message
+                </span>
                 {menu ? (
                     <ul id={menuId} role="listbox" aria-label="Quick commands" className="absolute right-0 bottom-full left-0 z-10 mb-2 overflow-hidden rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
                         {menu.map((command, index) => (
@@ -237,7 +346,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                     </ul>
                 ) : null}
                 {picker ? (
-                    <ul id={`${menuId}-mention`} role="listbox" aria-label={mentionOpen?.kind === 'project' ? 'Projects' : 'Pull requests'} className="absolute right-0 bottom-full left-0 z-10 mb-2 max-h-64 overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
+                    <ul id={`${menuId}-mention`} role="listbox" aria-label={jobOpen ? 'Jobs' : mentionOpen?.kind === 'project' ? 'Projects' : 'Pull requests'} className="absolute right-0 bottom-full left-0 z-10 mb-2 max-h-64 overflow-y-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
                         {picker.map((option, index) => (
                             <li key={option.key} role="option" aria-selected={index === active}>
                                 <button
@@ -250,7 +359,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                                         pickMention(index);
                                     }}
                                 >
-                                    <span className="grid size-6 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">{option.icon === 'project' ? <AtSignIcon className="size-3" aria-hidden="true" /> : <GitPullRequestIcon className="size-3" aria-hidden="true" />}</span>
+                                    <span className="grid size-6 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">{option.icon === 'project' ? <AtSignIcon className="size-3" aria-hidden="true" /> : option.icon === 'job' ? <BriefcaseIcon className="size-3" aria-hidden="true" /> : <GitPullRequestIcon className="size-3" aria-hidden="true" />}</span>
                                     <span className="min-w-0 flex-1 truncate">{option.title}</span>
                                     {option.hint ? <span className="shrink-0 text-xs text-muted-foreground">{option.hint}</span> : null}
                                 </button>
@@ -276,7 +385,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                     }}
                     onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
                     onKeyDown={(event) => {
-                        if (picker && mentionOpen) {
+                        if (picker && pickTarget) {
                             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                                 event.preventDefault();
                                 setActive((value) => (value + (event.key === 'ArrowDown' ? 1 : picker.length - 1)) % picker.length);
@@ -289,7 +398,8 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                             }
                             if (event.key === 'Escape') {
                                 event.preventDefault();
-                                setClosedAt(mentionOpen.start);
+                                if (mentionOpen) setClosedAt(mentionOpen.start);
+                                else if (jobOpen) setJobsClosedAt(jobOpen.start);
                                 return;
                             }
                         }
@@ -322,9 +432,41 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                     }}
                 />
                 <div className="flex items-center gap-2 px-2.5 pb-2">
+                    <div className="flex shrink-0 items-center gap-0.5" aria-label="Insert a symbol">
+                        {(['/', '@', '#', '!'] as const).map((symbol) => (
+                            <Button
+                                key={symbol}
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                className="size-6 font-mono text-muted-foreground"
+                                aria-label={symbol === '/' ? 'Insert a slash command' : symbol === '@' ? 'Mention a project' : symbol === '#' ? 'Reference a pull request' : 'Mention a job'}
+                                title={symbol === '/' ? 'Slash commands' : symbol === '@' ? 'Mention a project' : symbol === '#' ? 'Reference a pull request' : 'Mention a job'}
+                                disabled={!ready}
+                                onClick={() => insertAtCaret(symbol)}
+                            >
+                                {symbol}
+                            </Button>
+                        ))}
+                    </div>
                     <p className={cn('min-w-0 flex-1 truncate text-xs', block && ready ? 'text-warning' : 'text-muted-foreground')} id={`${menuId}-help`} aria-live="polite">
-                        {block && ready ? block : <><kbd className="font-sans">/</kbd> commands · <kbd className="font-sans">@</kbd> project · <kbd className="font-sans">#</kbd> pull request · Enter to send<span className="hidden sm:inline"> · Shift+Enter for a new line</span>{model ? <span className="hidden lg:inline"> · {model}</span> : null}</>}
+                        {block && ready ? block : <><kbd className="font-sans">/</kbd> commands · <kbd className="font-sans">@</kbd> project · <kbd className="font-sans">#</kbd> pull request · <kbd className="font-sans">!</kbd> job · Enter to send<span className="hidden sm:inline"> · Shift+Enter for a new line</span><span className="hidden lg:inline"> · drop a text file</span>{model ? <span className="hidden xl:inline"> · {model}</span> : null}</>}
                     </p>
+                    {dictation.supported ? (
+                        <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost"
+                            className={cn('size-7 shrink-0 rounded-full', dictation.listening && 'bg-destructive/10 text-destructive')}
+                            aria-label={dictation.listening ? 'Stop dictating' : 'Dictate a message'}
+                            aria-pressed={dictation.listening}
+                            title={dictation.listening ? 'Stop dictating' : 'Dictate with the microphone'}
+                            disabled={!ready}
+                            onClick={dictation.toggle}
+                        >
+                            <MicIcon aria-hidden="true" />
+                        </Button>
+                    ) : null}
                     {counter.show ? <span className={cn('shrink-0 text-xs tabular-nums', counter.over ? 'font-medium text-destructive' : 'text-muted-foreground')} aria-label={`${counter.left} characters left`}>{counter.left.toLocaleString('en')}</span> : null}
                     {busy ? (
                         <Button type="button" size="icon" variant="outline" className="size-8 rounded-full" aria-label="Stop the assistant" title="Stop (Esc)" onClick={onStop} disabled={stopping}>

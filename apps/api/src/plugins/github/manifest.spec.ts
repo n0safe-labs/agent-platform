@@ -26,7 +26,8 @@ describe('buildAppManifest', () => {
         expect(manifest.hook_attributes).toEqual({ url: 'https://agent.example.com/webhooks/github', active: true });
         const bare = buildAppManifest({ name: 'n', url: 'https://agent.example.com', redirectUrl: 'https://agent.example.com/cb' });
         expect(bare).not.toHaveProperty('hook_attributes');
-        expect(bare).not.toHaveProperty('default_events');
+        // Events stay subscribed even without a public hook: the hook URL can be added later.
+        expect(bare.default_events).toEqual(DEFAULT_APP_EVENTS);
         const local = buildAppManifest({ name: 'n', url: 'http://localhost:3000', redirectUrl: 'http://localhost:3005/cb', webhookUrl: 'http://localhost:3005/webhooks/github' });
         expect(local).not.toHaveProperty('hook_attributes');
     });

@@ -1,0 +1,1 @@
+ALTER TABLE "agent_github_apps" ADD COLUMN "owner_type" text;

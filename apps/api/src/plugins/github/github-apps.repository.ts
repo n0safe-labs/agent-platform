@@ -37,6 +37,12 @@ export class GithubAppsRepository {
         return row ?? null;
     }
 
+    /** What GitHub says the App can do now: kept so the dashboard can show missing permissions without a call. */
+    async setAccess(id: string, permissions: Record<string, string> | null, events: string[] | null): Promise<GithubApp | null> {
+        const [row] = await this.db.update(agentGithubApps).set({ permissions, events, updatedAt: new Date() }).where(eq(agentGithubApps.id, id)).returning();
+        return row ?? null;
+    }
+
     async upsertBySlug(values: NewAgentGithubApp): Promise<GithubApp> {
         const [row] = await this.db
             .insert(agentGithubApps)

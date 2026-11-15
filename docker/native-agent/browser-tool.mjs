@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs';
 import { ToolError, truncate } from './tools.mjs';
 import { checkRequest } from './env-policy.mjs';
 import { checkAccess } from './web-policy.mjs';
+import { createSessionRegistry } from './browser-sessions.mjs';
 import { createHttpTool, makeToolset } from './http-tool.mjs';
 import { UNTRUSTED_NOTE, createWebTools } from './web-tools.mjs';
 
@@ -34,6 +35,11 @@ export const BROWSER_DEFINITIONS = [
     tool('browser_back', 'Go back one page in the history.'),
     tool('browser_text', `The visible text of one element (selector), or of the whole page, up to ${MAX_TEXT_CHARS} characters.`, { selector: { type: 'string' } }),
     tool('browser_console', `The last ${MAX_LOG_ENTRIES} console errors, failed or blocked requests and HTTP error responses of this page.`),
+    tool(
+        'browser_session',
+        'Name and track a browser investigation session. The worker keeps ONE live page: a session is in-memory metadata (notes and screenshots) that groups your work, not a second browser or tab; switching does not reset or close the page. Actions: list (default), start (name), use (name), note (text on the current session), end (name, defaults to the current session). Screenshots are recorded on the current session automatically. Use sessions when one environment check spans several steps so the final report can say what was tried; skip them for a single page visit.',
+        { action: { type: 'string', enum: ['list', 'start', 'use', 'note', 'end'] }, name: { type: 'string', description: 'Session name: 1-40 letters, digits, spaces, dot, dash or underscore.' }, text: { type: 'string', description: 'Note to record (action note).' } },
+    ),
 ];
 
 /** Runs in the page: numbers the visible interactive elements (data-agent-index) and returns the text. */
@@ -94,6 +100,7 @@ export function createBrowserTools({ environments = [], chromium = null, artifac
     let starting = null;
     let elementsKnown = false;
     const log = [];
+    const sessions = createSessionRegistry();
     const record = (line) => { log.push(line); if (log.length > MAX_LOG_ENTRIES * 4) log.splice(0, log.length - MAX_LOG_ENTRIES * 4); };
 
     // On the public web the page is someone else's text: say so, as web_fetch does.
@@ -214,6 +221,7 @@ export function createBrowserTools({ environments = [], chromium = null, artifac
             } catch (error) {
                 throw failure(error);
             }
+            sessions.screenshot(file);
             return `Saved ${file}`;
         },
         async browser_wait({ ms, selector }) {
@@ -286,6 +294,32 @@ export function createBrowserTools({ environments = [], chromium = null, artifac
         async browser_console() {
             await ensure();
             return log.length ? log.slice(-MAX_LOG_ENTRIES).join('\n') : 'No console errors or failed requests.';
+        },
+
+        async browser_session(args = {}) {
+            const action = args.action ?? 'list';
+            try {
+                if (action === 'list') return sessions.format();
+                if (action === 'start') {
+                    const session = sessions.start(args.name);
+                    return `Started session "${session.name}" [${session.id}] and made it current. The live page is unchanged; take browser_snapshot to see it.`;
+                }
+                if (action === 'use') {
+                    const session = sessions.use(args.name);
+                    return `Current session: "${session.name}" [${session.id}]. ${sessions.format()}`;
+                }
+                if (action === 'note') {
+                    const session = sessions.note(args.text);
+                    return `Note recorded on "${session.name}" (${session.notes.length} note(s)).`;
+                }
+                if (action === 'end') {
+                    const session = sessions.end(args.name);
+                    return `Ended session "${session.name}" [${session.id}] (${session.notes.length} note(s), ${session.screenshots.length} screenshot(s)). ${sessions.format()}`;
+                }
+                throw new ToolError('action must be list, start, use, note or end');
+            } catch (error) {
+                throw error instanceof ToolError ? error : new ToolError(String(error?.message ?? error));
+            }
         },
     };
 

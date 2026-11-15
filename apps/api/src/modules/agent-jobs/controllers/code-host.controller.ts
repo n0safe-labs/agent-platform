@@ -10,6 +10,7 @@ import { RequireRole } from '@/core/auth/decorators';
 import { AuthService } from '@/core/auth/auth.service';
 import { PlatformEventsService } from '@/core/events/platform-events.service';
 import { AgentWebhookDeliveriesRepository } from '../repositories/agent-webhook-deliveries.repository';
+import { AgentJobsService } from '../services/agent-jobs.service';
 
 /**
  * Platforms (GitHub, Jira...) as the dashboard sees them. Every call names a platform plugin (`platform`), or means the
@@ -23,6 +24,7 @@ export class CodeHostController {
         private readonly events: PlatformEventsService,
         private readonly auth: AuthService,
         private readonly deliveries: AgentWebhookDeliveriesRepository,
+        private readonly jobs: AgentJobsService,
     ) {}
 
     /** Where the platform must send its webhooks: null when GitHub/Jira could never reach this server. */
@@ -122,6 +124,204 @@ export class CodeHostController {
                     : null,
                 rotate: plugin.rotate ? { fields: plugin.rotate.fields, instructions: await plugin.rotate.instructions(ctx), links: await plugin.rotate.links(ctx) } : null,
             };
+        });
+    }
+
+    @Implement(codeHostContract.operations)
+    operations() {
+        return implement(codeHostContract.operations).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations) return null;
+            return await plugin.operations.overview(ctx, input.repositoryFullName);
+        });
+    }
+
+    @Implement(codeHostContract.operationAction)
+    operationAction() {
+        return implement(codeHostContract.operationAction).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations) throw new BadRequestException(`${plugin.manifest.name} does not expose operational actions`);
+            try {
+                if (input.action === 'rerun') {
+                    if (!plugin.operations.rerunWorkflow) throw new BadRequestException('Re-running workflow runs is not supported by this platform');
+                    await plugin.operations.rerunWorkflow(ctx, input.repositoryFullName, input.runId);
+                } else if (input.action === 'rerun_failed') {
+                    if (!plugin.operations.rerunFailedWorkflow) throw new BadRequestException('Re-running failed workflow jobs is not supported by this platform');
+                    await plugin.operations.rerunFailedWorkflow(ctx, input.repositoryFullName, input.runId);
+                } else {
+                    if (!plugin.operations.cancelWorkflow) throw new BadRequestException('Cancelling workflow runs is not supported by this platform');
+                    await plugin.operations.cancelWorkflow(ctx, input.repositoryFullName, input.runId);
+                }
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.runJobs)
+    runJobs() {
+        return implement(codeHostContract.runJobs).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.runJobs) return null;
+            return { jobs: await plugin.operations.runJobs(ctx, input.repositoryFullName, input.runId) };
+        });
+    }
+
+    @Implement(codeHostContract.checks)
+    checks() {
+        return implement(codeHostContract.checks).handler(async ({ input }) => {
+            // The smoke test calls every GET with no input; without a ref there is nothing to list.
+            if (!input.repositoryFullName || !input.ref) return null;
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listCheckRuns) return null;
+            return { ref: input.ref, checks: await plugin.operations.listCheckRuns(ctx, input.repositoryFullName, input.ref) };
+        });
+    }
+
+    @Implement(codeHostContract.pullRequestReviews)
+    pullRequestReviews() {
+        return implement(codeHostContract.pullRequestReviews).handler(async ({ input }) => {
+            if (!input.repositoryFullName) return null;
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listPullRequestReviews) return null;
+            return { reviews: await plugin.operations.listPullRequestReviews(ctx, input.repositoryFullName, input.limit) };
+        });
+    }
+
+    @Implement(codeHostContract.issueLabel)
+    issueLabel() {
+        return implement(codeHostContract.issueLabel).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.setIssueLabel) throw new BadRequestException(`${plugin.manifest.name} cannot change labels from here`);
+            try {
+                await plugin.operations.setIssueLabel(ctx, input.repositoryFullName, input.issueNumber, input.label, input.action);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.investigateRun)
+    investigateRun() {
+        return implement(codeHostContract.investigateRun).handler(async ({ input }) => {
+            const label = input.name?.trim() || `run ${input.runId}`;
+            const platformId = input.platform ?? (await this.registry.defaultPlatformId());
+            const { job, created } = await this.jobs.createJob({
+                repositoryFullName: input.repositoryFullName,
+                sourcePlugin: platformId,
+                codePlugin: platformId,
+                issueNumber: 0,
+                issueTitle: `Investigate workflow run: ${label}`,
+                prompt: [
+                    `Investigate the failing GitHub Actions workflow run "${label}" (run ${input.runId})${input.url ? `: ${input.url}` : ''}.`,
+                    'Read the workflow file and the code it exercises, explain why it failed with evidence, and say what to change. Do not modify the repository.',
+                    'Use `knowledge_write` to leave the durable findings in this project\'s Project notes.',
+                ].join('\n'),
+                trigger: 'manual',
+                triggerActor: actorLabel(),
+                role: 'investigator',
+                targetType: 'task',
+                target: { type: 'task', workflowRun: { id: input.runId, name: label, url: input.url ?? null } },
+                idempotencyKey: `actions:${input.repositoryFullName}:${input.runId}`,
+            });
+            return { jobId: job.id, created };
+        });
+    }
+
+    @Implement(codeHostContract.discussions)
+    discussions() {
+        return implement(codeHostContract.discussions).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listDiscussions) return null;
+            return { discussions: await plugin.operations.listDiscussions(ctx, input.repositoryFullName) };
+        });
+    }
+
+    @Implement(codeHostContract.discussionCategories)
+    discussionCategories() {
+        return implement(codeHostContract.discussionCategories).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.discussionCategories) return null;
+            return { categories: await plugin.operations.discussionCategories(ctx, input.repositoryFullName) };
+        });
+    }
+
+    @Implement(codeHostContract.createDiscussion)
+    createDiscussion() {
+        return implement(codeHostContract.createDiscussion).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.createDiscussion) throw new BadRequestException(`${plugin.manifest.name} cannot create discussions`);
+            try {
+                const created = await plugin.operations.createDiscussion(ctx, input.repositoryFullName, { categoryId: input.categoryId, title: input.title, body: input.body });
+                return { ok: true, message: null, url: created.url };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), url: null };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.replyToDiscussion)
+    replyToDiscussion() {
+        return implement(codeHostContract.replyToDiscussion).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.replyToDiscussion) throw new BadRequestException(`${plugin.manifest.name} cannot reply in discussions`);
+            try {
+                await plugin.operations.replyToDiscussion(ctx, input.repositoryFullName, input.discussionNumber, input.body);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.resolveSecretScanningAlert)
+    resolveSecretScanningAlert() {
+        return implement(codeHostContract.resolveSecretScanningAlert).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.resolveSecretScanningAlert) throw new BadRequestException(`${plugin.manifest.name} cannot resolve secret-scanning alerts`);
+            try {
+                await plugin.operations.resolveSecretScanningAlert(ctx, input.repositoryFullName, input.alertNumber, input.resolution);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.dismissCodeScanningAlert)
+    dismissCodeScanningAlert() {
+        return implement(codeHostContract.dismissCodeScanningAlert).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.dismissCodeScanningAlert) throw new BadRequestException(`${plugin.manifest.name} cannot dismiss code-scanning alerts`);
+            try {
+                await plugin.operations.dismissCodeScanningAlert(ctx, input.repositoryFullName, input.alertNumber, input.reason);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.dismissDependabotAlert)
+    dismissDependabotAlert() {
+        return implement(codeHostContract.dismissDependabotAlert).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.dismissDependabotAlert) throw new BadRequestException(`${plugin.manifest.name} cannot dismiss Dependabot alerts`);
+            try {
+                await plugin.operations.dismissDependabotAlert(ctx, input.repositoryFullName, input.alertNumber, input.reason);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
         });
     }
 

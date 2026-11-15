@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { ModelApiError, generationBody, readModelSettings, buildAccessRequest, buildAsk, buildCapabilityRequest, buildContextRequest, normalizeEnvironment, hasPresentation, chooseReflection, compact, normalizeUsage, parseModelResponse, runAgent } from './agent-loop.mjs';
 import { confine, createTools } from './tools.mjs';
 
@@ -10,8 +10,16 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 const toolCall = (id, name, args) => ({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }] });
 const answer = (content) => ({ choices: [{ message: { role: 'assistant', content } }] });
 
+
+// Every temporary folder a test makes is removed when the file's tests finish (they used to pile up in the temp directory).
+const madeDirs = [];
+after(async () => {
+    for (const dir of madeDirs) await rm(dir, { recursive: true, force: true });
+});
+
 async function workspace() {
     const root = await mkdtemp(path.join(tmpdir(), 'native-agent-'));
+    madeDirs.push(root);
     await writeFile(path.join(root, 'calc.py'), 'def add(a, b):\n    return a - b\n');
     await mkdir(path.join(root, '.git'));
     await mkdir(path.join(root, '.scope'));
@@ -53,6 +61,7 @@ test('a full tool loop edits the file and returns the final answer', async () =>
     const seen = [];
     const result = await runAgent({
         prompt: 'fix add',
+        selfCheck: false,
         model: 'combo-1',
         baseUrl: 'http://router/v1/',
         apiKey: 'sk-secret',
@@ -240,7 +249,7 @@ test('oversized tool input and output are truncated with an ellipsis', async () 
     const root = await workspace();
     const { events, emit } = wireSink();
     await runAgent({
-        prompt: 'x', model: 'm', baseUrl: 'http://r/v1', tools: createTools({ root }), emit,
+        prompt: 'x', model: 'm', selfCheck: false, baseUrl: 'http://r/v1', tools: createTools({ root }), emit,
         fetchImpl: scripted([
             toolCall('c1', 'write_file', { path: 'big.txt', content: 'z'.repeat(5000) }),
             toolCall('c2', 'read_file', { path: 'big.txt' }),

@@ -3,18 +3,27 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import type { InferContractRouterOutputs } from '@orpc/contract';
 import type { AppContract } from '@agent-platform/api-contracts';
-import { GitForkIcon, InboxIcon } from 'lucide-react';
+import { BellIcon, BookmarkIcon, DownloadIcon, ExternalLinkIcon, GitForkIcon, InboxIcon, LinkIcon, MoreHorizontalIcon, SearchIcon, SparklesIcon, XIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
+import { Checkbox } from '@n0safe-labs/ui/components/shadcn/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@n0safe-labs/ui/components/shadcn/dropdown-menu';
+import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@n0safe-labs/ui/components/shadcn/table';
 import { ToggleGroup, ToggleGroupItem } from '@n0safe-labs/ui/components/shadcn/toggle-group';
 import { EmptyState, Field, LoadingButton, Notice, PageHeader, SelectField, Stat, StatusBadge, UserAvatar, toast } from '@/components/app/kit';
+import { SavedViews } from '@/components/job/filters-saved-views';
+import { ListBulkActions } from '@/components/job/list-bulk-actions';
 import { orpc, invalidateRouters } from '@/lib/api';
+import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
+import { byRole, jobsToCsv, readSavedViews, removeSavedView, toggleAll, toggleId, writeSavedViews, type SavedView } from '@/lib/job-list';
+import { announceWatchChange, onWatchChange, readWatched, unwatchJob, writeWatched, type WatchedJob } from '@/lib/job-watch';
 import { FAILURE_LABEL, ROLE_LABEL, STATE_META, stateMeta, TERMINAL_STATES, TRIGGER_LABEL, duration, relativeTime } from '@/lib/format';
+import { cn } from '@/lib/utils';
 
 export const Route = createFileRoute('/')({
     head: () => ({ meta: [{ title: 'Jobs · Agent Platform' }] }),
@@ -26,6 +35,8 @@ const STATE_OPTIONS = (['QUEUED', 'RUNNING', 'WAITING_FOR_INPUT', 'VALIDATING', 
     label: STATE_META[value].label,
 }));
 
+const ROLE_OPTIONS = Object.entries(ROLE_LABEL).map(([value, label]) => ({ value, label }));
+
 const PAGE_SIZE = 25;
 
 type JobRow = InferContractRouterOutputs<AppContract>['agentJobs']['list']['jobs'][number];
@@ -34,10 +45,30 @@ function JobsPage() {
     const [mounted, setMounted] = useState(false);
     useEffect(() => setMounted(true), []);
     const { canWrite, isMember } = useAuth();
+    const navigate = useNavigate();
     const [state, setState] = useState('');
     const [repository, setRepository] = useState('');
+    const [role, setRole] = useState('');
+    const [search, setSearch] = useState('');
+    const [query, setQuery] = useState('');
+    const [sort, setSort] = useState<'createdAt' | 'updatedAt'>('createdAt');
     const [offset, setOffset] = useState(0);
+    const [selected, setSelected] = useState<string[]>([]);
     const [assignOpen, setAssignOpen] = useState(false);
+    const [saved, setSaved] = useState<SavedView[]>([]);
+    const [saveOpen, setSaveOpen] = useState(false);
+    const [watched, setWatched] = useState<WatchedJob[]>([]);
+
+    useEffect(() => setSaved(readSavedViews()), []);
+    useEffect(() => {
+        const sync = () => setWatched(readWatched());
+        sync();
+        return onWatchChange(sync);
+    }, []);
+    useEffect(() => {
+        const id = window.setTimeout(() => setQuery(search.trim()), 250);
+        return () => window.clearTimeout(id);
+    }, [search]);
 
     const ready = mounted && isMember;
     // There is no primary platform: the bots are those of every enabled platform, and the filter lists the configured projects.
@@ -46,7 +77,7 @@ function JobsPage() {
     const bots = (host.data?.platforms ?? []).flatMap((platform) => (platform.enabled && platform.bot ? [{ platform: platform.name, ...platform.bot }] : []));
     const health = useQuery({ ...orpc.agentJobs.runtimeHealth.queryOptions({ input: {} }), enabled: ready, refetchInterval: 30_000 });
 
-    const filters = { ...(state ? { state: state as never } : {}), ...(repository ? { repositoryFullName: repository } : {}) };
+    const filters = { ...(state ? { state: state as never } : {}), ...(repository ? { repositoryFullName: repository } : {}), ...(query ? { query } : {}), sortBy: sort };
     // Live updates arrive over SSE (`/agent-events/stream`); the interval is only a safety net.
     const jobs = useQuery({
         ...orpc.agentJobs.list.queryOptions({ input: { ...filters, limit: PAGE_SIZE, offset } }),
@@ -76,7 +107,46 @@ function JobsPage() {
 
     const repositories = [...new Set((configured.data?.repositories ?? []).map((entry) => entry.repositoryFullName))].sort().map((fullName) => ({ fullName }));
     const total = jobs.data?.total ?? 0;
-    const filtered = Boolean(state || repository);
+    // The API has no role filter: the role narrows the rows already loaded on this page.
+    const shown = byRole(jobs.data?.jobs ?? [], role);
+    const filtered = Boolean(state || repository || query || role);
+
+    // A different filter or page makes the previous ticks meaningless.
+    useEffect(() => setSelected([]), [state, repository, role, query, sort, offset]);
+
+    const applySaved = (entry: SavedView) => {
+        setState(entry.state);
+        setRepository(entry.repository);
+        setRole(entry.role);
+        setSearch(entry.query);
+        setQuery(entry.query);
+        setSort(entry.sort);
+        setOffset(0);
+    };
+    const persistSaved = (next: SavedView[]) => {
+        setSaved(next);
+        writeSavedViews(next);
+    };
+    const forgetSaved = (id: string) => persistSaved(removeSavedView(saved, id));
+    const exportCsv = () => {
+        const blob = new Blob(['\uFEFF', jobsToCsv(shown)], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `jobs-${new Date().toISOString().slice(0, 10)}.csv`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    const allShownSelected = shown.length > 0 && shown.every((job) => selected.includes(job.id));
+    const someShownSelected = shown.some((job) => selected.includes(job.id));
+    const unwatch = (id: string) => {
+        const next = unwatchJob(watched, id);
+        setWatched(next);
+        writeWatched(next);
+        announceWatchChange();
+    };
+    const watchedIds = new Set(watched.map((entry) => entry.id));
+    const recentById = new Map((recent.data?.jobs ?? []).map((job) => [job.id, job] as const));
 
     return (
         <div className="grid gap-6">
@@ -92,11 +162,46 @@ function JobsPage() {
                                 </StatusBadge>
                             </span>
                         ) : null}
+                        <Button variant="outline" onClick={() => openAssistant({ prompt: 'Which jobs need my attention? Show what is running, queued or failed, and what to do next.' })}>
+                            <SparklesIcon />Ask assistant
+                        </Button>
                         <Button disabled={!canWrite || !bots.length} title={canWrite ? undefined : 'Read-only access'} onClick={() => setAssignOpen(true)}>
                             Assign work
                         </Button>
                     </>
                 }
+            />
+
+            {watched.length ? (
+                <div className="flex flex-wrap items-center gap-1.5" aria-label="Watched jobs">
+                    <span className="flex items-center gap-1 text-xs text-muted-foreground"><BellIcon className="size-3.5" aria-hidden="true" />Watching</span>
+                    {watched.map((entry) => {
+                        const live = recentById.get(entry.id);
+                        const state = live?.state ?? entry.state;
+                        const meta = state ? stateMeta({ state }) : null;
+                        return (
+                            <span key={entry.id} className="inline-flex items-center gap-1 rounded-full border bg-card py-1 pr-1 pl-2.5 text-xs shadow-xs">
+                                <Link to="/jobs/$jobId" params={{ jobId: entry.id }} className="max-w-48 truncate font-medium hover:underline" title={entry.title}>
+                                    {live?.issueTitle ?? entry.title}
+                                </Link>
+                                {meta ? <span className={cn('size-1.5 shrink-0 rounded-full', meta.tone === 'ok' ? 'bg-success' : meta.tone === 'err' ? 'bg-destructive' : meta.tone === 'warn' ? 'bg-warning' : 'bg-info')} title={meta.label} aria-label={meta.label} /> : null}
+                                <button type="button" className="grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" aria-label={`Stop watching ${entry.title}`} onClick={() => unwatch(entry.id)}>
+                                    <XIcon className="size-3" />
+                                </button>
+                            </span>
+                        );
+                    })}
+                </div>
+            ) : null}
+
+            <SavedViews
+                views={saved}
+                draft={{ state, repository, query: search.trim(), role, sort }}
+                open={saveOpen}
+                onOpenChange={setSaveOpen}
+                onApply={applySaved}
+                onDelete={forgetSaved}
+                onSave={persistSaved}
             />
 
             {host.isError ? (
@@ -120,8 +225,23 @@ function JobsPage() {
             <Card>
                 <CardHeader>
                     <CardTitle>All jobs</CardTitle>
-                    <CardDescription>{total} total</CardDescription>
+                    <CardDescription>{role ? `${shown.length} on this page · ` : ''}{total} total</CardDescription>
                     <CardAction className="flex flex-wrap gap-2">
+                        <div className="relative">
+                            <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                            <Input
+                                value={search}
+                                onChange={(event) => { setSearch(event.target.value); setOffset(0); }}
+                                placeholder="Search jobs…"
+                                aria-label="Search jobs"
+                                className="h-8 w-52 pr-7 pl-7 text-sm"
+                            />
+                            {search ? (
+                                <button type="button" className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-muted" aria-label="Clear the search" onClick={() => { setSearch(''); setQuery(''); setOffset(0); }}>
+                                    <XIcon className="size-3.5" />
+                                </button>
+                            ) : null}
+                        </div>
                         <SelectField
                             small
                             className="w-40"
@@ -138,6 +258,27 @@ function JobsPage() {
                             clearLabel="All repositories"
                             onChange={(value) => { setRepository(value); setOffset(0); }}
                         />
+                        <SelectField
+                            small
+                            className="w-40"
+                            value={role}
+                            options={ROLE_OPTIONS}
+                            clearLabel="All roles"
+                            onChange={(value) => { setRole(value); setOffset(0); }}
+                        />
+                        <SelectField
+                            small
+                            className="w-36"
+                            value={sort}
+                            options={[{ value: 'createdAt', label: 'Newest first' }, { value: 'updatedAt', label: 'Recently updated' }]}
+                            onChange={(value) => { setSort((value || 'createdAt') as 'createdAt' | 'updatedAt'); setOffset(0); }}
+                        />
+                        <Button size="sm" variant="outline" disabled={!shown.length} onClick={exportCsv} title="Download the jobs shown here as CSV">
+                            <DownloadIcon /><span className="hidden lg:inline">Export</span>
+                        </Button>
+                        <Button size="sm" variant="outline" onClick={() => setSaveOpen(true)} title="Save these filters in this browser">
+                            <BookmarkIcon /><span className="hidden lg:inline">Save view</span>
+                        </Button>
                     </CardAction>
                 </CardHeader>
                 <CardContent>
@@ -149,12 +290,29 @@ function JobsPage() {
                         <Notice tone="err" title="Could not load jobs">
                             {jobs.error.message} <Button size="xs" variant="outline" onClick={() => void jobs.refetch()}>Retry</Button>
                         </Notice>
-                    ) : !jobs.data?.jobs.length ? (
+                    ) : !shown.length ? (
                         <EmptyState icon={<InboxIcon />} title={filtered ? 'No jobs match these filters' : 'No jobs yet'}>
                             {filtered ? 'Try clearing a filter.' : bots.length ? `Mention ${bots[0].handle} on an item, apply its label, or use Assign work.` : 'Once a bot exists, mentions, labels and assignments create jobs.'}
                         </EmptyState>
                     ) : (
-                        <JobsTable jobs={jobs.data.jobs} childCounts={childCounts} />
+                        <>
+                            <ListBulkActions
+                                rows={shown}
+                                selected={selected}
+                                onClear={() => setSelected([])}
+                                onCompare={() => void navigate({ to: '/job-compare', search: { left: selected[0], right: selected[1] } })}
+                            />
+                            <JobsTable
+                                jobs={shown}
+                                childCounts={childCounts}
+                                watchedIds={watchedIds}
+                                selected={selected}
+                                allSelected={allShownSelected}
+                                someSelected={someShownSelected}
+                                onToggle={(id) => setSelected(toggleId(selected, id))}
+                                onToggleAll={() => setSelected(toggleAll(selected, shown.map((job) => job.id)))}
+                            />
+                        </>
                     )}
                 </CardContent>
                 {total > PAGE_SIZE ? (
@@ -173,18 +331,35 @@ function JobsPage() {
     );
 }
 
-function JobsTable({ jobs, childCounts }: { jobs: JobRow[]; childCounts: Map<string, number> }) {
+function JobsTable({ jobs, childCounts, watchedIds, selected, allSelected, someSelected, onToggle, onToggleAll }: {
+    jobs: JobRow[];
+    childCounts: Map<string, number>;
+    watchedIds: Set<string>;
+    selected: string[];
+    allSelected: boolean;
+    someSelected: boolean;
+    onToggle: (id: string) => void;
+    onToggleAll: () => void;
+}) {
     const navigate = useNavigate();
     return (
         <Table>
             <TableHeader>
                 <TableRow>
+                    <TableHead className="w-10">
+                        <Checkbox
+                            checked={allSelected ? true : someSelected ? 'indeterminate' : false}
+                            onCheckedChange={onToggleAll}
+                            aria-label="Select all shown jobs"
+                        />
+                    </TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead>Work</TableHead>
                     <TableHead>Role</TableHead>
                     <TableHead>Started by</TableHead>
                     <TableHead>When</TableHead>
                     <TableHead>Took</TableHead>
+                    <TableHead className="w-10"><span className="sr-only">Actions</span></TableHead>
                 </TableRow>
             </TableHeader>
             <TableBody>
@@ -207,6 +382,18 @@ function JobsTable({ jobs, childCounts }: { jobs: JobRow[]; childCounts: Map<str
                                 }
                             }}
                         >
+                            <TableCell
+                                className="align-top"
+                                // Ticking a box must not open the job.
+                                onClick={(event) => event.stopPropagation()}
+                                onKeyDown={(event) => event.stopPropagation()}
+                            >
+                                <Checkbox
+                                    checked={selected.includes(job.id)}
+                                    onCheckedChange={() => onToggle(job.id)}
+                                    aria-label={`Select ${job.issueTitle ?? job.sourceRef}`}
+                                />
+                            </TableCell>
                             <TableCell className="align-top">
                                 <StatusBadge tone={meta.tone === 'accent' ? 'info' : meta.tone} pulse={meta.live}>{meta.label}</StatusBadge>
                                 {failed ? (
@@ -218,6 +405,7 @@ function JobsTable({ jobs, childCounts }: { jobs: JobRow[]; childCounts: Map<str
                             <TableCell className="max-w-[40ch] whitespace-normal align-top">
                                 <p className="flex items-center gap-2 font-medium">
                                     <span className="truncate">{job.issueTitle ?? `${job.targetType === 'pull_request' ? 'Pull request' : 'Issue'} ${job.sourceRef}`}</span>
+                                    {watchedIds.has(job.id) ? <BellIcon className="size-3.5 shrink-0 text-info" aria-label="Watched" /> : null}
                                     {job.parentJobId ? <Badge variant="secondary" className="shrink-0 gap-1 font-normal"><GitForkIcon className="size-3" />Sub-agent</Badge> : null}
                                     {childCounts.get(job.id) ? <Badge variant="outline" className="shrink-0 font-normal" title="Sub-agents it started">{childCounts.get(job.id)} sub-agent{childCounts.get(job.id) === 1 ? '' : 's'}</Badge> : null}
                                 </p>
@@ -245,6 +433,31 @@ function JobsTable({ jobs, childCounts }: { jobs: JobRow[]; childCounts: Map<str
                                     : job.startedAt && !TERMINAL_STATES.includes(job.state)
                                       ? duration(Date.now() - new Date(job.startedAt).getTime())
                                       : '—'}
+                            </TableCell>
+                            <TableCell className="align-top">
+                                <DropdownMenu>
+                                    <DropdownMenuTrigger asChild>
+                                        <Button
+                                            size="icon-sm"
+                                            variant="ghost"
+                                            aria-label={`Actions for ${job.issueTitle ?? job.sourceRef}`}
+                                            onClick={(event) => event.stopPropagation()}
+                                            onKeyDown={(event) => event.stopPropagation()}
+                                        >
+                                            <MoreHorizontalIcon />
+                                        </Button>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="w-52">
+                                        <DropdownMenuItem onSelect={open}><ExternalLinkIcon />Open job</DropdownMenuItem>
+                                        <DropdownMenuItem onSelect={() => openAssistant({ prompt: jobQuestion(job) })}>
+                                            <SparklesIcon />Ask assistant
+                                        </DropdownMenuItem>
+                                        <DropdownMenuSeparator />
+                                        <DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(`${window.location.origin}/jobs/${job.id}`).then(() => toast.success('Link copied'), () => toast.error('Could not copy the link'))}>
+                                            <LinkIcon />Copy link
+                                        </DropdownMenuItem>
+                                    </DropdownMenuContent>
+                                </DropdownMenu>
                             </TableCell>
                         </TableRow>
                     );

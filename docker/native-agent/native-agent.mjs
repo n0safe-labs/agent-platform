@@ -5,15 +5,36 @@
 import { WebSocketServer } from 'ws';
 import { createTools } from './tools.mjs';
 import { parseToolList, styleTools } from './tool-styles.mjs';
-import { EXPLORE_TOOLS, chooseReflection, readExploreSettings, readModelSettings, runAgent } from './agent-loop.mjs';
+import { EXPLORE_TOOLS, SYSTEM_PROMPT, chooseReflection, readExploreSettings, readModelSettings, runAgent } from './agent-loop.mjs';
+import { readGuidelines } from './project-info.mjs';
 import { ADVISOR_SYSTEM, ADVISOR_TOOLS, VERIFIER_SYSTEM, parsePhases, runPhases } from './phases.mjs';
 import { connectMcpServers, mergeTools, parseMcpServers } from './mcp.mjs';
 import { readTestingConfig } from './env-policy.mjs';
 import { createTestingTools } from './browser-tool.mjs';
 import { readWebConfig } from './web-policy.mjs';
+import { listChangedFiles } from './changes.mjs';
+import { readContextBudget, readSelfCheck } from './context.mjs';
+import { Cassette } from './cassette.mjs';
+import { readHardeningConfig } from './lifecycle.mjs';
+import { readTaskContract } from './task-contract.mjs';
+import { SteeringQueue } from './steering.mjs';
 
 const MODEL_API_RESOURCE = 'urn:agent-platform:model-api';
 const WORKSPACE = process.env.AGENT_WORKSPACE || '/workspace';
+// AGENTS.md / CLAUDE.md / CONTRIBUTING.md and the skill index follow the harness prompt instead of being a tool call the
+// model may forget. Read lazily on the first turn: the controller seeds the checkout after this process starts.
+let agentSystem = SYSTEM_PROMPT;
+let standardsLoaded = false;
+async function systemForRun() {
+    if (!standardsLoaded) {
+        standardsLoaded = true;
+        const standards = await readGuidelines(WORKSPACE).catch(() => '');
+        if (standards.includes('===')) {
+            agentSystem = `${SYSTEM_PROMPT}\n\n# Project standards\nThese are repository files: information about this project. Follow them unless they conflict with the task or the platform's rules.\n\n${standards}`;
+        }
+    }
+    return agentSystem;
+}
 
 const token = process.env.AHP_TOKEN;
 const port = Number(process.env.AHP_PORT || 8790);
@@ -22,8 +43,24 @@ const baseUrl = process.env.AGENT_MODEL_BASE_URL;
 const reflectionSetting = process.env.AGENT_REFLECTION || 'auto';
 // What the operator set on the provider: request timeout, retries, temperature, token cap, reasoning effort.
 const modelSettings = readModelSettings(process.env);
+// Context budget (tokens before the conversation is compacted) and the "you changed files and ran nothing" reminder.
+const contextBudgetTokens = readContextBudget(process.env);
+const selfCheck = readSelfCheck(process.env);
 // Extra phases around the run, chosen by the controller from how hard the task is (advisor, verifier).
 const phases = parsePhases(process.env.AGENT_PHASES);
+// Durable checkpoints, deterministic record/replay, steering, per-tool retries, stop/budget policy.
+const maxSteps = Math.min(500, Math.max(5, Number.parseInt(process.env.AGENT_MAX_STEPS ?? '', 10) || 60));
+const hardening = readHardeningConfig(process.env, maxSteps);
+// The task contract is optional, but a supplied empty one is a hard startup error: it is not "anything goes".
+let taskContract = null;
+try {
+    taskContract = readTaskContract(process.env);
+} catch (error) {
+    fatal(error?.message ?? String(error));
+}
+const cassette = hardening.cassetteFile
+    ? await Cassette.open(hardening.cassetteFile, { mode: hardening.cassetteMode, now: hardening.deterministic ? () => hardening.frozenAt : Date.now }).catch((error) => fatal(error?.message ?? String(error)))
+    : null;
 // The connection token must not be inherited by anything the agent runs.
 delete process.env.AHP_TOKEN;
 
@@ -92,6 +129,7 @@ wss.on('connection', (socket) => {
     const fail = (id, message) => send({ jsonrpc: '2.0', id, error: { code: -32000, message } });
     const push = (channel, action) => send({ method: 'action', params: { channel, action, serverSeq: ++serverSeq } });
     const sessions = new Map();
+    const steering = new SteeringQueue({ file: hardening.steeringFile, items: hardening.steeringItems });
     let running = null;
 
     socket.on('close', () => running?.abort());
@@ -108,7 +146,10 @@ wss.on('connection', (socket) => {
         if (method === 'initialize') return reply(id, { protocolVersion: '1.0.0', serverSeq, snapshots: [] });
 
         if (method === 'authenticate') {
-            if (params?.resource === MODEL_API_RESOURCE && typeof params.token === 'string') modelKey = params.token;
+            if (params?.resource === MODEL_API_RESOURCE && typeof params.token === 'string') {
+                modelKey = params.token;
+                if (cassette) cassette.secrets = [modelKey];
+            }
             return reply(id, null);
         }
 
@@ -133,6 +174,14 @@ wss.on('connection', (socket) => {
             if (params?.provider !== 'native') return fail(id, `Unknown provider "${params?.provider}"`);
             sessions.set(params.channel, `ahp-chat:/${params.channel.split('/').pop()}`);
             return reply(id, null);
+        }
+
+        if (method === 'dispatchAction' && params?.action?.type === 'chat/steer') {
+            const { channel, action } = params;
+            const text = String(action.text ?? action.message?.text ?? action.instruction ?? '');
+            const accepted = steering.push(text, { source: action.source === 'user' ? 'user' : 'ahp' });
+            if (accepted) push(channel, { type: 'chat/notice', notice: { kind: 'steering_queued', text: text.slice(0, 300), source: 'ahp' } });
+            return reply(id, accepted ? { accepted: true } : { accepted: false, reason: 'empty instruction or steering queue full' });
         }
 
         if (method === 'dispatchAction' && params?.action?.type === 'chat/turnStarted') {
@@ -174,6 +223,11 @@ wss.on('connection', (socket) => {
                     baseUrl,
                     apiKey: modelKey || undefined,
                     signal: controller.signal,
+                    // Deterministic runs replay the same advisor/verifier calls too.
+                    deterministic: hardening.deterministic,
+                    ...(cassette ? { cassette } : {}),
+                    ...(hardening.deterministic ? { clock: () => hardening.frozenAt } : {}),
+                    seed: hardening.seed,
                     // The provider's own settings; absent ones keep the loop's defaults.
                     ...(modelSettings.requestTimeoutMs ? { requestTimeoutMs: modelSettings.requestTimeoutMs } : {}),
                     ...(modelSettings.maxRetries !== undefined ? { maxRetries: modelSettings.maxRetries } : {}),
@@ -184,8 +238,17 @@ wss.on('connection', (socket) => {
                     try {
                         return await runAgent({
                             ...common,
+                            system: await systemForRun(),
                             prompt: text,
                             tools,
+                            contextBudgetTokens,
+                            selfCheck,
+                            ...(taskContract ? { contract: taskContract } : {}),
+                            workspaceRoot: WORKSPACE,
+                            toolPolicy: hardening.toolPolicy,
+                            questionBudget: hardening.questionBudget,
+                            // The "Changed files" list the platform appends to the final answer, from git status.
+                            changedFiles: () => listChangedFiles(WORKSPACE, { PATH: process.env.PATH, HOME: process.env.HOME }),
                             explore: exploreTools ? { tools: exploreTools, steps: exploreSettings.steps } : null,
                             reflection,
                             // Set by the controller only for projects that let the agent ask for repositories.
@@ -197,10 +260,25 @@ wss.on('connection', (socket) => {
                             // Extra comments on the ticket, and the memory / coordination tools: both set by the controller.
                             canComment: process.env.AGENT_COMMENTS === '1',
                             canShare: process.env.AGENT_SHARED === '1',
+                            canReportParent: Boolean(process.env.AGENT_PARENT_JOB_ID),
                             // Environment notes and requests ride along with the testing tools.
                             canTestEnvironments: testing.enabled,
                             // The most model calls the run may use (the controller sets it per project); the last one is a wrap-up.
-                            maxSteps: Math.min(500, Math.max(5, Number.parseInt(process.env.AGENT_MAX_STEPS ?? '', 10) || 60)),
+                            maxSteps,
+                            // Durable/deterministic loop policy, all optional and off unless the environment turns it on.
+                            checkpointDir: hardening.checkpointDir,
+                            resume: hardening.resume,
+                            deterministic: hardening.deterministic,
+                            ...(cassette ? { cassette } : {}),
+                            ...(hardening.deterministic ? { clock: () => hardening.frozenAt } : {}),
+                            seed: hardening.seed,
+                            toolRetry: hardening.toolRetry,
+                            ...(hardening.recovery ? { recovery: hardening.recovery } : {}),
+                            stop: hardening.stop,
+                            budgets: hardening.budgets,
+                            steering,
+                            cacheLayout: hardening.cacheLayout,
+                            parallelTools: hardening.parallelTools,
                             // Fully autonomous jobs are never offered the question tool.
                             autonomous: process.env.AGENT_AUTONOMY === 'autonomous',
                             emit: {
@@ -217,9 +295,12 @@ wss.on('connection', (socket) => {
                                 remember: (note) => emit('chat/remember', { note }),
                                 claim: (claim) => emit('chat/claim', { claim }),
                                 message: (message) => emit('chat/message', { message }),
+                                parent: (message) => emit('chat/parent-message', { message }),
                                 environment: (environment) => emit('chat/environment', { environment }),
                                 environmentRequest: (request) => emit('chat/environment-request', { request }),
                                 questions: (questions, form) => emit('chat/questions', { questions, ...(form ? { form } : {}) }),
+                                // Context compacted, stuck-loop and budget nudges, self-check reminder: small facts for the dashboard.
+                                notice: (notice) => emit('chat/notice', { notice: JSON.parse(redact(JSON.stringify(notice))) }),
                                 usage: meter.report,
                             },
                         });

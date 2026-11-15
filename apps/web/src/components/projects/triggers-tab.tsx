@@ -4,6 +4,7 @@ import { Combobox } from '@/components/typed/combobox';
 import { Tabs, TabsList, TabsTrigger } from '@n0safe-labs/ui/components/shadcn/tabs';
 import { KIND_OPTIONS, LabelPicker } from '@/components/policy-fields';
 import { Section } from '@/components/projects/section';
+import { TriggerTester } from '@/components/projects/trigger-tester';
 import type { TabProps } from '@/components/projects/types';
 import { orpc } from '@/lib/api';
 
@@ -80,6 +81,8 @@ export function TriggersTab({ draft, set, where }: TabProps) {
                 <LabelPicker label="Only items with one of these labels" labels={labels.data?.labels ?? []} value={draft.requireLabels} onChange={(requireLabels) => set({ requireLabels })} />
                 <LabelPicker label="Never items with any of these labels" labels={labels.data?.labels ?? []} value={draft.blockLabels} onChange={(blockLabels) => set({ blockLabels })} />
             </Section>
+
+            <TriggerTester draft={draft} where={where} />
         </div>
     );
 }
