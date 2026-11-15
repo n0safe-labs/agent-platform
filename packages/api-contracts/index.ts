@@ -24,6 +24,7 @@ import { schedulesContract } from './modules/schedules';
 import { playbooksContract } from './modules/playbooks';
 import { documentsContract } from './modules/documents';
 import { workflowRunsContract } from './modules/workflow-runs';
+import { workflowsContract } from './modules/workflows';
 import { skillsContract } from './modules/skills';
 import { evalsContract } from './modules/evals';
 import { jobActionsContract } from './modules/job-actions';
@@ -81,6 +82,8 @@ export const appContract = oc.router({
     schedules: schedulesContract,
     /** Versioned JSON definitions: harnesses, workflows, skills, prompts, evaluations, templates */
     documents: documentsContract,
+    /** Compile-time checks of a stored workflow document (also pure functions over a spec) */
+    workflows: workflowsContract,
     /** Running workflow documents, their gates and child jobs */
     workflowRuns: workflowRunsContract,
     /** Skill definitions and per-project bindings */

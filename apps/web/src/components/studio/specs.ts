@@ -63,6 +63,12 @@ export const diffWf = (from: WorkflowSpec, to: WorkflowSpec) => compareWorkflowV
 export const levelsWf = (spec: WorkflowSpec) => workflowLevels(spec);
 export const batchesWf = (spec: WorkflowSpec) => parallelBatches(spec);
 
+/** A `schedule` trigger's detail is a cron when it has five fields; anything else falls back to Monday morning. */
+export function cronFromTrigger(detail: string): string {
+    const cron = detail.trim();
+    return cron.split(/\s+/).length === 5 ? cron : '0 9 * * 1';
+}
+
 export interface WorkflowTemplateEntry {
     id: WorkflowTemplateId;
     name: string;
