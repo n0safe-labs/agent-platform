@@ -387,3 +387,47 @@ describe('running cases as jobs', () => {
         expect(jobs.createJob).not.toHaveBeenCalled();
     });
 });
+
+describe('comparing and running whole suites', () => {
+    it('compares any two stored runs, not only the configured baseline', async () => {
+        const { service } = build();
+        await seed(service);
+        await service.recordRun({ key: 'baseline', suiteKey: 'suite', outputs: { strict: { output: { ok: true } }, rich: RICH_OUTPUT } });
+        await service.recordRun({ key: 'current', suiteKey: 'suite', outputs: { strict: { output: { ok: false } }, rich: RICH_OUTPUT } });
+
+        const report = await service.compareRuns({ key: 'current' }, { key: 'baseline' });
+        expect(report.scoreDelta).toBe(-0.25);
+        expect(report.newlyFailed).toEqual(['strict']);
+    });
+
+    it('starts one job per case and skips a case whose definition is missing', async () => {
+        const { service, jobs } = build();
+        await seed(service);
+        await service.putSuite('global', 'suite', { cases: ['strict', 'rich', 'ghost'] });
+
+        const result = await service.runSuite({ suiteKey: 'suite', harness: 'native-agent', target });
+        expect(result.jobs.map((job) => job.caseKey)).toEqual(['strict', 'rich']);
+        expect(result.skipped).toEqual([{ caseKey: 'ghost', reason: 'the case definition is missing' }]);
+        const keys = jobs.createJob.mock.calls.map(([input]) => input.idempotencyKey ?? '');
+        expect(keys).toHaveLength(2);
+        expect(keys.every((key) => key.includes(':strict:') || key.includes(':rich:'))).toBe(true);
+        expect(new Set(keys).size).toBe(2);
+    });
+
+    it('returns the existing job instead of duplicating a case', async () => {
+        const { service, jobs } = build();
+        await seed(service);
+        const seen = new Set<string>();
+        jobs.createJob.mockImplementation(async (input: CreateAgentJobInput) => {
+            const key = input.idempotencyKey ?? '';
+            const created = !seen.has(key);
+            seen.add(key);
+            return { job: { id: 'job-eval-1' }, created };
+        });
+
+        expect((await service.runSuite({ suiteKey: 'suite', harness: 'h', target })).jobs.every((job) => job.created)).toBe(true);
+        const again = await service.runSuite({ suiteKey: 'suite', harness: 'h', target });
+        expect(again.jobs.every((job) => job.created)).toBe(false);
+        expect(jobs.createJob).toHaveBeenCalledTimes(4);
+    });
+});

@@ -1,6 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { and, desc, eq, gte, or } from 'drizzle-orm';
+import { agentJobEvents, agentJobs } from '@/config/drizzle/schema';
+import { DatabaseService } from '@/core/database/database.service';
 import { DocumentsService, type DocumentView } from '@/modules/documents/documents.service';
 import { buildSkillIndex, searchSkillIndex, type SkillIndexEntry } from './skills.autocomplete';
+import { summariseSkillUsage, type SkillUsageRow } from './skills.analytics';
+import { evaluateSkillChecks, type SkillCheckResult } from './skills.evaluation';
 import { generateSkillMarkdown, parseSkillMarkdown } from './skills.markdown';
 import { resolveEffectiveSkills, type SkillBindingRecord } from './skills.resolve';
 import {
@@ -18,7 +23,7 @@ import {
     type SkillView,
     type StoredSkill,
 } from './skills.types';
-import { parseBindingData, parseSkillData, normaliseBindingInput, normaliseSkillInput, validateBinding, validateSkill, SKILL_KEY_PATTERN } from './skills.validation';
+import { cleanTestCase, parseBindingData, parseSkillData, normaliseBindingInput, normaliseSkillInput, validateBinding, validateSkill, SKILL_KEY_PATTERN } from './skills.validation';
 
 const asData = (value: object): Record<string, unknown> => value as unknown as Record<string, unknown>;
 
@@ -28,7 +33,10 @@ const asData = (value: object): Record<string, unknown> => value as unknown as R
  */
 @Injectable()
 export class SkillsService {
-    constructor(private readonly documents: DocumentsService) {}
+    constructor(
+        private readonly documents: DocumentsService,
+        private readonly database?: DatabaseService,
+    ) {}
 
     private assertScope(scope: string): string {
         const trimmed = scope.trim();
@@ -189,6 +197,39 @@ export class SkillsService {
 
     async exportMarkdown(scope: string, key: string, version?: number): Promise<string> {
         return generateSkillMarkdown(await this.get(scope, key, version));
+    }
+
+    /** Scores one pasted sample against every declared check of the skill's test cases. */
+    async test(scope: string, key: string, sample: string): Promise<{ scope: string; key: string; documentVersion: number; passed: boolean; checks: Array<SkillCheckResult & { case: string }> }> {
+        const document = await this.current(this.assertScope(scope), this.assertKey(key));
+        const declared = Array.isArray(document.data.testCases) ? document.data.testCases.map(cleanTestCase) : [];
+        const checks = declared.flatMap((test) => evaluateSkillChecks(test.expected, sample).checks.map((check) => ({ ...check, case: test.name })));
+        return { scope: document.scope, key: document.key, documentVersion: document.version, passed: checks.length > 0 && checks.every((check) => check.passed), checks };
+    }
+
+    /** `agent.skills` events in the window, grouped by skill key. */
+    async usage(projectScope?: string, days = 30): Promise<{ since: string; usage: SkillUsageRow[] }> {
+        if (!this.database) throw new BadRequestException('Skill usage needs a database connection.');
+        const since = new Date(Date.now() - days * 86_400_000);
+        const scope = projectScope?.trim();
+        const conditions = [eq(agentJobEvents.type, 'agent.skills'), gte(agentJobEvents.createdAt, since)];
+        if (scope && scope !== GLOBAL_SCOPE) {
+            const cut = scope.indexOf(':');
+            const platform = cut > 0 ? scope.slice(0, cut) : '';
+            const id = cut > 0 ? scope.slice(cut + 1) : scope;
+            if (platform) conditions.push(eq(agentJobs.sourcePlugin, platform));
+            const target = or(eq(agentJobs.sourceScope, id), eq(agentJobs.repositoryFullName, id));
+            if (target) conditions.push(target);
+        }
+        // ponytail: reads the newest 20k prompt events; move the parsing into a SQL grouping if a window ever holds more.
+        const rows = await this.database.db
+            .select({ jobId: agentJobEvents.jobId, createdAt: agentJobEvents.createdAt, message: agentJobEvents.message, payload: agentJobEvents.payload, repository: agentJobs.repositoryFullName })
+            .from(agentJobEvents)
+            .innerJoin(agentJobs, eq(agentJobs.id, agentJobEvents.jobId))
+            .where(and(...conditions))
+            .orderBy(desc(agentJobEvents.createdAt))
+            .limit(20_000);
+        return { since: since.toISOString(), usage: summariseSkillUsage(rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }))) };
     }
 
     private async hasSkill(projectScope: string, key: string, version?: number): Promise<boolean> {

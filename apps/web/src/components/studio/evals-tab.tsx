@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChartNoAxesColumnIcon, CopyIcon, DownloadIcon, FlaskConicalIcon, PlayIcon, ShieldCheckIcon } from 'lucide-react';
+import { ChartNoAxesColumnIcon, CopyIcon, DownloadIcon, FlaskConicalIcon, GitCompareArrowsIcon, ListChecksIcon, PlayIcon, ShieldCheckIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
@@ -8,8 +8,8 @@ import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { EmptyState, Field, ListSkeleton, LoadingButton, Notice, Stat, toast } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
-import { downloadCsv, filterRuns, runOutcome, runsToCsv, type EvalRun, type OutcomeFilter } from './eval-runs';
-import { EvalRunDialog } from './eval-run-detail';
+import { downloadCsv, filterRuns, runOutcome, runsToCsv, type EvalRun, type OutcomeFilter, type RegressionReport } from './eval-runs';
+import { EvalRunDialog, RegressionView } from './eval-run-detail';
 import { SuiteValidationDialog } from './eval-suite-validation';
 import { ExperimentReportDialog } from './eval-experiment-report';
 
@@ -34,8 +34,18 @@ interface Experiment {
     suiteKey?: string | null;
     variants: Array<{ name: string }>;
 }
+interface SuiteRunResult {
+    suiteKey: string;
+    scope: string;
+    jobs: Array<{ caseKey: string; jobId: string; created: boolean }>;
+    skipped: Array<{ caseKey: string; reason: string }>;
+}
 
 const list = <T,>(value: unknown): T[] => (Array.isArray(value) ? (value as T[]) : []);
+const runRef = (value: string): { scope: string; key: string } => {
+    const cut = value.indexOf('|');
+    return cut < 0 ? { scope: 'global', key: value } : { scope: value.slice(0, cut), key: value.slice(cut + 1) };
+};
 
 /** Eval suites, cases, recorded runs and the detail of one run with its baseline regression. */
 export function EvalsTab({ scope, canWrite }: { scope: string; canWrite: boolean }) {
@@ -53,6 +63,13 @@ export function EvalsTab({ scope, canWrite }: { scope: string; canWrite: boolean
     const [duplicating, setDuplicating] = useState<Case | null>(null);
     const [newKey, setNewKey] = useState('');
     const [reportKey, setReportKey] = useState('');
+    const [comparing, setComparing] = useState(false);
+    const [runA, setRunA] = useState('');
+    const [runB, setRunB] = useState('');
+    const [report, setReport] = useState<RegressionReport | null>(null);
+    const [suiteRunning, setSuiteRunning] = useState(false);
+    const [suiteTarget, setSuiteTarget] = useState('');
+    const [suiteRun, setSuiteRun] = useState<SuiteRunResult | null>(null);
     const platform = scope.includes(':') ? scope.slice(0, scope.indexOf(':')) : 'github';
     const repositories = useQuery({ ...orpc.codeHost.repositories.queryOptions({ input: { platform } }), retry: false });
     const duplicate = useMutation(
@@ -70,6 +87,23 @@ export function EvalsTab({ scope, canWrite }: { scope: string; canWrite: boolean
             onSuccess: (data) => {
                 toast.success(`Eval job started: ${String((data.run as unknown as { jobId: string }).jobId)}`);
                 setRunning(false);
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const compare = useMutation(
+        orpc.evals.compareRuns.mutationOptions({
+            onSuccess: (data) => setReport(data.report as unknown as RegressionReport),
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const suiteLaunch = useMutation(
+        orpc.evals.runSuite.mutationOptions({
+            onSuccess: async (data) => {
+                const result = data.suite as unknown as SuiteRunResult;
+                setSuiteRun(result);
+                toast.success(`${result.jobs.filter((job) => job.created).length} eval job(s) started`);
+                await invalidateRouters(queryClient, 'evals');
             },
             onError: (error) => toast.error(error.message),
         }),
@@ -101,7 +135,9 @@ export function EvalsTab({ scope, canWrite }: { scope: string; canWrite: boolean
             </div>
             <div className="flex flex-wrap items-center gap-2">
                 <Button size="sm" variant="outline" disabled={!suiteList.length} onClick={() => { setSuiteKey(suiteList[0]?.key ?? ''); setCaseKey(suiteList[0]?.cases[0] ?? ''); setRunning(true); }}><PlayIcon />Run a case</Button>
-                <p className="text-xs text-muted-foreground">Starts an ordinary agent job with the case prompt and the chosen harness.</p>
+                <Button size="sm" variant="outline" disabled={!suiteList.length} onClick={() => { setSuiteTarget(suiteList[0]?.key ?? ''); setSuiteRun(null); setSuiteRunning(true); }}><ListChecksIcon />Run suite</Button>
+                <Button size="sm" variant="outline" disabled={runList.length < 2} onClick={() => { setReport(null); setRunA(`${runList[0]?.scope}|${runList[0]?.key}`); setRunB(`${runList[1]?.scope}|${runList[1]?.key}`); setComparing(true); }}><GitCompareArrowsIcon />Compare runs</Button>
+                <p className="text-xs text-muted-foreground">Each case starts an ordinary agent job; a suite run starts one job per case.</p>
             </div>
             {!suiteList.length ? (
                 <EmptyState icon={<FlaskConicalIcon />} title="No eval suite yet">
@@ -247,6 +283,94 @@ export function EvalsTab({ scope, canWrite }: { scope: string; canWrite: boolean
                     <DialogFooter>
                         <Button variant="ghost" onClick={() => setRunning(false)}>Cancel</Button>
                         <LoadingButton loading={launch.isPending} disabled={!suiteKey || !caseKey || !(repository || repositories.data?.repositories[0]?.fullName)} onClick={() => launch.mutate({ suiteKey, caseKey, harness, model: model.trim() || null, scope: scope === 'global' ? undefined : scope, target: { repositoryFullName: repository || repositories.data?.repositories[0]?.fullName || '', sourcePlugin: platform } })}>Start job</LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={suiteRunning} onOpenChange={(open) => { setSuiteRunning(open); if (!open) setSuiteRun(null); }}>
+                <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Run a whole suite</DialogTitle>
+                        <DialogDescription>One agent job per case. Jobs are idempotent per case, harness and model, so a retry reuses an existing job.</DialogDescription>
+                    </DialogHeader>
+                    {suiteRun ? (
+                        <div className="grid gap-3 text-sm">
+                            <p className="font-medium">{suiteRun.suiteKey} · {suiteRun.jobs.length} job(s), {suiteRun.skipped.length} skipped</p>
+                            <ul className="grid gap-1">
+                                {suiteRun.jobs.map((job) => (
+                                    <li key={job.caseKey} className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5">
+                                        <span className="truncate font-mono text-xs">{job.caseKey}</span>
+                                        <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                                            <span className="truncate font-mono">{job.jobId}</span>
+                                            <Badge variant={job.created ? 'success' : 'secondary'}>{job.created ? 'started' : 'reused'}</Badge>
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
+                            {suiteRun.skipped.length ? (
+                                <Notice tone="warn" title="Skipped cases">
+                                    {suiteRun.skipped.map((entry) => `${entry.caseKey}: ${entry.reason}`).join(' · ')}
+                                </Notice>
+                            ) : null}
+                        </div>
+                    ) : (
+                        <div className="grid gap-4">
+                            <Field label="Suite" htmlFor="suite-run-suite">
+                                <select id="suite-run-suite" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={suiteTarget} onChange={(event) => setSuiteTarget(event.target.value)}>
+                                    {suiteList.map((suite) => <option key={`${suite.scope}:${suite.key}`} value={suite.key}>{suite.name || suite.key} · {suite.cases.length} cases</option>)}
+                                </select>
+                            </Field>
+                            <Field label="Repository" htmlFor="suite-run-repository">
+                                <select id="suite-run-repository" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={repository || repositories.data?.repositories[0]?.fullName || ''} onChange={(event) => setRepository(event.target.value)}>
+                                    {(repositories.data?.repositories ?? []).map((repo) => <option key={repo.fullName} value={repo.fullName}>{repo.fullName}</option>)}
+                                </select>
+                            </Field>
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                <Field label="Harness" htmlFor="suite-run-harness"><Input id="suite-run-harness" value={harness} onChange={(event) => setHarness(event.target.value)} /></Field>
+                                <Field label="Model" htmlFor="suite-run-model" hint="Optional provider model id."><Input id="suite-run-model" value={model} onChange={(event) => setModel(event.target.value)} /></Field>
+                            </div>
+                            <Notice tone="warn" title={`Start ${suiteList.find((suite) => suite.key === suiteTarget)?.cases.length ?? 0} job(s)?`}>
+                                This starts a real agent job for every case in the suite. Missing case definitions are skipped and reported.
+                            </Notice>
+                        </div>
+                    )}
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => { setSuiteRunning(false); setSuiteRun(null); }}>{suiteRun ? 'Close' : 'Cancel'}</Button>
+                        {suiteRun ? null : (
+                            <LoadingButton
+                                loading={suiteLaunch.isPending}
+                                disabled={!suiteTarget || !harness.trim() || !(repository || repositories.data?.repositories[0]?.fullName)}
+                                onClick={() => suiteLaunch.mutate({ suiteKey: suiteTarget, harness: harness.trim(), model: model.trim() || null, scope: scope === 'global' ? undefined : scope, target: { repositoryFullName: repository || repositories.data?.repositories[0]?.fullName || '', sourcePlugin: platform } })}
+                            >
+                                Start suite
+                            </LoadingButton>
+                        )}
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={comparing} onOpenChange={(open) => { setComparing(open); if (!open) setReport(null); }}>
+                <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+                    <DialogHeader>
+                        <DialogTitle>Compare two eval runs</DialogTitle>
+                        <DialogDescription>A is the current run; B is the baseline it is compared against. Either run can come from any suite.</DialogDescription>
+                    </DialogHeader>
+                    <div className="grid gap-3">
+                        <Field label="Current run (A)" htmlFor="eval-run-a">
+                            <select id="eval-run-a" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={runA} onChange={(event) => { setRunA(event.target.value); setReport(null); }}>
+                                {runList.map((run) => <option key={`${run.scope}|${run.key}`} value={`${run.scope}|${run.key}`}>{run.suiteKey}{run.caseKey ? `/${run.caseKey}` : ''} · {run.key} · {run.scope}</option>)}
+                            </select>
+                        </Field>
+                        <Field label="Baseline run (B)" htmlFor="eval-run-b">
+                            <select id="eval-run-b" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={runB} onChange={(event) => { setRunB(event.target.value); setReport(null); }}>
+                                {runList.map((run) => <option key={`${run.scope}|${run.key}`} value={`${run.scope}|${run.key}`}>{run.suiteKey}{run.caseKey ? `/${run.caseKey}` : ''} · {run.key} · {run.scope}</option>)}
+                            </select>
+                        </Field>
+                        {report ? <RegressionView report={report} /> : <p className="text-xs text-muted-foreground">Choose two stored runs, then compare their per-case scores.</p>}
+                    </div>
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setComparing(false)}>Close</Button>
+                        <LoadingButton loading={compare.isPending} disabled={!runA || !runB || runA === runB} onClick={() => compare.mutate({ a: runRef(runA), b: runRef(runB) })}>
+                            Compare
+                        </LoadingButton>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>

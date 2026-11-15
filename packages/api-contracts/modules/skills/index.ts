@@ -57,6 +57,20 @@ const resolved = z.object({
 });
 const binding = z.object({ version: z.number().nullable(), enabled: z.boolean(), priority: z.number() });
 const bindingView = binding.extend({ scope: z.string(), key: z.string(), documentVersion: z.number(), createdBy: z.string().nullable(), updatedAt: z.string() });
+const checkResult = z.object({
+    case: z.string(),
+    kind: z.enum(['contains', 'notContains', 'pattern']),
+    value: z.string(),
+    passed: z.boolean(),
+    message: z.string(),
+});
+const usageRow = z.object({
+    key: z.string(),
+    count: z.number(),
+    jobs: z.number(),
+    lastUsed: z.string(),
+    repositories: z.array(z.string()),
+});
 
 /** Skill definitions, per-project bindings, resolution and SKILL.md import/export. Routes: /skills/* */
 export const skillsContract = oc.tag('Skills').prefix('/skills').router({
@@ -116,4 +130,22 @@ export const skillsContract = oc.tag('Skills').prefix('/skills').router({
         .route({ method: 'GET', path: '/export', summary: 'Render a skill as SKILL.md' })
         .input(z.object({ scope, key, version: z.coerce.number().int().min(1).optional() }))
         .output(z.object({ markdown: z.string() })),
+    test: oc
+        .route({ method: 'POST', path: '/test', summary: 'Score one sample against a skill’s declared contains, notContains and regex checks' })
+        .input(z.object({ scope, key, sample: z.string().max(200_000) }))
+        .output(
+            z.object({
+                result: z.object({
+                    scope: z.string(),
+                    key: z.string(),
+                    documentVersion: z.number(),
+                    passed: z.boolean(),
+                    checks: z.array(checkResult),
+                }),
+            }),
+        ),
+    usage: oc
+        .route({ method: 'GET', path: '/usage', summary: 'How often each skill appeared in agent prompts over a window' })
+        .input(z.object({ projectScope: projectScope.optional(), days: z.coerce.number().int().min(1).max(365).optional() }))
+        .output(z.object({ since: z.string(), usage: z.array(usageRow) })),
 });

@@ -27,7 +27,10 @@ import {
     type RecordRunInput,
     type RunCaseHandle,
     type RunCaseInput,
+    type EvalRunRef,
     type RunExperimentCaseInput,
+    type RunSuiteInput,
+    type SuiteRunHandle,
     type SuiteValidation,
     type VariantMetrics,
 } from './evals.types';
@@ -235,6 +238,44 @@ export class EvalsService {
         const baselineKey = baselineRunKey ?? (await this.getSuite(resolved, run.suiteKey)).baselineRunKey ?? null;
         if (!baselineKey) throw new BadRequestException(`No baseline is named for suite "${run.suiteKey}"`);
         return compareEvalRuns(run.summary, (await this.getRun(resolved, baselineKey)).summary);
+    }
+
+    /** Compares any two stored runs; `a` is the current run and `b` the baseline. */
+    async compareRuns(a: EvalRunRef, b: EvalRunRef): Promise<EvalRegressionReport> {
+        const [current, baseline] = await Promise.all([this.getRun(a.scope, a.key), this.getRun(b.scope, b.key)]);
+        return compareEvalRuns(current.summary, baseline.summary);
+    }
+
+    /**
+     * Starts one job per suite case. The job id is derived from scope, suite, case, harness and model, so retrying the
+     * same suite run returns the existing job instead of spawning duplicates.
+     */
+    async runSuite(input: RunSuiteInput): Promise<SuiteRunHandle> {
+        const scope = scopeOf(input.scope);
+        const suite = await this.getSuite(scope, input.suiteKey);
+        const jobs: SuiteRunHandle['jobs'] = [];
+        const skipped: SuiteRunHandle['skipped'] = [];
+        for (const caseKey of suite.cases) {
+            try {
+                const handle = await this.runCase({
+                    scope,
+                    suiteKey: suite.key,
+                    caseKey,
+                    harness: input.harness,
+                    model: input.model ?? null,
+                    jobId: `suite:${scope}:${suite.key}:${caseKey}:${input.harness}:${input.model ?? ''}:${createHash('sha256').update(JSON.stringify(input.target)).digest('hex').slice(0, 16)}`,
+                    target: input.target,
+                });
+                jobs.push({ caseKey, jobId: handle.jobId, created: handle.created });
+            } catch (error) {
+                if (error instanceof NotFoundException) {
+                    skipped.push({ caseKey, reason: 'the case definition is missing' });
+                    continue;
+                }
+                throw error;
+            }
+        }
+        return { suiteKey: suite.key, scope, jobs, skipped };
     }
 
     /** Starts one case as a real agent job. Completion is reported later through `recordRun`. */

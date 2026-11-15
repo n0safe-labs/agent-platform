@@ -86,4 +86,14 @@ export class SkillsController {
             markdown: await this.skills.exportMarkdown(input.scope, input.key, input.version),
         }));
     }
+
+    @Implement(skillsContract.test)
+    test() {
+        return implement(skillsContract.test).handler(async ({ input }) => ({ result: await this.skills.test(input.scope, input.key, input.sample) }));
+    }
+
+    @Implement(skillsContract.usage)
+    usage() {
+        return implement(skillsContract.usage).handler(async ({ input }) => await this.skills.usage(input.projectScope, input.days));
+    }
 }

@@ -1,4 +1,39 @@
-import type { SkillTestCase } from './skills.types';
+import type { SkillExpectedChecks, SkillTestCase } from './skills.types';
+
+export interface SkillCheckResult {
+    kind: 'contains' | 'notContains' | 'pattern';
+    value: string;
+    passed: boolean;
+    /** Why the check failed, or what it confirmed; shown verbatim in the studio. */
+    message: string;
+}
+
+/** Pure per-check scoring of one sample against declared contains/notContains/patterns. */
+export function evaluateSkillChecks(expected: SkillExpectedChecks, sample: string): { passed: boolean; checks: SkillCheckResult[] } {
+    const checks: SkillCheckResult[] = [];
+    const text = sample ?? '';
+    const haystack = text.toLowerCase();
+    for (const value of expected.contains ?? []) {
+        const passed = haystack.includes(value.toLowerCase());
+        checks.push({ kind: 'contains', value, passed, message: passed ? `Contains “${value}”.` : `Expected the answer to contain “${value}”.` });
+    }
+    for (const value of expected.notContains ?? []) {
+        const passed = !haystack.includes(value.toLowerCase());
+        checks.push({ kind: 'notContains', value, passed, message: passed ? `Does not contain “${value}”.` : `Did not expect “${value}” in the answer.` });
+    }
+    for (const value of expected.patterns ?? []) {
+        let regex: RegExp;
+        try {
+            regex = new RegExp(value, 'i');
+        } catch {
+            checks.push({ kind: 'pattern', value, passed: false, message: `The expected pattern “${value}” is not valid.` });
+            continue;
+        }
+        const passed = regex.test(text);
+        checks.push({ kind: 'pattern', value, passed, message: passed ? `Matches /${value}/i.` : `Expected the answer to match /${value}/i.` });
+    }
+    return { passed: checks.every((check) => check.passed), checks };
+}
 
 export interface SkillTestResult {
     name: string;
@@ -8,26 +43,8 @@ export interface SkillTestResult {
 
 /** Pure check of one produced answer against a test case's expectations. */
 export function evaluateSkillTest(test: SkillTestCase, output: string): SkillTestResult {
-    const failures: string[] = [];
-    const text = output ?? '';
-    const haystack = text.toLowerCase();
-    for (const expected of test.expected.contains ?? []) {
-        if (!haystack.includes(expected.toLowerCase())) failures.push(`Expected the answer to contain “${expected}”.`);
-    }
-    for (const forbidden of test.expected.notContains ?? []) {
-        if (haystack.includes(forbidden.toLowerCase())) failures.push(`Did not expect “${forbidden}” in the answer.`);
-    }
-    for (const pattern of test.expected.patterns ?? []) {
-        let regex: RegExp;
-        try {
-            regex = new RegExp(pattern, 'i');
-        } catch {
-            failures.push(`The expected pattern “${pattern}” is not valid.`);
-            continue;
-        }
-        if (!regex.test(text)) failures.push(`Expected the answer to match /${pattern}/i.`);
-    }
-    return { name: test.name, passed: failures.length === 0, failures };
+    const { passed, checks } = evaluateSkillChecks(test.expected, output);
+    return { name: test.name, passed, failures: checks.filter((check) => !check.passed).map((check) => check.message) };
 }
 
 export interface SkillSuiteResult {

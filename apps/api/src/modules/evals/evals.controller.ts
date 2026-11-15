@@ -2,7 +2,7 @@ import { Controller } from '@nestjs/common';
 import { Implement, implement } from '@orpc/nest';
 import { evalsContract } from '@agent-platform/api-contracts';
 import { EvalsService } from './evals.service';
-import type { EvalCaseDefinition, EvalSuiteDefinition, ExperimentDefinition, GoldenCaseOutput, RecordRunInput, RunCaseInput, RunExperimentCaseInput } from './evals.types';
+import type { EvalCaseDefinition, EvalSuiteDefinition, ExperimentDefinition, GoldenCaseOutput, RecordRunInput, RunCaseInput, RunExperimentCaseInput, RunSuiteInput } from './evals.types';
 
 const loose = (value: object): Record<string, unknown> => value as unknown as Record<string, unknown>;
 
@@ -81,6 +81,11 @@ export class EvalsController {
         return implement(evalsContract.runExperimentCase).handler(async ({ input }) => ({ run: loose(await this.evals.runExperimentCase(input as unknown as RunExperimentCaseInput)) }));
     }
 
+    @Implement(evalsContract.runSuite)
+    runSuite() {
+        return implement(evalsContract.runSuite).handler(async ({ input }) => ({ suite: await this.evals.runSuite(input as unknown as RunSuiteInput) }));
+    }
+
     @Implement(evalsContract.listExperiments)
     listExperiments() {
         return implement(evalsContract.listExperiments).handler(async ({ input }) => ({ experiments: (await this.evals.listExperiments(input.scope)).map(loose) }));
@@ -126,5 +131,10 @@ export class EvalsController {
     @Implement(evalsContract.compare)
     compare() {
         return implement(evalsContract.compare).handler(async ({ input }) => ({ report: loose(await this.evals.compareToBaseline(input.scope, input.runKey, input.baselineRunKey)) }));
+    }
+
+    @Implement(evalsContract.compareRuns)
+    compareRuns() {
+        return implement(evalsContract.compareRuns).handler(async ({ input }) => ({ report: loose(await this.evals.compareRuns(input.a, input.b)) }));
     }
 }

@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CopyIcon, DownloadIcon, FileCode2Icon, HistoryIcon, MessageSquareTextIcon, SaveIcon, ShieldCheckIcon, UploadIcon } from 'lucide-react';
+import { ActivityIcon, CopyIcon, DownloadIcon, FileCode2Icon, HistoryIcon, MessageSquareTextIcon, PlayIcon, SaveIcon, ShieldCheckIcon, UploadIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
-import { Field, Notice, SelectField, SwitchField, TextField, toast } from '@/components/app/kit';
+import { EmptyState, Field, LoadingButton, Notice, SelectField, SwitchField, TextField, toast } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
+import { relativeTime } from '@/lib/format';
 import { downloadText, linesOf, names, promptKeys, renderPrompt, skillFilename, skillMarkdown, str, truthy } from '@/lib/studio';
 import type { DocumentView } from './documents';
 import { useDocumentActions, useDocuments } from './documents';
@@ -52,6 +53,55 @@ function skillIssues(data: Record<string, unknown>): Array<{ level: 'error' | 'w
         if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(dependency)) issues.push({ level: 'error', message: `“${dependency}” is not a valid skill name.` });
     }
     return issues;
+}
+
+interface SkillCheckRun {
+    scope: string;
+    key: string;
+    documentVersion: number;
+    passed: boolean;
+    checks: Array<{ case: string; kind: 'contains' | 'notContains' | 'pattern'; value: string; passed: boolean; message: string }>;
+}
+
+/** Runs one pasted answer against the skill's declared test-case checks; nothing is saved. */
+function SkillCheckRunner({ scope, key }: { scope: string; key: string }) {
+    const [sample, setSample] = useState('');
+    const [result, setResult] = useState<SkillCheckRun | null>(null);
+    const test = useMutation(
+        orpc.skills.test.mutationOptions({
+            onSuccess: (data) => setResult(data.result as unknown as SkillCheckRun),
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    return (
+        <section className="grid gap-2 rounded-md border p-3">
+            <div>
+                <p className="text-sm font-medium">Test this skill</p>
+                <p className="text-xs text-muted-foreground">Paste an answer; every declared contains, notContains and pattern is scored. Nothing is stored.</p>
+            </div>
+            <Field label="Sample answer" htmlFor="skill-sample">
+                <Textarea id="skill-sample" value={sample} rows={4} className="font-mono text-xs" spellCheck={false} placeholder="Paste the agent answer to check…" onChange={(event) => setSample(event.target.value)} />
+            </Field>
+            <div className="flex flex-wrap items-center gap-2">
+                <LoadingButton loading={test.isPending} disabled={!sample.trim()} onClick={() => test.mutate({ scope, key, sample })}><PlayIcon /> Run checks</LoadingButton>
+                {result ? <Badge variant={result.passed ? 'success' : 'destructive'}>{result.passed ? 'Passed' : `Failed · ${result.checks.filter((check) => !check.passed).length} check(s)`}</Badge> : null}
+            </div>
+            {result && !result.checks.length ? <Notice tone="info" title="No checks declared">Add test cases to the skill (through an imported SKILL.md or the API) to score a sample.</Notice> : null}
+            {result?.checks.length ? (
+                <ul className="grid gap-1">
+                    {result.checks.map((check, index) => (
+                        <li key={`${check.case}:${check.kind}:${index}`} className="flex flex-wrap items-center gap-2 rounded-md border px-2 py-1.5 text-xs">
+                            <span className="font-mono text-muted-foreground">{check.case || 'unnamed case'}</span>
+                            <span className="font-mono">{check.kind}</span>
+                            <span className="min-w-0 flex-1 break-words">{check.value}</span>
+                            <span className="min-w-0 flex-1 break-words text-muted-foreground">{check.message}</span>
+                            <Badge variant={check.passed ? 'success' : 'destructive'}>{check.passed ? 'pass' : 'fail'}</Badge>
+                        </li>
+                    ))}
+                </ul>
+            ) : null}
+        </section>
+    );
 }
 
 function SkillEditor({ document, canWrite, onClose, onHistory }: { document: DocumentView; canWrite: boolean; onClose: () => void; onHistory: () => void }) {
@@ -113,6 +163,7 @@ function SkillEditor({ document, canWrite, onClose, onHistory }: { document: Doc
                     <span className="text-xs text-muted-foreground">{issues.length ? `${issues.length} thing${issues.length === 1 ? '' : 's'} to look at` : 'Looks ready.'}</span>
                 </div>
                 {checked || issues.some((issue) => issue.level === 'error') ? <IssueList result={issues} /> : null}
+                <SkillCheckRunner scope={document.scope} key={document.key} />
                 <div className="grid gap-1">
                     <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Expected SKILL.md</p>
                     <pre className="max-h-72 overflow-auto rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap">{file}</pre>
@@ -251,6 +302,7 @@ export function SkillsTab({ scope, canWrite }: { scope: string; canWrite: boolea
             />
             <SkillImport scope={scope} />
             <EffectiveSkills scope={scope} canWrite={canWrite} />
+            <SkillUsage scope={scope} />
             {editing ? <SkillEditor key={`${editing.id}-${editing.version}`} document={editing} canWrite={canWrite} onClose={() => setEditing(null)} onHistory={() => setHistory(editing)} /> : null}
             {copying ? <DuplicateSkillDialog key={copying.id} document={copying} onClose={() => setCopying(null)} /> : null}
             {history ? (
@@ -332,6 +384,57 @@ function EffectiveSkills({ scope, canWrite }: { scope: string; canWrite: boolean
                             </div>
                         );
                     })}
+                </div>
+            ) : null}
+        </section>
+    );
+}
+
+/** Prompt inclusions of each skill, counted from the agent job event log. */
+function SkillUsage({ scope }: { scope: string }) {
+    const [days, setDays] = useState(30);
+    const usage = useQuery({ ...orpc.skills.usage.queryOptions({ input: { projectScope: scope === 'global' ? undefined : scope, days } }), retry: false });
+    const rows = usage.data?.usage ?? [];
+    return (
+        <section className="rounded-lg border p-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                    <h3 className="text-sm font-medium">Skill usage</h3>
+                    <p className="mt-1 text-xs text-muted-foreground">How often each skill was put in an agent prompt{scope === 'global' ? '' : ' for this project'}.</p>
+                </div>
+                <SelectField className="w-28" small value={days} options={[{ value: 7, label: '7 days' }, { value: 30, label: '30 days' }, { value: 90, label: '90 days' }]} onChange={(value) => setDays(typeof value === 'number' ? value : 30)} />
+            </div>
+            {usage.isError ? <Notice tone="err" title="Could not load skill usage"><span className="block">{usage.error.message}</span></Notice> : null}
+            {usage.isLoading ? <p className="mt-3 text-sm text-muted-foreground">Loading usage…</p> : null}
+            {usage.data && !rows.length ? (
+                <div className="mt-3">
+                    <EmptyState icon={<ActivityIcon />} title="No skill used yet">No skill appeared in an agent prompt in the last {days} days. Jobs that resolve project skills are counted here.</EmptyState>
+                </div>
+            ) : null}
+            {rows.length ? (
+                <div className="mt-3 overflow-x-auto">
+                    <table className="w-full text-sm">
+                        <thead>
+                            <tr className="border-b text-left text-xs text-muted-foreground uppercase">
+                                <th className="py-1.5 pr-3 font-medium">Skill</th>
+                                <th className="py-1.5 pr-3 font-medium">Uses</th>
+                                <th className="py-1.5 pr-3 font-medium">Jobs</th>
+                                <th className="py-1.5 pr-3 font-medium">Last used</th>
+                                <th className="py-1.5 font-medium">Repositories</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {rows.map((row) => (
+                                <tr key={row.key} className="border-b last:border-0">
+                                    <td className="py-1.5 pr-3 font-mono text-xs">{row.key}</td>
+                                    <td className="py-1.5 pr-3 tabular-nums">{row.count}</td>
+                                    <td className="py-1.5 pr-3 tabular-nums">{row.jobs}</td>
+                                    <td className="py-1.5 pr-3 text-xs text-muted-foreground">{relativeTime(row.lastUsed)}</td>
+                                    <td className="max-w-[40ch] truncate py-1.5 text-xs text-muted-foreground">{row.repositories.join(', ') || '—'}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
                 </div>
             ) : null}
         </section>

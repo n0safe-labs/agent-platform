@@ -19,7 +19,7 @@ const STATUS_TONE: Record<string, 'ok' | 'err' | 'warn' | 'info' | 'plain'> = {
     unchanged: 'plain',
 };
 
-function RegressionView({ report }: { report: RegressionReport }) {
+export function RegressionView({ report }: { report: RegressionReport }) {
     return (
         <div className="grid gap-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">

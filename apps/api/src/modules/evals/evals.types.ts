@@ -214,6 +214,26 @@ export interface RunExperimentCaseInput {
     target: EvalJobTarget;
 }
 
+export interface EvalRunRef {
+    scope?: string;
+    key: string;
+}
+
+export interface RunSuiteInput {
+    scope?: string;
+    suiteKey: string;
+    harness: string;
+    model?: string | null;
+    target: EvalJobTarget;
+}
+
+export interface SuiteRunHandle {
+    suiteKey: string;
+    scope: string;
+    jobs: Array<{ caseKey: string; jobId: string; created: boolean }>;
+    skipped: Array<{ caseKey: string; reason: string }>;
+}
+
 /**
  * Validators are pure and return a human-readable problem (or null). They keep
  * versioned JSON honest without coupling the validation rules to Nest.

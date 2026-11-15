@@ -6,6 +6,18 @@ const key = z.string().trim().min(1).max(120);
 /** Definitions are validated by EvalsService; the contract keeps them open so scorers can evolve. */
 const definition = z.record(z.string(), z.unknown());
 const view = definition;
+const runRef = z.object({ scope, key });
+const jobTarget = z.object({
+    repositoryFullName: z.string().min(3).max(300),
+    sourcePlugin: z.string().min(1).max(80),
+    codePlugin: z.string().max(80).optional(),
+    sourceScope: z.string().max(200).nullable().optional(),
+    issueNumber: z.coerce.number().int().min(0).max(1_000_000_000).optional(),
+    issueTitle: z.string().max(500).nullable().optional(),
+    baseRef: z.string().max(200).nullable().optional(),
+    prompt: z.string().max(20_000).nullable().optional(),
+    timeoutSeconds: z.coerce.number().int().min(30).max(86_400).nullable().optional(),
+});
 
 export const evalsContract = oc.tag('Evals').prefix('/evals').router({
     listSuites: oc
@@ -108,20 +120,31 @@ export const evalsContract = oc.tag('Evals').prefix('/evals').router({
                 harness: z.string().trim().min(1).max(120),
                 model: z.string().max(200).nullable().optional(),
                 variant: z.string().max(120).nullable().optional(),
-                target: z.object({
-                    repositoryFullName: z.string().min(3).max(300),
-                    sourcePlugin: z.string().min(1).max(80),
-                    codePlugin: z.string().max(80).optional(),
-                    sourceScope: z.string().max(200).nullable().optional(),
-                    issueNumber: z.coerce.number().int().min(0).max(1_000_000_000).optional(),
-                    issueTitle: z.string().max(500).nullable().optional(),
-                    baseRef: z.string().max(200).nullable().optional(),
-                    prompt: z.string().max(20_000).nullable().optional(),
-                    timeoutSeconds: z.coerce.number().int().min(30).max(86_400).nullable().optional(),
-                }),
+                target: jobTarget,
             }),
         )
         .output(z.object({ run: view })),
+    runSuite: oc
+        .route({ method: 'POST', path: '/run-suite', summary: 'Start one job per case of a suite, idempotent per case' })
+        .input(
+            z.object({
+                scope: z.string().trim().min(1).max(200).optional(),
+                suiteKey: key,
+                harness: z.string().trim().min(1).max(120),
+                model: z.string().max(200).nullable().optional(),
+                target: jobTarget,
+            }),
+        )
+        .output(
+            z.object({
+                suite: z.object({
+                    suiteKey: z.string(),
+                    scope: z.string(),
+                    jobs: z.array(z.object({ caseKey: z.string(), jobId: z.string(), created: z.boolean() })),
+                    skipped: z.array(z.object({ caseKey: z.string(), reason: z.string() })),
+                }),
+            }),
+        ),
     runExperimentCase: oc
         .route({ method: 'POST', path: '/experiments/run-case', summary: 'Assign a variant, then run one case as a job' })
         .input(
@@ -130,17 +153,7 @@ export const evalsContract = oc.tag('Evals').prefix('/evals').router({
                 experimentKey: key,
                 caseKey: key,
                 jobId: z.string().trim().min(1).max(120),
-                target: z.object({
-                    repositoryFullName: z.string().min(3).max(300),
-                    sourcePlugin: z.string().min(1).max(80),
-                    codePlugin: z.string().max(80).optional(),
-                    sourceScope: z.string().max(200).nullable().optional(),
-                    issueNumber: z.coerce.number().int().min(0).max(1_000_000_000).optional(),
-                    issueTitle: z.string().max(500).nullable().optional(),
-                    baseRef: z.string().max(200).nullable().optional(),
-                    prompt: z.string().max(20_000).nullable().optional(),
-                    timeoutSeconds: z.coerce.number().int().min(30).max(86_400).nullable().optional(),
-                }),
+                target: jobTarget,
             }),
         )
         .output(z.object({ run: view })),
@@ -151,5 +164,9 @@ export const evalsContract = oc.tag('Evals').prefix('/evals').router({
     compare: oc
         .route({ method: 'GET', path: '/compare', summary: 'Regression report of one run against its baseline' })
         .input(z.object({ scope, runKey: key, baselineRunKey: z.string().min(1).max(120).optional() }))
+        .output(z.object({ report: view })),
+    compareRuns: oc
+        .route({ method: 'POST', path: '/runs/compare', summary: 'Regression report of any two runs; A is current, B is the baseline' })
+        .input(z.object({ a: runRef, b: runRef }))
         .output(z.object({ report: view })),
 });

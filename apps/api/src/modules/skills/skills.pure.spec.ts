@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateSkillSuite, evaluateSkillTest } from './skills.evaluation';
+import { evaluateSkillChecks, evaluateSkillSuite, evaluateSkillTest } from './skills.evaluation';
 import { generateSkillMarkdown, parseSkillMarkdown } from './skills.markdown';
 import { normaliseBindingInput, normaliseSkillInput, validateBinding, validateSkill } from './skills.validation';
 import type { SkillInput, SkillTestCase } from './skills.types';
@@ -97,5 +97,22 @@ describe('test-case evaluation', () => {
         const result = evaluateSkillSuite([{ ...test, expected: { contains: ['x'] } }, { name: 'other', task: 't', expected: { patterns: ['('] } }], { risk: 'x' });
         expect(result.passed).toBe(false);
         expect(result.results.map((entry) => entry.passed)).toEqual([true, false]);
+    });
+
+    it('returns one result per declared check', () => {
+        const result = evaluateSkillChecks(test.expected, 'Risk approved on line 4.');
+        expect(result.passed).toBe(false);
+        expect(result.checks.map((check) => [check.kind, check.value, check.passed])).toEqual([
+            ['contains', 'risk', true],
+            ['contains', 'impact', false],
+            ['notContains', 'approved', false],
+            ['pattern', 'line \\d+', true],
+        ]);
+    });
+
+    it('reports an invalid pattern without throwing', () => {
+        expect(evaluateSkillChecks({ patterns: ['('] }, 'anything').checks).toEqual([
+            { kind: 'pattern', value: '(', passed: false, message: 'The expected pattern “(” is not valid.' },
+        ]);
     });
 });
