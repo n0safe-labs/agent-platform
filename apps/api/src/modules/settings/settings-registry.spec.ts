@@ -43,7 +43,7 @@ describe('registry shape', () => {
     });
 
     it('allows a project scope only where it makes sense', () => {
-        expect(SETTINGS.filter((entry) => entry.scopes.includes('project')).map((entry) => entry.key).sort()).toEqual(['agents.autoApprove', 'agents.ciFollowUp', 'agents.ciFollowUpRounds', 'agents.explore', 'budgets.action', 'budgets.monthlyUsd', 'web.hosts', 'web.mode']);
+        expect(SETTINGS.filter((entry) => entry.scopes.includes('project')).map((entry) => entry.key).sort()).toEqual(['agents.autoApprove', 'agents.ciFollowUp', 'agents.ciFollowUpRounds', 'agents.explore', 'budgets.action', 'budgets.monthlyUsd', 'ci.investigateFailures', 'ci.maxInvestigationsPerDay', 'web.hosts', 'web.mode', 'worker.imageCanary']);
         expect(scopeAllowed(def('web.mode'), 'github:acme/app')).toBe(true);
         expect(scopeAllowed(def('limits.patchBytes'), 'github:acme/app')).toBe(false);
         expect(scopeAllowed(def('limits.patchBytes'), 'global')).toBe(true);

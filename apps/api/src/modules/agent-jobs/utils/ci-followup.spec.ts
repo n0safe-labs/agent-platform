@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CI_DEBOUNCE_MS, branchOwner, decideFollowUp, hasActiveJob, isAgentBranch, prNumberFromUrl, renderFollowUpPrompt, renderGaveUpComment, roundsUsed, type ChainJob, type GateInput } from './ci-followup';
+import { CI_DEBOUNCE_MS, branchOwner, decideFollowUp, decideInvestigation, hasActiveJob, isAgentBranch, prNumberFromUrl, renderFollowUpPrompt, renderGaveUpComment, renderInvestigationPrompt, roundsUsed, type ChainJob, type GateInput, type InvestigationGateInput } from './ci-followup';
 
 const job = (over: Partial<ChainJob> = {}): ChainJob => ({ id: 'j', trigger: 'mention', state: 'SUCCEEDED', ...over });
 const NOW = 1_000_000_000;
@@ -33,6 +33,32 @@ describe('decideFollowUp', () => {
         expect(decideFollowUp({ ...base, enabled: false, prOpen: false })).toMatchObject({ code: 'disabled' });
         const chain = [job({ trigger: 'ci_fix', state: 'QUEUED' }), job({ trigger: 'ci_fix' })];
         expect(decideFollowUp({ ...base, chain })).toMatchObject({ code: 'job_active' });
+    });
+});
+
+describe('decideInvestigation', () => {
+    const investigation: InvestigationGateInput = { branch: 'main', defaultBranch: 'main', conclusion: 'failure', enabled: true, active: false, today: 0, maxPerDay: 3 };
+
+    it.each<[string, Partial<InvestigationGateInput>, string]>([
+        ['an agent branch, even if it looks like the default branch', { branch: 'agent/issue-7/x', defaultBranch: 'agent/issue-7/x' }, 'agent_branch'],
+        ['a feature branch', { branch: 'feature/x' }, 'not_default_branch'],
+        ['a run that says no default branch', { defaultBranch: null }, 'not_default_branch'],
+        ['a successful run', { conclusion: 'success' }, 'not_failure'],
+        ['a cancelled run', { conclusion: 'cancelled' }, 'not_failure'],
+        ['the setting off', { enabled: false }, 'disabled'],
+        ['a matching investigation already active', { active: true }, 'already_running'],
+        ['the daily cap reached', { today: 3 }, 'daily_cap'],
+    ])('skips for %s', (_name, over, code) => {
+        expect(decideInvestigation({ ...investigation, ...over })).toMatchObject({ action: 'skip', code });
+    });
+
+    it.each(['failure', 'timed_out'])('starts on a %s on the default branch', (conclusion) => {
+        expect(decideInvestigation({ ...investigation, conclusion })).toEqual({ action: 'start' });
+    });
+
+    it('lets the last allowed investigation start and checks branches before the cap', () => {
+        expect(decideInvestigation({ ...investigation, today: 2 })).toEqual({ action: 'start' });
+        expect(decideInvestigation({ ...investigation, branch: 'agent/x', today: 3 })).toMatchObject({ code: 'agent_branch' });
     });
 });
 
@@ -86,6 +112,14 @@ describe('rendering', () => {
         expect(renderFollowUpPrompt({ failing: [], round: 1, max: 2, branch: 'agent/x', headSha: 'abc', runUrl: 'https://ci/run' })).toContain('failed without naming a failing step (https://ci/run)');
         const many = Array.from({ length: 20 }, (_, index) => ({ name: `c${index}` }));
         expect(renderFollowUpPrompt({ failing: many, round: 1, max: 2, branch: 'agent/x', headSha: 'abc' })).toContain('and 5 more');
+    });
+
+    it('tells an investigator which run failed, its attempt and the commit', () => {
+        const text = renderInvestigationPrompt({ name: 'CI', attempt: 2, conclusion: 'failure', branch: 'main', headSha: '0123456789abcdef', runUrl: 'https://ci/run/9' });
+        expect(text).toContain('CI failed (attempt 2) on the default branch main');
+        expect(text).toContain('commit 0123456789ab');
+        expect(text).toContain('Run: https://ci/run/9');
+        expect(text).toContain('Do not modify the repository');
     });
 
     it('says who stopped, after how many rounds, and what still fails', () => {

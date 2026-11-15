@@ -11,7 +11,7 @@ export type SettingType = 'select' | 'multiselect' | 'toggle' | 'number' | 'list
 export type SettingScope = 'global' | 'project';
 export type SettingSource = 'project' | 'global' | 'env' | 'default';
 
-export const SETTING_GROUPS = ['Web access', 'Agents', 'Assistant', 'Approvals', 'Orchestrator', 'Limits', 'Budgets'] as const;
+export const SETTING_GROUPS = ['Web access', 'Agents', 'CI', 'Assistant', 'Approvals', 'Orchestrator', 'Limits', 'Budgets'] as const;
 export type SettingGroup = (typeof SETTING_GROUPS)[number];
 
 export interface SettingOption {
@@ -113,6 +113,16 @@ export const SETTINGS: readonly SettingDefinition[] = [
         allowEmpty: true,
     },
     {
+        key: 'worker.imageCanary',
+        group: 'Agents',
+        label: 'Canary worker image',
+        help: 'A tag and the share of jobs that use it, as tag@percent (for example canary@20). The job id decides which jobs get it, so a retry keeps its image. If the tag is not built on this machine the job falls back to the normal image and the fallback is recorded on the job. Empty = every job uses the normal worker image.',
+        type: 'text',
+        default: '',
+        scopes: ['global', 'project'],
+        maxLength: 140,
+    },
+    {
         key: 'agents.explore',
         group: 'Agents',
         label: 'Explorer sub-agent',
@@ -146,6 +156,29 @@ export const SETTINGS: readonly SettingDefinition[] = [
         max: 5,
         step: 1,
         unit: 'rounds',
+    },
+    {
+        key: 'ci.investigateFailures',
+        group: 'CI',
+        label: 'Investigate failing default-branch runs',
+        help: 'When a workflow or check suite fails on the default branch, start an investigator job that explains the failure and says what to change. It never modifies the repository.',
+        type: 'toggle',
+        default: false,
+        scopes: ['global', 'project'],
+    },
+    {
+        key: 'ci.maxInvestigationsPerDay',
+        group: 'CI',
+        label: 'Investigations per repository per day',
+        help: 'How many automatic investigations one repository may start in a rolling day. Further failures are skipped and the webhook ledger records why.',
+        type: 'number',
+        default: 3,
+        scopes: ['global', 'project'],
+        requires: { key: 'ci.investigateFailures', hint: 'Needs automatic investigation to be on' },
+        min: 1,
+        max: 20,
+        step: 1,
+        unit: 'investigations',
     },
     {
         key: 'agents.maxSteps',

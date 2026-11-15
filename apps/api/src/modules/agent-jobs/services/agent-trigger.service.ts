@@ -19,6 +19,8 @@ import { ReviewsService } from './reviews.service';
 import { CapabilitiesService } from './capabilities.service';
 import { parseReviewCommand } from '../utils/review-command';
 import { CiFollowUpService } from './ci-followup.service';
+import { CiInvestigationService } from './ci-investigation.service';
+import { isAgentBranch } from '../utils/ci-followup';
 
 export type DeliveryOutcome =
     | { status: 'created'; jobId: string; duplicate: boolean; role: AgentRole }
@@ -83,6 +85,7 @@ export class AgentTriggerService {
         @Optional() private readonly reviews?: ReviewsService,
         @Optional() private readonly capabilities?: CapabilitiesService,
         @Optional() private readonly ciFollowUp?: CiFollowUpService,
+        @Optional() private readonly ciInvestigation?: CiInvestigationService,
     ) {}
 
     /** The bot as the platform the event came from sees it (null before it exists or when the platform is disabled). */
@@ -204,11 +207,14 @@ export class AgentTriggerService {
             return await settle({ status: 'refreshed', reason: event.reason });
         }
 
-        // Finished checks are not requests: they may continue an agent's own pull request, and nothing else.
+        // Finished checks are not requests: they may continue an agent's own pull request, or investigate a failure on
+        // the default branch. An agent branch never starts an investigation, and the default branch never a follow-up.
         if (event.type === 'ci_completed') {
             const outcome = (await this.ciFollowUp?.onCompleted(event)) ?? { handled: true, reason: 'CI follow-up is not available' };
             if (outcome.jobId) return await settle({ status: 'created', jobId: outcome.jobId, duplicate: false, role: 'issue_solver' });
-            return await settle({ status: 'ignored', reason: outcome.reason ?? 'checks finished' });
+            const investigation = isAgentBranch(event.branch) ? null : await this.ciInvestigation?.onCompleted(event, source);
+            if (investigation?.jobId) return await settle({ status: 'created', jobId: investigation.jobId, duplicate: !investigation.created, role: 'investigator' });
+            return await settle({ status: 'ignored', reason: investigation?.reason ?? outcome.reason ?? 'checks finished' });
         }
 
         const { work, trigger } = event;

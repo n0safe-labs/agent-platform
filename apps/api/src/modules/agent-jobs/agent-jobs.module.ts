@@ -60,6 +60,7 @@ import { AgentJobControlService } from './services/agent-job-control.service';
 import { AgentCheckpointsService } from './services/agent-checkpoints.service';
 import { AgentRuntimeCapabilitiesService } from './services/agent-runtime-capabilities.service';
 import { CiFollowUpService } from './services/ci-followup.service';
+import { CiInvestigationService } from './services/ci-investigation.service';
 import { InsightsModule } from '@/modules/insights/insights.module';
 import { CostsModule } from '@/modules/costs/costs.module';
 import { HarnessExecutorModule } from '@/modules/harness-executor/harness-executor.module';
@@ -137,6 +138,7 @@ import { OrchestratorController } from './controllers/orchestrator.controller';
         AgentCapabilitiesRepository,
         CapabilitiesService,
         CiFollowUpService,
+        CiInvestigationService,
     ],
     exports: [AgentJobsService, AgentJobsRepository, ReviewsService, EnvironmentsService, CapabilitiesService, SharedMemoryService, OrchestratorService, ActivityService],
 })

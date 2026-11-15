@@ -69,6 +69,48 @@ export function decideFollowUp(input: GateInput): FollowUpDecision {
     return { action: 'start', round: used + 1, max: input.maxRounds };
 }
 
+export type InvestigationSkipCode = 'agent_branch' | 'not_default_branch' | 'not_failure' | 'disabled' | 'already_running' | 'daily_cap';
+
+export type InvestigationDecision = { action: 'start' } | { action: 'skip'; code: InvestigationSkipCode; reason: string };
+
+export interface InvestigationGateInput {
+    branch: string;
+    defaultBranch?: string | null;
+    conclusion: string;
+    enabled: boolean;
+    /** An investigation of this same workflow is already queued or running. */
+    active: boolean;
+    /** Automatic investigations this repository already started in the rolling day. */
+    today: number;
+    maxPerDay: number;
+}
+
+/** Automatic investigation of failures on the default branch. Never touches an agent branch: that is the follow-up's job. */
+export function decideInvestigation(input: InvestigationGateInput): InvestigationDecision {
+    const skip = (code: InvestigationSkipCode, reason: string): InvestigationDecision => ({ action: 'skip', code, reason });
+    if (isAgentBranch(input.branch)) return skip('agent_branch', 'the branch was created by an agent');
+    if (!input.defaultBranch || input.branch !== input.defaultBranch) return skip('not_default_branch', `the branch is not the default branch (${input.defaultBranch ?? 'unknown'})`);
+    if (!FAILING_CONCLUSIONS.includes(input.conclusion)) return skip('not_failure', `the checks ended as ${input.conclusion}`);
+    if (!input.enabled) return skip('disabled', 'automatic investigation of failing default-branch runs is off for this project');
+    if (input.active) return skip('already_running', 'an investigation of this workflow is already queued or running');
+    if (input.today >= input.maxPerDay) return skip('daily_cap', `already started ${input.today} of ${input.maxPerDay} investigations today`);
+    return { action: 'start' };
+}
+
+/** What an investigator is told about a failing default-branch run. */
+export function renderInvestigationPrompt(input: { name?: string | null; attempt?: number | null; conclusion: string; branch: string; headSha: string; runUrl?: string | null }): string {
+    const label = input.name?.trim() || 'the workflow';
+    const attempt = input.attempt && input.attempt > 1 ? ` (attempt ${input.attempt})` : '';
+    return [
+        `${label} failed${attempt} on the default branch ${input.branch} (commit ${input.headSha.slice(0, 12)}, conclusion ${input.conclusion}).`,
+        input.runUrl ? `Run: ${input.runUrl}` : '',
+        'Investigate why it failed with evidence: read the workflow file, the failing logs and the code it exercises. Explain the cause and say what to change. Do not modify the repository.',
+        'Use `knowledge_write` to leave the durable findings in this project\'s Project notes.',
+    ]
+        .filter(Boolean)
+        .join('\n\n');
+}
+
 export interface FailingCheck {
     name: string;
     summary?: string | null;

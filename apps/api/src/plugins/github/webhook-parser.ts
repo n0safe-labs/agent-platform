@@ -96,7 +96,7 @@ function labelNames(labels: unknown): string[] {
 
 const CI_CONCLUSIONS = new Set<string>(['success', 'failure', 'cancelled', 'timed_out', 'neutral', 'skipped', 'action_required', 'stale', 'startup_failure']);
 
-/** `check_suite` and `workflow_run` deliveries: only a finished run on one of the agent's branches matters. */
+/** `check_suite` and `workflow_run` deliveries: a finished run on an agent branch (follow-up) or the default branch (investigation). */
 function parseCi(input: GithubWebhookInput): HostEvent {
     const { event, deliveryId, payload } = input;
     const ignored = (reason: string): HostEvent => ({ type: 'ignored', deliveryId, reason });
@@ -106,7 +106,9 @@ function parseCi(input: GithubWebhookInput): HostEvent {
     const branch = run?.head_branch as string | undefined;
     const headSha = run?.head_sha as string | undefined;
     if (!run || !repository || !branch || !headSha) return ignored(`${event} carries no repository/branch/commit`);
-    if (!branch.startsWith('agent/')) return ignored(`${event} on a branch the agent did not create`);
+    const defaultBranch = typeof payload.repository?.default_branch === 'string' ? payload.repository.default_branch : null;
+    // Agent branches continue an agent's pull request; the default branch is what automatic investigations watch.
+    if (!branch.startsWith('agent/') && branch !== defaultBranch) return ignored(`${event} on neither an agent branch nor the default branch`);
     const conclusion = run.conclusion as string | null | undefined;
     if (!conclusion || !CI_CONCLUSIONS.has(conclusion)) return ignored(`${event} finished without a usable conclusion`);
     const prNumbers = Array.isArray(run.pull_requests)
@@ -125,5 +127,8 @@ function parseCi(input: GithubWebhookInput): HostEvent {
             (typeof payload.repository?.html_url === 'string' ? `${payload.repository.html_url}/commit/${headSha}/checks` : null),
         source: event,
         ...(typeof run.name === 'string' ? { name: run.name } : {}),
+        runId: typeof run.id === 'number' ? run.id : null,
+        runAttempt: typeof run.run_attempt === 'number' ? run.run_attempt : 1,
+        defaultBranch,
     };
 }

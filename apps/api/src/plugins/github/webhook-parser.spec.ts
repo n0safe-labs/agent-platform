@@ -94,21 +94,43 @@ describe('parseGithubWebhook', () => {
                 prNumbers: [12],
                 url: 'https://github.com/acme/app/commit/abc123/checks',
                 source: 'check_suite',
+                runId: 1,
+                runAttempt: 1,
+                defaultBranch: null,
             });
         });
 
-        it('reads a workflow run with its own address and name', () => {
+        it('reads a workflow run with its own address, name, attempt and default branch', () => {
             const event = parse('workflow_run', {
                 action: 'completed',
-                repository: { full_name: 'acme/app' },
-                workflow_run: { name: 'CI', head_branch: 'agent/issue-7/z', head_sha: 'def456', conclusion: 'timed_out', html_url: 'https://github.com/acme/app/actions/runs/9', pull_requests: [] },
+                repository: { full_name: 'acme/app', default_branch: 'main' },
+                workflow_run: { id: 9, run_attempt: 2, name: 'CI', head_branch: 'main', head_sha: 'def456', conclusion: 'timed_out', html_url: 'https://github.com/acme/app/actions/runs/9', pull_requests: [] },
             });
-            expect(event).toMatchObject({ type: 'ci_completed', conclusion: 'timed_out', prNumbers: [], url: 'https://github.com/acme/app/actions/runs/9', source: 'workflow_run', name: 'CI' });
+            expect(event).toMatchObject({
+                type: 'ci_completed',
+                branch: 'main',
+                conclusion: 'timed_out',
+                prNumbers: [],
+                url: 'https://github.com/acme/app/actions/runs/9',
+                source: 'workflow_run',
+                name: 'CI',
+                runId: 9,
+                runAttempt: 2,
+                defaultBranch: 'main',
+            });
         });
 
-        it('ignores runs that are not finished, not on agent branches, or without a conclusion', () => {
+        it('also parses a failed check suite on the default branch, for automatic investigation', () => {
+            const event = parse('check_suite', {
+                ...suite({ head_branch: 'main', conclusion: 'timed_out' }),
+                repository: { full_name: 'acme/app', default_branch: 'main', html_url: 'https://github.com/acme/app' },
+            });
+            expect(event).toMatchObject({ type: 'ci_completed', branch: 'main', conclusion: 'timed_out', defaultBranch: 'main', runAttempt: 1 });
+        });
+
+        it('ignores runs that are not finished, not on an agent or default branch, or without a conclusion', () => {
             expect(parse('check_suite', suite({}, 'requested'))).toMatchObject({ type: 'ignored' });
-            expect(parse('check_suite', suite({ head_branch: 'feature/x' }))).toMatchObject({ type: 'ignored', reason: expect.stringContaining('did not create') });
+            expect(parse('check_suite', { ...suite({ head_branch: 'feature/x' }), repository: { full_name: 'acme/app', default_branch: 'main' } })).toMatchObject({ type: 'ignored', reason: expect.stringContaining('neither an agent branch nor the default branch') });
             expect(parse('check_suite', suite({ head_branch: null }))).toMatchObject({ type: 'ignored' });
             expect(parse('check_suite', suite({ conclusion: null }))).toMatchObject({ type: 'ignored' });
             expect(parse('workflow_run', { action: 'requested', repository: { full_name: 'acme/app' }, workflow_run: {} })).toMatchObject({ type: 'ignored' });

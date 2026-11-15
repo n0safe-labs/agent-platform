@@ -6,6 +6,7 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { EmptyState, ListSkeleton, Notice, PageHeader, SelectField, toast } from '@/components/app/kit';
 import { AuditPanel } from '@/components/settings/audit-panel';
+import { CiInvestigations } from '@/components/settings/ci-investigations';
 import { downloadSettings } from '@/components/settings/export';
 import { countSettings, filterSettingGroups } from '@/components/settings/filter';
 import { SettingRow } from '@/components/settings/setting-row';
@@ -185,6 +186,7 @@ function SettingsPage() {
                                 </div>
                             </section>
                         ))}
+                        {searching || scope === GLOBAL_SCOPE ? null : <CiInvestigations scope={scope} />}
                         {searching ? null : <AuditPanel settings={all} />}
                     </div>
                 </div>
