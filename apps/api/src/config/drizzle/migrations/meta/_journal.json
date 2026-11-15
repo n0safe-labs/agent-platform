@@ -302,6 +302,13 @@
       "when": 1794761644215,
       "tag": "0042_eval_context",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1794783270435,
+      "tag": "0043_keen_scrambler",
+      "breakpoints": true
     }
   ]
 }

@@ -8,15 +8,16 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@n0safe-labs/ui/components/shadcn/tabs';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
-import { ConfirmDialog, EmptyState, Field, ListSkeleton, LoadingButton, Notice, PageHeader, Spinner, StatusBadge, SwitchField, TextField, toast } from '@/components/app/kit';
+import { ConfirmDialog, EmptyState, Field, ListSkeleton, LoadingButton, Notice, PageHeader, SelectField, Spinner, StatusBadge, SwitchField, TextField, toast } from '@/components/app/kit';
 import { ProjectNotes } from '@/components/knowledge/project-notes';
 import { SourceDialog, useKnowledgeProjects, type KnowledgePlugin, type KnowledgeSource } from '@/components/knowledge/source-dialog';
+import { SyncHistory } from '@/components/knowledge/sync-history';
 import { ContextPanel } from '@/components/memory/context-panel';
 import { MemoryPanel } from '@/components/memory/memory-panel';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { relativeTime } from '@/lib/format';
-import { groupByScope, intervalLabel, isGlobalScope, scopeLabel, scopePlatform, sizeLabel, sourceKindLabel } from '@/lib/knowledge';
+import { groupByScope, intervalLabel, isGlobalScope, scopeLabel, scopePlatform, sizeLabel, sourceKindLabel, type KnowledgeKind } from '@/lib/knowledge';
 
 export const Route = createFileRoute('/knowledge')({
     head: () => ({ meta: [{ title: 'Knowledge · Agent Platform' }] }),
@@ -52,12 +53,12 @@ function KnowledgePage() {
             <Tabs value={tab} onValueChange={setTab}>
                 <TabsList>
                     <TabsTrigger value="sources">Sources</TabsTrigger>
+                    <TabsTrigger value="search">Search</TabsTrigger>
                     <TabsTrigger value="notes">Project notes</TabsTrigger>
                     <TabsTrigger value="memory">Memory</TabsTrigger>
                     <TabsTrigger value="context">Context</TabsTrigger>
                 </TabsList>
                 <TabsContent value="sources" className="grid gap-6">
-                    <TrySearch ready={ready} />
                     {!ready || overview.isLoading ? (
                         <ListSkeleton rows={3} />
                     ) : overview.isError ? (
@@ -87,6 +88,10 @@ function KnowledgePage() {
                             Plugins connect a wiki or an archive as a source. Install or turn one on under <Link to="/plugins" className="underline underline-offset-4">Integrations</Link>.
                         </Notice>
                     ) : null}
+                    <SyncHistory ready={ready} sources={sources} />
+                </TabsContent>
+                <TabsContent value="search">
+                    <KnowledgeSearch ready={ready} sources={sources} />
                 </TabsContent>
                 <TabsContent value="notes">
                     <ProjectNotes ready={ready} isAdmin={isAdmin} />
@@ -103,28 +108,68 @@ function KnowledgePage() {
     );
 }
 
-/** Ask the way an agent would, to see whether a source answers. */
-function TrySearch({ ready }: { ready: boolean }) {
+/** Ask the way an agent would, narrowed to one source or kind, to see what a source answers. */
+function KnowledgeSearch({ ready, sources }: { ready: boolean; sources: KnowledgeSource[] }) {
     const [query, setQuery] = useState('');
+    const [sourceId, setSourceId] = useState('');
+    const [kind, setKind] = useState<KnowledgeKind | ''>('');
     const search = useMutation(orpc.knowledge.search.mutationOptions({ onError: (error) => toast.error(error.message) }));
     const run = () => {
-        if (query.trim()) search.mutate({ query: query.trim(), limit: 8 });
+        const text = query.trim();
+        if (!text || !ready) return;
+        search.mutate({
+            query: text,
+            limit: 10,
+            ...(sourceId ? { sourceIds: [sourceId] } : {}),
+            ...(kind ? { kinds: [kind] } : {}),
+        });
     };
+    const filtered = Boolean(sourceId || kind);
+    const clearFilters = () => {
+        setSourceId('');
+        setKind('');
+    };
+    const hits = search.data?.hits ?? [];
+
     return (
         <Card>
             <CardHeader>
-                <CardTitle>Try a search</CardTitle>
-                <CardDescription>The same search an agent runs. Use it to check that a source finds what you expect.</CardDescription>
+                <CardTitle>Search the knowledge</CardTitle>
+                <CardDescription>The same search an agent runs, across every source the organisation and your projects can see. Narrow it to check one source.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4">
-                <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); run(); }} role="search">
-                    <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="How do we deploy to staging?" maxLength={500} aria-label="Search the knowledge" className="flex-1" />
+                <form className="grid gap-3 sm:grid-cols-[1fr_auto]" onSubmit={(event) => { event.preventDefault(); run(); }} role="search">
+                    <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="How do we deploy to staging?" maxLength={500} aria-label="Search the knowledge" />
                     <LoadingButton type="submit" disabled={!ready || !query.trim()} loading={search.isPending}><SearchIcon />Search</LoadingButton>
                 </form>
+                <div className="grid gap-3 sm:grid-cols-2">
+                    <SelectField
+                        small
+                        label="Source"
+                        value={sourceId}
+                        clearLabel="Every source"
+                        options={sources.map((source) => ({ value: source.id, label: `${source.name} · ${scopeLabel(source.scope)}` }))}
+                        onChange={(next) => setSourceId(next === '' ? '' : String(next))}
+                    />
+                    <SelectField
+                        small
+                        label="Kind of source"
+                        value={kind}
+                        clearLabel="Every kind"
+                        options={(['text', 'web', 'plugin'] as KnowledgeKind[]).map((value) => ({ value, label: sourceKindLabel(value) }))}
+                        onChange={(next) => setKind(next === '' ? '' : (next as KnowledgeKind))}
+                    />
+                </div>
+                {filtered ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span>Showing only the filtered sources.</span>
+                        <Button size="sm" variant="ghost" onClick={clearFilters}>Clear filters</Button>
+                    </div>
+                ) : null}
                 {search.data ? (
-                    search.data.hits.length ? (
+                    hits.length ? (
                         <ul className="grid gap-3">
-                            {search.data.hits.map((hit) => (
+                            {hits.map((hit) => (
                                 <li key={`${hit.sourceId}:${hit.uri}`} className="grid gap-1 rounded-md border p-3">
                                     <div className="flex flex-wrap items-center gap-2">
                                         {hit.url ? (
@@ -140,9 +185,13 @@ function TrySearch({ ready }: { ready: boolean }) {
                             ))}
                         </ul>
                     ) : (
-                        <p className="text-sm text-muted-foreground">Nothing found. Try other words, or check that the source has finished reading.</p>
+                        <EmptyState icon={<SearchIcon />} title={`Nothing matches “${search.variables?.query ?? ''}”`} action={filtered ? <Button variant="outline" onClick={clearFilters}>Search every source</Button> : undefined}>
+                            {filtered ? 'The filtered sources have nothing with those words. Try every source, other words, or check that the source has finished reading.' : 'No source has a page with those words. Try other words, or check that the source has finished reading.'}
+                        </EmptyState>
                     )
-                ) : null}
+                ) : (
+                    <p className="text-sm text-muted-foreground">Results show a short snippet around the words that matched. Nothing is found until you search.</p>
+                )}
             </CardContent>
         </Card>
     );

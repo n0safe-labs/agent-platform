@@ -20,6 +20,7 @@ const memoryView = (row: AgentMemoryRow) => ({
     sourceJobId: row.sourceJobId,
     pinned: row.pinned,
     uses: row.uses,
+    promotedDocId: row.promotedDocId ?? null,
     updatedAt: row.updatedAt.toISOString(),
 });
 

@@ -57,6 +57,8 @@ export const memorySchema = z.object({
     sourceJobId: z.string().nullable(),
     pinned: z.boolean(),
     uses: z.number(),
+    /** The Project note this memory was promoted into, or null. */
+    promotedDocId: z.string().nullable(),
     updatedAt: z.string(),
 });
 

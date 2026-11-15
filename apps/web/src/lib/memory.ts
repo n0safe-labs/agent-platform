@@ -28,6 +28,8 @@ export interface MemoryRecord {
     sourceJobId: string | null;
     pinned: boolean;
     uses: number;
+    /** The Project note this memory was promoted into, if it was. */
+    promotedDocId?: string | null;
     updatedAt: string;
     expiresAt?: string | null;
 }

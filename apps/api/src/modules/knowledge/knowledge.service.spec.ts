@@ -5,8 +5,20 @@ import { KnowledgeService } from './knowledge.service';
 /** Just the repository surface the notes paths use. */
 class FakeRepository {
     source: Record<string, any> | null = null;
+    sources: Array<Record<string, any>> = [];
     docs: Array<Record<string, any>> = [];
+    chunks: Array<Record<string, any>> = [];
     private next = 0;
+
+    async enabledSourcesInScopes(scopes: string[]): Promise<Array<Record<string, any>>> {
+        return this.sources.filter((source) => source.enabled !== false && scopes.includes(source.scope));
+    }
+    async recentChunks(sourceIds: string[], limit: number) {
+        return this.chunks.filter((chunk) => sourceIds.includes(chunk.sourceId)).slice(0, limit);
+    }
+    async docsByIds(ids: string[]) {
+        return this.docs.filter((doc) => ids.includes(doc.id)).map((doc) => ({ id: doc.id, sourceId: doc.sourceId, uri: doc.uri, title: doc.title, url: doc.url ?? null }));
+    }
 
     async findSourceByName(scope: string, name: string): Promise<Record<string, any> | null> {
         return this.source && this.source.scope === scope && this.source.name === name ? this.source : null;
@@ -55,7 +67,21 @@ class FakeRepository {
 }
 
 const scope = 'github:acme/api';
-const service = (repo: FakeRepository) => new KnowledgeService(repo as never, {} as never);
+const service = (repo: FakeRepository, memories = new FakeMemories()) => new KnowledgeService(repo as never, {} as never, memories as never);
+
+/** Just what promotion uses: a memory row and the mark it is promoted. */
+class FakeMemories {
+    rows: Array<Record<string, any>> = [];
+    async find(id: string) {
+        return this.rows.find((row) => row.id === id) ?? null;
+    }
+    async update(id: string, values: Record<string, any>) {
+        const row = this.rows.find((entry) => entry.id === id);
+        if (row) Object.assign(row, values);
+        return row ?? null;
+    }
+}
+
 const page = (overrides: Record<string, any>) => ({ id: 'doc-agent', sourceId: 'source-notes', uri: 'text:agent', title: 'Setup', url: null, body: 'Original', hash: 'h', chars: 8, author: 'agent:job-1', updatedAt: new Date('2026-01-01T00:00:00Z'), ...overrides });
 
 describe('project notes', () => {
@@ -128,5 +154,74 @@ describe('project notes', () => {
         const past = await notes.notesOverview({ scope, limit: 50, offset: 200 });
         expect(past.pages).toEqual([]);
         expect((await notes.notesOverview({ scope, query: 'nothing', limit: 50, offset: 0 })).total).toBe(0);
+    });
+});
+
+describe('search filters', () => {
+    const withCorpus = () => {
+        const repo = new FakeRepository();
+        repo.sources = [
+            { id: 's-notes', scope, name: 'Project notes', kind: 'text', enabled: true, live: false },
+            { id: 's-web', scope: 'global', name: 'Product docs', kind: 'web', enabled: true, live: false },
+            { id: 's-off', scope, name: 'Off', kind: 'text', enabled: false, live: false },
+        ];
+        repo.docs = [
+            page({ id: 'doc-notes', sourceId: 's-notes', uri: 'text:notes', title: 'Deploying to staging', body: 'deploy steps' }),
+            page({ id: 'doc-web', sourceId: 's-web', uri: 'https://docs/deploy', title: 'Deploy guide', body: 'deploy with make' }),
+        ];
+        repo.chunks = [
+            { id: 'c1', sourceId: 's-notes', docId: 'doc-notes', title: 'Deploying to staging', text: 'deploy steps' },
+            { id: 'c2', sourceId: 's-web', docId: 'doc-web', title: 'Deploy guide', text: 'deploy with make' },
+        ];
+        return repo;
+    };
+
+    it('reads every scope by default and skips a disabled source', async () => {
+        const hits = await service(withCorpus()).search({ scopes: [scope, 'global'], query: 'deploy', limit: 8 });
+        expect(hits.map((hit) => hit.sourceId).sort()).toEqual(['s-notes', 's-web']);
+    });
+
+    it('narrows to the chosen sources and kinds', async () => {
+        const notes = service(withCorpus());
+        expect((await notes.search({ scopes: [scope, 'global'], query: 'deploy', limit: 8, sourceIds: ['s-web'] })).map((hit) => hit.sourceId)).toEqual(['s-web']);
+        expect((await notes.search({ scopes: [scope, 'global'], query: 'deploy', limit: 8, kinds: ['web'] })).map((hit) => hit.sourceId)).toEqual(['s-web']);
+        expect(await notes.search({ scopes: [scope, 'global'], query: 'deploy', limit: 8, kinds: ['plugin'] })).toEqual([]);
+    });
+});
+
+describe('memory promotion', () => {
+    const memory = (overrides: Record<string, any> = {}) => ({ id: 'mem-1', scope, kind: 'convention', title: 'Squash merges', body: 'Squash every PR.', author: 'user:bob', promotedDocId: null, ...overrides });
+
+    it('writes a note with provenance and marks the memory promoted', async () => {
+        const repo = new FakeRepository();
+        const memories = new FakeMemories();
+        memories.rows = [memory()];
+        const result = await service(repo, memories).promoteMemory({ memoryId: 'mem-1', scope, actor: 'alice' });
+        expect(result).toMatchObject({ memoryId: 'mem-1', title: 'Squash merges', scope });
+        expect(repo.docs[0]!.body).toContain('Promoted from memory `mem-1`');
+        expect(repo.docs[0]!.body).toContain('Squash every PR.');
+        expect(repo.docs[0]!.author).toBe('user');
+        expect(memories.rows[0]!.promotedDocId).toBe(result.docId);
+    });
+
+    it('refuses an unknown memory, the organisation scope, and a second promotion', async () => {
+        const repo = new FakeRepository();
+        const memories = new FakeMemories();
+        memories.rows = [memory(), memory({ id: 'mem-2', title: 'Already', promotedDocId: 'doc-existing' })];
+        const notes = service(repo, memories);
+        await expect(notes.promoteMemory({ memoryId: 'missing', scope, actor: 'alice' })).rejects.toBeInstanceOf(NotFoundException);
+        await expect(notes.promoteMemory({ memoryId: 'mem-1', scope: 'global', actor: 'alice' })).rejects.toBeInstanceOf(BadRequestException);
+        await expect(notes.promoteMemory({ memoryId: 'mem-2', scope, actor: 'alice' })).rejects.toBeInstanceOf(BadRequestException);
+        expect(repo.docs).toHaveLength(0);
+    });
+
+    it('refuses a project note whose title is already taken', async () => {
+        const repo = new FakeRepository();
+        const memories = new FakeMemories();
+        memories.rows = [memory()];
+        repo.source = { id: 'source-notes', scope, name: 'Project notes', kind: 'text', enabled: true };
+        repo.docs = [page({ id: 'doc-taken', sourceId: 'source-notes', uri: 'text:taken', title: 'Squash merges' })];
+        await expect(service(repo, memories).promoteMemory({ memoryId: 'mem-1', scope, actor: 'alice' })).rejects.toBeInstanceOf(BadRequestException);
+        expect(memories.rows[0]!.promotedDocId).toBeNull();
     });
 });

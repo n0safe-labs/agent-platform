@@ -5,6 +5,7 @@ import {
     agentKnowledgeChunks,
     agentKnowledgeDocs,
     agentKnowledgeSources,
+    agentKnowledgeSyncEvents,
     type AgentKnowledgeChunkRow,
     type AgentKnowledgeDocRow,
     type AgentKnowledgeSourceRow,
@@ -115,6 +116,7 @@ export class KnowledgeRepository {
     }
 
     async deleteSource(id: string): Promise<boolean> {
+        await this.db.delete(agentKnowledgeSyncEvents).where(eq(agentKnowledgeSyncEvents.sourceId, id));
         await this.db.delete(agentKnowledgeChunks).where(eq(agentKnowledgeChunks.sourceId, id));
         await this.db.delete(agentKnowledgeDocs).where(eq(agentKnowledgeDocs.sourceId, id));
         const rows = await this.db.delete(agentKnowledgeSources).where(eq(agentKnowledgeSources.id, id)).returning({ id: agentKnowledgeSources.id });
@@ -129,6 +131,33 @@ export class KnowledgeRepository {
         for (const row of docs) out.set(row.sourceId, { docs: Number(row.n), chunks: 0 });
         for (const row of chunks) out.set(row.sourceId, { docs: out.get(row.sourceId)?.docs ?? 0, chunks: Number(row.n) });
         return out;
+    }
+
+    /** Record one sync attempt. Attempts older than 30 days for that source are dropped with it. */
+    async recordSync(sourceId: string, status: 'ok' | 'error', error: string | null): Promise<void> {
+        await this.db.insert(agentKnowledgeSyncEvents).values({ sourceId, status, error });
+        await this.db
+            .delete(agentKnowledgeSyncEvents)
+            .where(and(eq(agentKnowledgeSyncEvents.sourceId, sourceId), sql`${agentKnowledgeSyncEvents.at} < now() - interval '30 days'`));
+    }
+
+    /** Recent sync attempts, newest first, with the source they belong to. */
+    async listSyncEvents(options: { sourceId?: string; limit: number }): Promise<Array<{ id: string; sourceId: string; sourceName: string; scope: string; status: string; error: string | null; at: Date }>> {
+        return await this.db
+            .select({
+                id: agentKnowledgeSyncEvents.id,
+                sourceId: agentKnowledgeSyncEvents.sourceId,
+                sourceName: agentKnowledgeSources.name,
+                scope: agentKnowledgeSources.scope,
+                status: agentKnowledgeSyncEvents.status,
+                error: agentKnowledgeSyncEvents.error,
+                at: agentKnowledgeSyncEvents.at,
+            })
+            .from(agentKnowledgeSyncEvents)
+            .innerJoin(agentKnowledgeSources, eq(agentKnowledgeSyncEvents.sourceId, agentKnowledgeSources.id))
+            .where(options.sourceId ? eq(agentKnowledgeSyncEvents.sourceId, options.sourceId) : undefined)
+            .orderBy(desc(agentKnowledgeSyncEvents.at))
+            .limit(options.limit);
     }
 
     // ------------------------------------------------------------------ docs

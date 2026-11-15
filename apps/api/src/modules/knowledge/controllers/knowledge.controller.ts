@@ -167,8 +167,37 @@ export class KnowledgeController {
     @Implement(knowledgeContract.search)
     search() {
         return implement(knowledgeContract.search).handler(async ({ input }) => {
-            const scopes = input.scope ? ['global', input.scope] : (await this.repo.listSources()).map((source) => source.scope);
-            return { hits: await this.knowledge.search({ scopes: [...new Set(scopes)], query: input.query, limit: input.limit }) };
+            const scopes = input.scopes?.length ? ['global', ...input.scopes] : input.scope ? ['global', input.scope] : (await this.repo.listSources()).map((source) => source.scope);
+            return {
+                hits: await this.knowledge.search({
+                    scopes: [...new Set(scopes)],
+                    query: input.query,
+                    limit: input.limit,
+                    ...(input.sourceIds?.length ? { sourceIds: input.sourceIds } : {}),
+                    ...(input.kinds?.length ? { kinds: input.kinds } : {}),
+                }),
+            };
         });
+    }
+
+    @Implement(knowledgeContract.syncHistory)
+    syncHistory() {
+        return implement(knowledgeContract.syncHistory).handler(async ({ input }) => ({
+            events: (await this.repo.listSyncEvents(input)).map((event) => ({
+                id: event.id,
+                sourceId: event.sourceId,
+                sourceName: event.sourceName,
+                scope: event.scope,
+                status: event.status === 'ok' ? ('ok' as const) : ('error' as const),
+                error: event.error,
+                at: event.at.toISOString(),
+            })),
+        }));
+    }
+
+    @RequireRole('admin')
+    @Implement(knowledgeContract.promoteMemory)
+    promoteMemory() {
+        return implement(knowledgeContract.promoteMemory).handler(async ({ input }) => await this.knowledge.promoteMemory({ ...input, actor: actorLabel() }));
     }
 }

@@ -49,6 +49,20 @@ export const agentKnowledgeDocs = pgTable(
     (table) => ({ uniqueUri: unique('agent_knowledge_docs_source_uri_unique').on(table.sourceId, table.uri) }),
 );
 
+/** One attempt to sync a source: shown as its history, so a failing source is not just one error message. */
+export const agentKnowledgeSyncEvents = pgTable(
+    'agent_knowledge_sync_events',
+    {
+        id: uuid('id').primaryKey().defaultRandom(),
+        sourceId: uuid('source_id').notNull(),
+        /** ok | error */
+        status: text('status').notNull(),
+        error: text('error'),
+        at: timestamp('at').notNull().defaultNow(),
+    },
+    (table) => ({ sourceAtIdx: index('agent_knowledge_sync_events_source_at_idx').on(table.sourceId, table.at) }),
+);
+
 export const agentKnowledgeChunks = pgTable(
     'agent_knowledge_chunks',
     {
@@ -70,3 +84,4 @@ export const agentKnowledgeChunks = pgTable(
 export type AgentKnowledgeSourceRow = typeof agentKnowledgeSources.$inferSelect;
 export type AgentKnowledgeDocRow = typeof agentKnowledgeDocs.$inferSelect;
 export type AgentKnowledgeChunkRow = typeof agentKnowledgeChunks.$inferSelect;
+export type AgentKnowledgeSyncEventRow = typeof agentKnowledgeSyncEvents.$inferSelect;

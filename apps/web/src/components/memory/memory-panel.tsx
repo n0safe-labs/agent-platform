@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { BrainIcon, CheckIcon, MergeIcon, PencilIcon, PinIcon, PinOffIcon, PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
+import { BrainIcon, CheckIcon, FileTextIcon, MergeIcon, PencilIcon, PinIcon, PinOffIcon, PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
@@ -40,6 +40,7 @@ export function MemoryPanel({ ready, isAdmin }: { ready: boolean; isAdmin: boole
     const [dialog, setDialog] = useState<'new' | MemoryRecord | null>(null);
     const [selected, setSelected] = useState<string[]>([]);
     const [merging, setMerging] = useState(false);
+    const [promoting, setPromoting] = useState<MemoryRecord | null>(null);
 
     const refresh = () => void invalidateRouters(queryClient, 'orchestrator');
     const fail = (error: Error) => toast.error(error.message);
@@ -174,6 +175,7 @@ export function MemoryPanel({ ready, isAdmin }: { ready: boolean; isAdmin: boole
                             onPin={() => update.mutate({ id: memory.id, pinned: !memory.pinned })}
                             onDelete={() => remove.mutate({ id: memory.id })}
                             onClearExpiry={() => void copyWithoutExpiry(memory)}
+                            onPromote={() => setPromoting(memory)}
                             busy={update.isPending || remove.isPending}
                         />
                     ))}
@@ -181,6 +183,7 @@ export function MemoryPanel({ ready, isAdmin }: { ready: boolean; isAdmin: boole
             )}
 
             {dialog ? <MemoryDialog memory={dialog === 'new' ? null : dialog} onClose={() => setDialog(null)} /> : null}
+            {promoting ? <PromoteDialog memory={promoting} projects={projects} onClose={() => setPromoting(null)} /> : null}
             {merging && selectedMemories.length === 2 ? (
                 <MergeDialog
                     first={selectedMemories[0]!}
@@ -209,7 +212,7 @@ async function memoryCopy(memory: MemoryRecord): Promise<void> {
     await client.orchestrator.removeMemory({ id: memory.id });
 }
 
-function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDelete, onClearExpiry, busy }: {
+function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDelete, onClearExpiry, onPromote, busy }: {
     memory: MemoryRecord;
     isAdmin: boolean;
     selected: boolean;
@@ -218,6 +221,7 @@ function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDele
     onPin: () => void;
     onDelete: () => void;
     onClearExpiry: () => void;
+    onPromote: () => void;
     busy: boolean;
 }) {
     const expiry = expiryOf(memory);
@@ -241,6 +245,7 @@ function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDele
                         <Badge variant="secondary">{memoryKindLabel(memory.kind)}</Badge>
                         <h3 className="min-w-0 break-words font-medium">{memory.title}</h3>
                         {memory.pinned ? <StatusBadge tone="info"><PinIcon className="size-3" />Pinned</StatusBadge> : null}
+                        {memory.promotedDocId ? <StatusBadge tone="ok"><FileTextIcon className="size-3" />In project notes</StatusBadge> : null}
                         {expiry.state === 'expired' ? <StatusBadge tone="err">{expiryLabel(memory)}</StatusBadge> : null}
                         {expiry.state === 'near' ? <StatusBadge tone="warn">{expiryLabel(memory)}</StatusBadge> : null}
                     </div>
@@ -265,6 +270,9 @@ function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDele
                                 {memory.pinned ? <PinOffIcon /> : <PinIcon />}{memory.pinned ? 'Unpin' : 'Pin'}
                             </Button>
                             <Button size="sm" variant="ghost" onClick={onEdit} disabled={busy}><PencilIcon />Edit</Button>
+                            {!memory.promotedDocId ? (
+                                <Button size="sm" variant="ghost" onClick={onPromote} disabled={busy}><FileTextIcon />Promote to notes</Button>
+                            ) : null}
                             {expiry.state !== 'none' ? (
                                 <ConfirmDialog
                                     title="Clear this expiry?"
@@ -289,6 +297,48 @@ function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDele
                 </div>
             </div>
         </li>
+    );
+}
+
+/** Writes the memory into one project's notes (with where it came from) and marks it promoted. */
+function PromoteDialog({ memory, projects, onClose }: { memory: MemoryRecord; projects: Array<{ value: string; label: string }>; onClose: () => void }) {
+    const queryClient = useQueryClient();
+    const [scope, setScope] = useState(projects[0]?.value ?? '');
+    const promote = useMutation(orpc.knowledge.promoteMemory.mutationOptions());
+
+    const submit = async () => {
+        try {
+            await promote.mutateAsync({ memoryId: memory.id, scope });
+            toast.success('Memory promoted to the project notes');
+            await invalidateRouters(queryClient, 'orchestrator', 'knowledge');
+            onClose();
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Could not promote the memory');
+        }
+    };
+
+    return (
+        <Dialog open onOpenChange={(open) => { if (!open && !promote.isPending) onClose(); }}>
+            <DialogContent className="sm:max-w-lg">
+                <DialogHeader>
+                    <DialogTitle>Promote to project notes</DialogTitle>
+                    <DialogDescription>
+                        Writes “{memory.title}” into the chosen project’s notes with the memory id, kind and author, then marks the memory as promoted. The memory stays in the shared memory.
+                    </DialogDescription>
+                </DialogHeader>
+                <div className="grid gap-3">
+                    <SelectField label="Project" value={scope} options={projects} onChange={(next) => setScope(next === '' ? '' : String(next))} placeholder="Choose a project" />
+                    {!projects.length ? <Notice tone="warn" title="No project to promote into">Connect a project first: project notes belong to a project.</Notice> : null}
+                    <Notice tone="info" title="What gets written">
+                        A quote line with the memory’s provenance, then its text. The note is written like any other project note, so it is refused if a page already uses that title.
+                    </Notice>
+                </div>
+                <DialogFooter>
+                    <Button variant="ghost" onClick={onClose} disabled={promote.isPending}>Cancel</Button>
+                    <Button onClick={() => void submit()} disabled={!scope || promote.isPending}>{promote.isPending ? 'Promoting…' : 'Promote'}</Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
     );
 }
 

@@ -98,14 +98,21 @@ export class KnowledgeSyncService implements OnModuleInit, OnModuleDestroy {
             if (claimed.kind === 'web') await this.indexWeb(claimed);
             else if (claimed.live) await this.checkLive(claimed);
             else await this.indexPlugin(claimed);
+            await this.noteSync(id, 'ok', null);
             return (await this.repo.updateSource(id, { status: 'idle', error: null, lastSyncAt: new Date() })) ?? claimed;
         } catch (error) {
             const message = sanitizeError(error).slice(0, 500);
             this.logger.warn(`Knowledge source "${claimed.name}" failed: ${message}`);
+            await this.noteSync(id, 'error', message);
             return (await this.repo.updateSource(id, { status: 'error', error: message })) ?? claimed;
         } finally {
             this.running.delete(id);
         }
+    }
+
+    /** History is a convenience: a failure to record one must never change the sync's outcome. */
+    private async noteSync(sourceId: string, status: 'ok' | 'error', error: string | null): Promise<void> {
+        await this.repo.recordSync(sourceId, status, error).catch((failure) => this.logger.debug(`Could not record a sync attempt: ${sanitizeError(failure)}`));
     }
 
     // ------------------------------------------------------------------ kinds

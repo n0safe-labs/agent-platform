@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import type { KnowledgeSourceSettings } from '@agent-platform/plugin-sdk';
 import type { AgentKnowledgeSourceRow } from '@/config/drizzle/schema';
 import { rank } from '../agent-jobs/utils/retrieval';
+import { AgentMemoriesRepository } from '../agent-jobs/repositories/agent-memories.repository';
 import { KnowledgeRepository } from './repositories/knowledge.repository';
 import { KnowledgePluginsService, withTimeout } from './services/knowledge-plugins.service';
 import { createHash, randomUUID } from 'node:crypto';
@@ -66,6 +67,7 @@ export class KnowledgeService {
     constructor(
         private readonly repo: KnowledgeRepository,
         private readonly plugins: KnowledgePluginsService,
+        private readonly memories: AgentMemoriesRepository,
     ) {}
 
     /** The scopes a job may see: the whole organisation and its own project. */
@@ -210,11 +212,36 @@ export class KnowledgeService {
         return await this.repo.deleteDoc(doc.id);
     }
 
-    async search(input: { scopes: string[]; query: string; limit: number }): Promise<KnowledgeHitView[]> {
+    /**
+     * Write a memory into a project's notes, with where it came from, and remember that it was promoted. Refuses an unknown
+     * memory, the organisation scope (notes belong to a project), and a memory promoted once already.
+     */
+    async promoteMemory(input: { memoryId: string; scope: string; actor: string }): Promise<{ memoryId: string; docId: string; title: string; scope: string }> {
+        const memory = await this.memories.find(input.memoryId);
+        if (!memory) throw new NotFoundException('Unknown memory');
+        if (input.scope.trim() === 'global') throw new BadRequestException('Project notes belong to a project: choose one of your projects');
+        if (memory.promotedDocId) throw new BadRequestException('This memory was already promoted to a project note');
+        const source = await this.notesSource(input.scope);
+        const result = await this.writePage({
+            jobId: input.actor,
+            author: PERSON_AUTHOR,
+            source,
+            mode: 'create',
+            title: memory.title.slice(0, MAX_NOTE_TITLE),
+            body: `> Promoted from memory \`${memory.id}\` (${memory.kind}, scope \`${memory.scope}\`, by ${memory.author}).\n\n${memory.body}`,
+        });
+        if (!result.ok) throw new BadRequestException(result.reason);
+        await this.memories.update(memory.id, { promotedDocId: result.id });
+        return { memoryId: memory.id, docId: result.id, title: result.title, scope: input.scope };
+    }
+
+    async search(input: { scopes: string[]; query: string; limit: number; sourceIds?: readonly string[]; kinds?: readonly string[] }): Promise<KnowledgeHitView[]> {
         const limit = Math.max(1, Math.min(50, Math.floor(input.limit) || 1));
         const query = input.query.trim();
         if (!query) return [];
-        const sources = await this.repo.enabledSourcesInScopes(input.scopes);
+        const sources = (await this.repo.enabledSourcesInScopes(input.scopes)).filter(
+            (source) => (!input.sourceIds?.length || input.sourceIds.includes(source.id)) && (!input.kinds?.length || input.kinds.includes(source.kind)),
+        );
         const indexed = sources.filter((source) => !source.live);
         const live = sources.filter((source) => source.live && source.kind === 'plugin' && source.plugin);
         const groups = await Promise.all([this.searchIndex(indexed, query, limit), ...live.map((source) => this.searchLive(source, query, limit))]);

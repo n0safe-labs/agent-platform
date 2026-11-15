@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AgentMemoriesRepository } from '@/modules/agent-jobs/repositories/agent-memories.repository';
 import { KnowledgeController } from './controllers/knowledge.controller';
 import { KnowledgeService } from './knowledge.service';
 import { KnowledgeRepository } from './repositories/knowledge.repository';
@@ -14,7 +15,7 @@ import { KnowledgeSyncService } from './services/knowledge-sync.service';
  */
 @Module({
     controllers: [KnowledgeController],
-    providers: [KnowledgeRepository, KnowledgePluginsService, KnowledgeSyncService, KnowledgeSourcesService, KnowledgeService],
+    providers: [KnowledgeRepository, KnowledgePluginsService, KnowledgeSyncService, KnowledgeSourcesService, KnowledgeService, AgentMemoriesRepository],
     exports: [KnowledgeService],
 })
 export class KnowledgeModule {}

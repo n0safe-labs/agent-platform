@@ -558,6 +558,8 @@ export const agentMemories = pgTable(
         pinned: boolean('pinned').notNull().default(false),
         /** How many runs were given it. */
         uses: integer('uses').notNull().default(0),
+        /** The Project note this memory was promoted into, if it was. */
+        promotedDocId: uuid('promoted_doc_id'),
         expiresAt: timestamp('expires_at'),
         createdAt: timestamp('created_at').notNull().defaultNow(),
         updatedAt: timestamp('updated_at').notNull().defaultNow(),

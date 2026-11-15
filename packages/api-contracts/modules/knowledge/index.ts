@@ -86,6 +86,17 @@ export const knowledgePluginInfoSchema = z.object({
     sourceConfig: z.array(configFieldSchema),
 });
 
+/** One attempt to sync a source, as the sources page lists them. */
+export const knowledgeSyncEventSchema = z.object({
+    id: z.string(),
+    sourceId: z.string(),
+    sourceName: z.string(),
+    scope: z.string(),
+    status: z.enum(['ok', 'error']),
+    error: z.string().nullable(),
+    at: z.string(),
+});
+
 const sourceInput = z.object({
     scope: z.string().trim().min(1).max(200).default('global'),
     name: z.string().trim().min(1).max(80),
@@ -178,6 +189,27 @@ export const knowledgeContract = oc.tag('Knowledge').prefix('/knowledge').router
         .output(z.object({ removed: z.boolean() })),
     search: oc
         .route({ method: 'POST', path: '/search', summary: 'Search the way an agent would (to try a source out)' })
-        .input(z.object({ query: z.string().trim().min(1).max(500), scope: z.string().max(200).optional(), limit: z.number().int().min(1).max(20).default(8) }))
+        .input(
+            z.object({
+                query: z.string().trim().min(1).max(500),
+                /** One project scope (`global` is read too). */
+                scope: z.string().max(200).optional(),
+                /** Several scopes at once (`global` is read too). */
+                scopes: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+                /** Only these sources. */
+                sourceIds: z.array(z.string()).max(200).optional(),
+                /** Only sources of these kinds. */
+                kinds: z.array(knowledgeSourceKindSchema).max(3).optional(),
+                limit: z.number().int().min(1).max(20).default(8),
+            }),
+        )
         .output(z.object({ hits: z.array(knowledgeHitSchema) })),
+    syncHistory: oc
+        .route({ method: 'GET', path: '/sources/history', summary: 'The most recent sync attempts, newest first' })
+        .input(z.object({ sourceId: z.string().optional(), limit: z.coerce.number().int().min(1).max(100).default(30) }))
+        .output(z.object({ events: z.array(knowledgeSyncEventSchema) })),
+    promoteMemory: oc
+        .route({ method: 'POST', path: '/memory/promote', summary: 'Write a memory into a project’s notes and mark it promoted' })
+        .input(z.object({ memoryId: z.string(), scope: z.string().trim().min(1).max(200) }))
+        .output(z.object({ memoryId: z.string(), docId: z.string(), title: z.string(), scope: z.string() })),
 });

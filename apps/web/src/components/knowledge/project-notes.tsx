@@ -9,6 +9,7 @@ import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { ConfirmDialog, EmptyState, Field, ListSkeleton, LoadingButton, Notice, SelectField, TextField, toast, type Option } from '@/components/app/kit';
 import { useKnowledgeProjects } from '@/components/knowledge/source-dialog';
 import { downloadMarkdown, noteBody, noteTitle, NOTE_FILE_MAX } from '@/components/knowledge/notes-file';
+import { NOTE_TEMPLATES, templateBodyOf } from '@/components/knowledge/note-templates';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
 import { sizeLabel } from '@/lib/knowledge';
@@ -189,6 +190,7 @@ function NoteEditor({ scope, pages, mode, page, onClose }: { scope: string; page
     const [pageTitle, setPageTitle] = useState(page ?? '');
     const [title, setTitle] = useState('');
     const [body, setBody] = useState('');
+    const [template, setTemplate] = useState('');
     const chosen = pages.find((entry) => entry.title === pageTitle);
     const existing = useQuery({ ...orpc.knowledge.notesPage.queryOptions({ input: { scope, id: chosen?.id ?? '' } }), enabled: writeMode === 'replace' && Boolean(chosen) });
     const loaded = writeMode === 'replace' ? existing.data?.page : undefined;
@@ -222,12 +224,28 @@ function NoteEditor({ scope, pages, mode, page, onClose }: { scope: string; page
                 </div>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
-                <SelectField label="What to do" value={writeMode} options={MODES} onChange={(next) => { setWriteMode(next || 'create'); setBody(''); }} />
+                <SelectField label="What to do" value={writeMode} options={MODES} onChange={(next) => { setWriteMode(next || 'create'); setBody(''); setTemplate(''); }} />
                 {writeMode === 'create' ? (
                     <TextField label="Title" value={title} maxLength={120} onChange={setTitle} placeholder="Deploying to staging" />
                 ) : (
                     <SelectField label="Page" value={pageTitle} options={pages.map((entry) => ({ value: entry.title, label: entry.title }))} onChange={(next) => { setPageTitle(next); setBody(''); }} placeholder="Choose a page" />
                 )}
+                {writeMode === 'create' ? (
+                    <SelectField
+                        className="sm:col-span-2"
+                        label="Start from a template"
+                        hint="Fills the text only: the title stays yours to write."
+                        value={template}
+                        options={NOTE_TEMPLATES.map((entry) => ({ value: entry.id, label: entry.name }))}
+                        placeholder="Blank page"
+                        clearLabel="Blank page"
+                        onChange={(next) => {
+                            const id = next === '' ? '' : String(next);
+                            setTemplate(id);
+                            setBody(templateBodyOf(id));
+                        }}
+                    />
+                ) : null}
             </div>
             {writeMode === 'replace' && existing.isLoading ? <p className="text-xs text-muted-foreground">Loading the page…</p> : null}
             <Field
