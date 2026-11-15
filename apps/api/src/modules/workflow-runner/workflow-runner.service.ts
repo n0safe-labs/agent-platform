@@ -31,6 +31,7 @@ import {
     subWorkflowRef,
 } from './workflow-runner.plan';
 import {
+    RUN_EVENT_LIMIT,
     WORKFLOW_KIND,
     WORKFLOW_RUN_KIND,
     type ApprovalDecisionInput,
@@ -141,6 +142,23 @@ export class WorkflowRunnerService {
             }
         }
         return runs;
+    }
+
+    /** One page of the bounded event log. `after` pages forward; the store keeps the newest 500 events per run. */
+    async listEvents(
+        runScope: string,
+        runId: string,
+        after = 0,
+        limit = RUN_EVENT_LIMIT,
+    ): Promise<{ events: WorkflowRunState['events']; nextAfter: number; hasMore: boolean }> {
+        const run = await this.getRun(runScope, runId);
+        const pending = run.events.filter((event) => event.seq > after);
+        const events = pending.slice(0, limit);
+        return {
+            events,
+            nextAfter: events.at(-1)?.seq ?? after,
+            hasMore: pending.length > events.length,
+        };
     }
 
     /** Makes progress that needs no child-state refresh: due retries, newly ready steps, SLA evaluation. */

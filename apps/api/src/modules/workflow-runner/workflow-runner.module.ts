@@ -4,6 +4,7 @@ import { DocumentsModule } from '@/modules/documents/documents.module';
 import { WorkflowRunnerService } from './workflow-runner.service';
 import { WorkflowRunnerTicker } from './workflow-runner.ticker';
 import { WorkflowRunsController } from './workflow-runs.controller';
+import { WorkflowsController } from './workflows.controller';
 
 /**
  * Workflow Runner (FEATURE): executes versioned `workflow` documents as durable `workflow-run` documents, delegating
@@ -11,7 +12,7 @@ import { WorkflowRunsController } from './workflow-runs.controller';
  */
 @Module({
     imports: [DocumentsModule, AgentJobsModule],
-    controllers: [WorkflowRunsController],
+    controllers: [WorkflowRunsController, WorkflowsController],
     providers: [WorkflowRunnerService, WorkflowRunnerTicker],
     exports: [WorkflowRunnerService],
 })

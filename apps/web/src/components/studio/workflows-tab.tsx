@@ -1,15 +1,18 @@
 import { useState } from 'react';
-import { BoxesIcon, GitBranchIcon, HistoryIcon, PlayIcon, SaveIcon, ShieldCheckIcon, WorkflowIcon } from 'lucide-react';
+import { useMutation } from '@tanstack/react-query';
+import { BoxesIcon, CalendarClockIcon, GitBranchIcon, HistoryIcon, PlayIcon, SaveIcon, ShieldCheckIcon, WorkflowIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { Field, Notice, SelectField, Stat, SwitchField, TextField, toast } from '@/components/app/kit';
+import { orpc } from '@/lib/api';
 import { keyFromName, linesOf, names, num, parseJsonObject, prettyJson, str } from '@/lib/studio';
 import type { DocumentView } from './documents';
 import { useDocumentActions, useDocuments } from './documents';
 import { DocumentGrid, EditorDialog, IssueList, JsonField, ResultBlock, VersionHistoryDialog } from './panels';
-import { batchesWf, levelsWf, parseWorkflow, planWf, simulateWf, validateWf, workflowTemplates } from './specs';
+import { batchesWf, cronFromTrigger, levelsWf, parseWorkflow, planWf, simulateWf, validateWf, workflowTemplates } from './specs';
 
 const TRIGGER_KINDS = ['manual', 'issue', 'pr', 'schedule', 'webhook', 'chat', 'failure'] as const;
 const STEP_KINDS = ['agent', 'check', 'approval', 'join', 'compensation'] as const;
@@ -172,10 +175,36 @@ function WorkflowEditor({ document, canWrite, onClose, onHistory }: { document: 
     const [rawMode, setRawMode] = useState(false);
     const [problem, setProblem] = useState('');
     const [validation, setValidation] = useState<unknown>(undefined);
+    const [savedValidation, setSavedValidation] = useState<unknown>(undefined);
     const [plan, setPlan] = useState<unknown>(undefined);
     const [simulation, setSimulation] = useState<unknown>(undefined);
     const [simInputs, setSimInputs] = useState('{\n  \n}');
     const [simProblem, setSimProblem] = useState('');
+    const [scheduleOpen, setScheduleOpen] = useState(false);
+    const [scheduleName, setScheduleName] = useState(() => `${str(data.name, document.key)} schedule`);
+    const [scheduleCron, setScheduleCron] = useState(() => cronFromTrigger(str(trigger.detail)));
+    const [scheduleScope, setScheduleScope] = useState(document.scope);
+    const [scheduleEnabled, setScheduleEnabled] = useState(false);
+
+    const validateDocument = useMutation(
+        orpc.workflows.validate.mutationOptions({
+            onSuccess: (result) => {
+                setSavedValidation(result);
+                if (result.valid) toast.success(`Saved version v${result.document.version} is valid`);
+                else toast.error(`${result.errors.length} problem${result.errors.length === 1 ? '' : 's'} in saved version v${result.document.version}`);
+            },
+            onError: (failure) => toast.error(failure.message),
+        }),
+    );
+    const createSchedule = useMutation(
+        orpc.schedules.create.mutationOptions({
+            onSuccess: (result) => {
+                toast.success(`Schedule “${result.schedule.name}” created ${result.schedule.enabled ? 'active' : 'paused'}`);
+                setScheduleOpen(false);
+            },
+            onError: (failure) => toast.error(failure.message),
+        }),
+    );
 
     const build = (): Record<string, unknown> => ({
         id: id.trim(),
@@ -260,6 +289,23 @@ function WorkflowEditor({ document, canWrite, onClose, onHistory }: { document: 
         }
     };
 
+    const scheduleWorkflow = () => {
+        const workflowScope = scheduleScope.trim() || document.scope;
+        createSchedule.mutate({
+            name: scheduleName.trim() || `${str(data.name, document.key)} schedule`,
+            scope: workflowScope,
+            cron: scheduleCron.trim(),
+            mode: 'investigate',
+            target: { type: 'task' },
+            instruction: [
+                `Recurring reminder for workflow document ${workflowScope}/${document.key} (saved v${document.version}, spec ${id.trim()} v${version}).`,
+                'Schedules cannot start workflow runs yet: open Workflow runs and start this document with its inputs.',
+            ].join('\n'),
+            variables: { workflowScope, workflowKey: document.key, workflowSpec: `${id.trim()}@${version}` },
+            enabled: scheduleEnabled,
+        });
+    };
+
     // Read-only preview: never sets state during render.
     let preview: ReturnType<typeof parseWorkflow> | null = null;
     try { preview = parseWorkflow(spec()); } catch { preview = null; }
@@ -322,9 +368,17 @@ function WorkflowEditor({ document, canWrite, onClose, onHistory }: { document: 
 
                 <div className="flex flex-wrap gap-2">
                     <Button type="button" variant="outline" onClick={() => { const parsed = parsedOrProblems(); if (parsed?.ok) setValidation(validateWf(parsed.value)); }}><ShieldCheckIcon /> Validate DAG</Button>
+                    <Button type="button" variant="outline" disabled={validateDocument.isPending} onClick={() => validateDocument.mutate({ scope: document.scope, key: document.key })}><ShieldCheckIcon /> Validate saved version</Button>
                     <Button type="button" variant="outline" onClick={() => { const parsed = parsedOrProblems(); if (parsed?.ok) setPlan(planWf(parsed.value)); }}><WorkflowIcon /> Estimate</Button>
+                    <Button type="button" variant="outline" disabled={!canWrite} title={canWrite ? undefined : 'Creating a schedule needs an administrator'} onClick={() => setScheduleOpen(true)}><CalendarClockIcon /> Schedule…</Button>
                 </div>
                 {validation !== undefined ? <IssueList result={validation} /> : null}
+                {savedValidation ? (
+                    <section className="grid gap-2">
+                        <p className="text-xs text-muted-foreground">Saved document, as the runner would load it — unsaved edits are not included.</p>
+                        <IssueList result={savedValidation} empty="The saved version passes every check." />
+                    </section>
+                ) : null}
                 <section className="grid gap-2">
                     <p className="text-sm font-medium">Topological levels</p>
                     {levels === null ? <Notice tone="err" title="The graph has a cycle">Remove the dependency that points back and it becomes a DAG again.</Notice> : !levels.length ? <p className="text-sm text-muted-foreground">Add steps to see the order.</p> : (
@@ -407,6 +461,33 @@ function WorkflowEditor({ document, canWrite, onClose, onHistory }: { document: 
                 </section>
 
                 <p className="text-xs text-muted-foreground">Tip: Ctrl/Cmd+S saves a new version.</p>
+
+                <Dialog open={scheduleOpen} onOpenChange={setScheduleOpen}>
+                    <DialogContent className="sm:max-w-lg">
+                        <DialogHeader>
+                            <DialogTitle>Schedule “{str(data.name, document.key)}”</DialogTitle>
+                            <DialogDescription>A recurring investigation that points at this workflow document.</DialogDescription>
+                        </DialogHeader>
+                        <Notice tone="warn" title="Schedules do not start workflow runs">
+                            The schedule runner only starts reviews, tests and investigations. This files a recurring investigation that names
+                            the workflow so someone can start the run from Workflow runs; it never advances a workflow itself.
+                        </Notice>
+                        <div className="grid gap-3">
+                            <TextField label="Name" value={scheduleName} onChange={setScheduleName} />
+                            <div className="grid gap-3 sm:grid-cols-2">
+                                <TextField label="Cron" value={scheduleCron} onChange={setScheduleCron} hint="Five fields, in the schedule's timezone." />
+                                <TextField label="Workflow scope" value={scheduleScope} onChange={setScheduleScope} hint="Recorded in the investigation, not a start address." />
+                            </div>
+                            <SwitchField label="Start enabled" hint="Off by default: review the schedule before it files investigation jobs." checked={scheduleEnabled} onChange={setScheduleEnabled} />
+                        </div>
+                        <DialogFooter>
+                            <Button type="button" variant="ghost" onClick={() => setScheduleOpen(false)}>Cancel</Button>
+                            <Button type="button" disabled={createSchedule.isPending || !scheduleCron.trim()} onClick={scheduleWorkflow}>
+                                <CalendarClockIcon /> {createSchedule.isPending ? 'Creating…' : 'Create schedule'}
+                            </Button>
+                        </DialogFooter>
+                    </DialogContent>
+                </Dialog>
             </div>
         </EditorDialog>
     );

@@ -150,6 +150,22 @@ describe('WorkflowRunnerService', () => {
         expect(new Set(documents.rows.filter((row) => row.kind === 'workflow-run').map((row) => row.key)).size).toBe(1);
     });
 
+    it('pages the run event log by sequence number', async () => {
+        const spec = specOf([{ id: 'work', kind: 'agent' }]);
+        const { service } = await setup(spec);
+        const run = await startRun(service);
+
+        const first = await service.listEvents(scope, run.id, 0, 2);
+        expect(first.events).toHaveLength(2);
+        expect(first.nextAfter).toBe(first.events[1]?.seq);
+        expect(first.hasMore).toBe(true);
+
+        const rest = await service.listEvents(scope, run.id, first.nextAfter);
+        expect(rest.events.length).toBeGreaterThan(0);
+        expect(rest.events.every((event) => event.seq > first.nextAfter)).toBe(true);
+        expect(rest.hasMore).toBe(false);
+    });
+
     it('completes from a polled child job and forwards its artifact', async () => {
         const spec = specOf([{ id: 'work', kind: 'agent', outputs: [{ key: 'summary', type: 'string' }] }], {
             artifacts: [{ key: 'report', type: 'string', from: { step: 'work', output: 'summary' } }],

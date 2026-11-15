@@ -4,6 +4,17 @@ import { z } from 'zod';
 /** A workflow run is a stored document; the view stays loose so the UI can evolve without a breaking contract. */
 const runView = z.record(z.string(), z.unknown());
 
+/** One line of the run's bounded event log; `after` pages forward by `seq`. */
+export const workflowRunEventSchema = z.object({
+    seq: z.number().int().min(1),
+    type: z.string(),
+    message: z.string(),
+    stepId: z.string().nullable(),
+    at: z.string(),
+    payload: z.record(z.string(), z.unknown()).optional(),
+});
+export type WorkflowRunEventView = z.infer<typeof workflowRunEventSchema>;
+
 export const workflowRunsContract = oc.tag('Workflow runs').prefix('/workflow-runs').router({
     start: oc
         .route({ method: 'POST', path: '/start', summary: 'Start a stored workflow document as a durable run' })
@@ -25,6 +36,17 @@ export const workflowRunsContract = oc.tag('Workflow runs').prefix('/workflow-ru
         .route({ method: 'GET', path: '/get', summary: 'One workflow run' })
         .input(z.object({ runScope: z.string().max(200), runId: z.string().max(200) }))
         .output(z.object({ run: runView })),
+    events: oc
+        .route({ method: 'GET', path: '/events', summary: 'The run event log, newest last, optionally after a sequence number' })
+        .input(
+            z.object({
+                runScope: z.string().max(200),
+                runId: z.string().max(200),
+                after: z.coerce.number().int().min(0).default(0),
+                limit: z.coerce.number().int().min(1).max(500).default(200),
+            }),
+        )
+        .output(z.object({ events: z.array(workflowRunEventSchema), nextAfter: z.number().int().min(0), hasMore: z.boolean() })),
     tick: oc
         .route({ method: 'POST', path: '/tick', summary: 'Poll child jobs and advance a run now' })
         .input(z.object({ runScope: z.string().max(200), runId: z.string().max(200) }))

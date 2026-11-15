@@ -1,3 +1,4 @@
+import { oc } from '@orpc/contract';
 import { z } from 'zod';
 
 /**
@@ -206,6 +207,38 @@ export type WorkflowValidation = {
     errors: WorkflowIssue[];
     warnings: WorkflowIssue[];
 };
+
+/* ------------------------------------------------------------------ */
+/* Stored-document validation route                                    */
+/* ------------------------------------------------------------------ */
+
+export const workflowIssueSchema = z.object({
+    code: z.string(),
+    message: z.string(),
+    stepId: z.string().nullable(),
+    severity: z.enum(['error', 'warning']),
+});
+
+/** `GET /workflows/validate`: checks a stored workflow document by address, optionally one immutable version. */
+export const workflowsContract = oc.tag('Workflows').prefix('/workflows').router({
+    validate: oc
+        .route({ method: 'GET', path: '/validate', summary: 'Check a stored workflow document: steps, dependencies, gates and reachability' })
+        .input(
+            z.object({
+                scope: z.string().trim().min(1).max(200).default('global'),
+                key: z.string().trim().min(1).max(120),
+                version: z.coerce.number().int().min(1).optional(),
+            }),
+        )
+        .output(
+            z.object({
+                document: z.object({ scope: z.string(), key: z.string(), version: z.number() }),
+                valid: z.boolean(),
+                errors: z.array(workflowIssueSchema),
+                warnings: z.array(workflowIssueSchema),
+            }),
+        ),
+});
 
 export type ConditionContext = {
     inputs: Record<string, unknown>;
@@ -988,6 +1021,19 @@ export function validateWorkflow(spec: WorkflowSpec): WorkflowValidation {
     }
     if (spec.publishGate.requiresApproval && !spec.steps.some((step) => step.kind === 'approval')) {
         issues.push(issue('publish-approval-missing', 'Publishing requires approval but the workflow has no approval step'));
+    }
+    if (spec.publishGate.checks.length === 0) {
+        const checks = spec.steps.filter((step) => step.kind === 'check').map((step) => step.id);
+        if (checks.length > 0) {
+            issues.push(
+                issue(
+                    'gate-without-checks',
+                    `Publish gate names no check step; the automatic checks ${checks.join(', ')} do not block publishing`,
+                    null,
+                    'warning',
+                ),
+            );
+        }
     }
 
     // Failure compensation.

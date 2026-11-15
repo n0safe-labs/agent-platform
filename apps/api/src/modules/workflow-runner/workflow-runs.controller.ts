@@ -37,6 +37,14 @@ export class WorkflowRunsController {
         return implement(workflowRunsContract.get).handler(async ({ input }) => ({ run: view(await this.runner.getRun(input.runScope, input.runId)) }));
     }
 
+    @Implement(workflowRunsContract.events)
+    events() {
+        return implement(workflowRunsContract.events).handler(async ({ input }) => {
+            const page = await this.runner.listEvents(input.runScope, input.runId, input.after, input.limit);
+            return { events: page.events, nextAfter: page.nextAfter, hasMore: page.hasMore };
+        });
+    }
+
     @Implement(workflowRunsContract.tick)
     tick() {
         return implement(workflowRunsContract.tick).handler(async ({ input }) => ({ run: view(await this.runner.tick(input.runScope, input.runId)) }));

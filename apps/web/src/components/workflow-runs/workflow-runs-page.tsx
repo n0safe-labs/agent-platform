@@ -10,9 +10,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@n0safe-labs/ui/components/shadcn/table';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
-import { ConfirmDialog, EmptyState, Field, LoadingButton, Notice, PageHeader, StatusBadge, toast, type Tone } from '@/components/app/kit';
+import { ConfirmDialog, EmptyState, Field, LoadingButton, Notice, PageHeader, SelectField, StatusBadge, SwitchField, TextField, toast, type Tone } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
+import { parseJsonObject } from '@/lib/studio';
+import type { StartValue } from './start-form';
+import { buildInputs, initialValues, startFields, valuesFromInputs } from './start-form';
 
 interface RunFailure {
     kind: string;
@@ -78,6 +81,8 @@ export function WorkflowRunsPage() {
     const [scope, setScope] = useState('global');
     const [key, setKey] = useState('');
     const [inputs, setInputs] = useState('{}');
+    const [rawInputs, setRawInputs] = useState(false);
+    const [values, setValues] = useState<Record<string, StartValue>>({});
     const [sourcePlugin, setSourcePlugin] = useState('github');
     const [repository, setRepository] = useState('');
     const [issueNumber, setIssueNumber] = useState('');
@@ -98,6 +103,9 @@ export function WorkflowRunsPage() {
 
     const runs = useQuery({ ...orpc.workflowRuns.list.queryOptions({ input: {} }), refetchInterval: 5000 });
     const documents = useQuery({ ...orpc.documents.list.queryOptions({ input: { kind: 'workflow' } }), enabled: open });
+    const workflowDocuments = documents.data?.documents ?? [];
+    const selectedDocument = workflowDocuments.find((document) => document.scope === scope && document.key === key);
+    const fields = startFields(selectedDocument?.data);
     const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.workflowRuns.list.queryKey({ input: {} }) });
 
     const start = useMutation(
@@ -169,12 +177,21 @@ export function WorkflowRunsPage() {
     const submit = () => {
         setError(null);
         let parsed: Record<string, unknown> = {};
-        try {
-            parsed = inputs.trim() ? JSON.parse(inputs) : {};
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Inputs must be a JSON object');
-        } catch (failure) {
-            setError(failure instanceof Error ? failure.message : 'Inputs must be valid JSON');
-            return;
+        if (rawInputs) {
+            try {
+                parsed = inputs.trim() ? JSON.parse(inputs) : {};
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Inputs must be a JSON object');
+            } catch (failure) {
+                setError(failure instanceof Error ? failure.message : 'Inputs must be valid JSON');
+                return;
+            }
+        } else {
+            const built = buildInputs(fields, values);
+            if (built.errors.length) {
+                setError(built.errors.join(' '));
+                return;
+            }
+            parsed = built.inputs;
         }
         const number = issueNumber.trim() ? Number(issueNumber) : null;
         start.mutate({
@@ -183,6 +200,31 @@ export function WorkflowRunsPage() {
             source: repository.trim() ? { sourcePlugin, repositoryFullName: repository.trim(), codePlugin: sourcePlugin, issueNumber: number, issueTitle: issueTitle.trim() || null, role: 'issue_solver' } : null,
             runScope: scope,
         });
+    };
+
+    const chooseDocument = (selection: string) => {
+        const [nextScope, nextKey] = selection.split('\u0000');
+        const resolvedScope = nextScope || 'global';
+        const resolvedKey = nextKey || '';
+        setScope(resolvedScope);
+        setKey(resolvedKey);
+        const document = workflowDocuments.find((entry) => entry.scope === resolvedScope && entry.key === resolvedKey);
+        setValues(initialValues(startFields(document?.data)));
+    };
+
+    const toggleRawInputs = () => {
+        if (!rawInputs) {
+            setInputs(JSON.stringify(buildInputs(fields, values).inputs, null, 2));
+        } else {
+            const parsed = parseJsonObject(inputs);
+            if (!parsed.ok) {
+                setError(parsed.error);
+                return;
+            }
+            setValues(valuesFromInputs(fields, parsed.value));
+        }
+        setError(null);
+        setRawInputs(!rawInputs);
     };
 
     const list = (runs.data?.runs ?? []) as unknown as RunView[];
@@ -330,14 +372,53 @@ export function WorkflowRunsPage() {
                     </DialogHeader>
                     <div className="grid gap-4">
                         <Field label="Workflow document" htmlFor="workflow-key" hint="Only documents that pass validation can start.">
-                            <select id="workflow-key" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={`${scope}\u0000${key}`} onChange={(event) => { const [nextScope, nextKey] = event.target.value.split('\u0000'); setScope(nextScope || 'global'); setKey(nextKey || ''); }}>
+                            <select id="workflow-key" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={`${scope}\u0000${key}`} onChange={(event) => chooseDocument(event.target.value)}>
                                 <option value={'\u0000'}>Choose a workflow…</option>
-                                {(documents.data?.documents ?? []).map((document) => <option key={`${document.scope}:${document.key}`} value={`${document.scope}\u0000${document.key}`}>{document.scope} · {document.key} v{document.version}</option>)}
+                                {workflowDocuments.map((document) => <option key={`${document.scope}:${document.key}`} value={`${document.scope}\u0000${document.key}`}>{document.scope} · {document.key} v{document.version}</option>)}
                             </select>
                         </Field>
-                        <Field label="Inputs (JSON)" htmlFor="workflow-inputs" hint="Typed inputs declared by the workflow.">
-                            <Textarea id="workflow-inputs" rows={4} value={inputs} onChange={(event) => setInputs(event.target.value)} className="font-mono text-xs" />
-                        </Field>
+                        <section className="grid gap-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <p className="text-sm font-medium">Inputs</p>
+                                {key ? (
+                                    <Button type="button" size="xs" variant="ghost" onClick={toggleRawInputs}>{rawInputs ? 'Use the form' : 'Edit as JSON'}</Button>
+                                ) : null}
+                            </div>
+                            {key && !rawInputs ? (
+                                fields.length ? fields.map((field) => {
+                                    if (field.type === 'boolean') {
+                                        return <SwitchField key={field.key} label={field.label} hint={field.description || undefined} checked={values[field.key] === true} onChange={(on) => setValues({ ...values, [field.key]: on })} />;
+                                    }
+                                    if (field.type === 'enum') {
+                                        return (
+                                            <SelectField
+                                                key={field.key}
+                                                label={field.label}
+                                                hint={field.description || (field.required ? 'Required' : undefined)}
+                                                value={typeof values[field.key] === 'string' ? values[field.key] as string : ''}
+                                                options={field.options.map((option) => ({ value: option, label: option }))}
+                                                onChange={(value) => setValues({ ...values, [field.key]: value })}
+                                            />
+                                        );
+                                    }
+                                    return (
+                                        <TextField
+                                            key={field.key}
+                                            label={field.label}
+                                            hint={field.description || (field.required ? 'Required' : field.type === 'array' || field.type === 'object' ? 'JSON value' : undefined)}
+                                            type={field.type === 'number' ? 'number' : 'text'}
+                                            value={typeof values[field.key] === 'string' ? values[field.key] as string : ''}
+                                            placeholder={field.type === 'array' ? '["a", "b"]' : field.type === 'object' ? '{"key": "value"}' : undefined}
+                                            onChange={(value) => setValues({ ...values, [field.key]: value })}
+                                        />
+                                    );
+                                }) : <p className="text-sm text-muted-foreground">This workflow declares no inputs.</p>
+                            ) : (
+                                <Field label="Inputs (JSON)" htmlFor="workflow-inputs" hint={key ? 'Escape hatch: the typed form is bypassed.' : 'Pick a workflow to get a typed form.'}>
+                                    <Textarea id="workflow-inputs" rows={4} value={inputs} onChange={(event) => setInputs(event.target.value)} className="font-mono text-xs" />
+                                </Field>
+                            )}
+                        </section>
                         <div className="grid gap-3 sm:grid-cols-2">
                             <Field label="Source platform" htmlFor="workflow-platform"><Input id="workflow-platform" value={sourcePlugin} onChange={(event) => setSourcePlugin(event.target.value)} /></Field>
                             <Field label="Repository" htmlFor="workflow-repository" hint="Required when a step starts an agent job."><Input id="workflow-repository" value={repository} onChange={(event) => setRepository(event.target.value)} placeholder="acme/shop" /></Field>
@@ -464,6 +545,42 @@ function RunDetails({ run, busy, onRetryStep, onSkipStep }: { run: RunView; busy
                     </div>
                 ) : <span className="text-muted-foreground">None declared or produced yet.</span>}
             </div>
+            <RunTimeline run={run} />
         </div>
+    );
+}
+
+interface RunEvent {
+    seq: number;
+    type: string;
+    message: string;
+    stepId: string | null;
+    at: string;
+}
+
+/** The run's own bounded event log: the same lines the runner appends, newest last. */
+function RunTimeline({ run }: { run: RunView }) {
+    const events = useQuery({ ...orpc.workflowRuns.events.queryOptions({ input: { runScope: run.runScope, runId: run.id } }), refetchInterval: 5000 });
+    const list = (events.data?.events ?? []) as RunEvent[];
+    return (
+        <section className="grid gap-2" aria-label="Run event timeline">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium">Event timeline</span>
+                <span className="text-xs text-muted-foreground">{list.length} event{list.length === 1 ? '' : 's'}{events.data?.hasMore ? ' · newest page' : ''}</span>
+            </div>
+            {events.isError ? <Notice tone="err" title="Could not load the events">{events.error.message}</Notice> : null}
+            {!list.length && !events.isLoading ? <p className="text-xs text-muted-foreground">No event recorded yet.</p> : null}
+            <ol className="grid max-h-72 gap-1 overflow-y-auto">
+                {list.map((event) => (
+                    <li key={event.seq} className="flex flex-wrap items-baseline gap-2 rounded-md border px-2 py-1.5 text-xs">
+                        <span className="font-mono text-muted-foreground">#{event.seq}</span>
+                        <span className="whitespace-nowrap text-muted-foreground">{relativeTime(event.at)}</span>
+                        <Badge variant="outline" className="font-mono font-normal">{event.type}</Badge>
+                        <span className="min-w-0 flex-1 break-words">{event.message}</span>
+                        {event.stepId ? <span className="font-mono text-muted-foreground">({event.stepId})</span> : null}
+                    </li>
+                ))}
+            </ol>
+        </section>
     );
 }

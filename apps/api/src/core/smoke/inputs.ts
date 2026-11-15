@@ -156,6 +156,8 @@ export const SAMPLES: Record<string, SampleRule> = {
             return document ? all({ kind: str(document.kind), scope: str(document.scope), key: str(document.key) }) : undefined;
         },
     },
+    'workflowRuns.events': { from: ['workflowRuns.list'], build: (b) => { const run = first(b['workflowRuns.list'], 'runs'); return run ? all({ runScope: str(run.runScope), runId: str(run.id) }) : undefined; } },
+    'workflows.validate': { from: ['documents.list'], build: (b) => { const document = first(b['documents.list'], 'documents'); return document ? all({ scope: str(document.scope), key: str(document.key) }) : undefined; } },
     'workflowRuns.get': {
         from: ['workflowRuns.list'],
         build: (b) => {
