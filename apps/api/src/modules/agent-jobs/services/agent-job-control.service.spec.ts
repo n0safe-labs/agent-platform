@@ -40,11 +40,13 @@ function createControl() {
     const jobs = {
         getJobOrThrow: vi.fn().mockResolvedValue(baseJob),
         createJob: vi.fn().mockResolvedValue({ job: { ...baseJob, id: 'job-2' }, created: true }),
+        retry: vi.fn().mockResolvedValue({ job: { ...baseJob, id: 'job-2', policySnapshot: { agentProvider: 'copilotcli' } }, created: true }),
     };
     const orchestrator = { say: vi.fn().mockResolvedValue(undefined) };
     const events = { record: vi.fn().mockResolvedValue({}) };
-    const service = new AgentJobControlService(jobsRepository as never, jobs as never, orchestrator as never, events as never);
-    return { service, jobsRepository, jobs, orchestrator, events };
+    const checkpoints = { forResume: vi.fn().mockResolvedValue({ checkpoint: { id: 'c1', step: 4 }, envelope: { step: 4 } }) };
+    const service = new AgentJobControlService(jobsRepository as never, jobs as never, orchestrator as never, events as never, checkpoints as never);
+    return { service, jobsRepository, jobs, orchestrator, events, checkpoints };
 }
 
 describe('AgentJobControlService', () => {
@@ -74,8 +76,8 @@ describe('AgentJobControlService', () => {
 
         expect(jobsRepository.patch).toHaveBeenCalledWith('job-1', { paused: true, pausedAt: expect.any(Date) });
         // The running worker is not stopped or frozen: it is only told.
-        expect(orchestrator.say).toHaveBeenCalledWith(expect.objectContaining({ toJobId: 'job-1', kind: 'hold', body: expect.stringContaining('not frozen') }), 'alice');
-        expect(events.record).toHaveBeenCalledWith('job-1', 'job.pause_requested', expect.objectContaining({ level: 'warn', message: expect.stringContaining('has not been stopped') }));
+        expect(orchestrator.say).toHaveBeenCalledWith(expect.objectContaining({ toJobId: 'job-1', kind: 'hold', body: expect.stringContaining('Start no new tool call') }), 'alice');
+        expect(events.record).toHaveBeenCalledWith('job-1', 'job.pause_requested', expect.objectContaining({ level: 'warn', message: expect.stringContaining('stops between tool calls') }));
     });
 
     it('refuses to pause a finished job', async () => {
@@ -91,7 +93,7 @@ describe('AgentJobControlService', () => {
         await service.resume('job-1', 'alice');
 
         expect(jobsRepository.patch).toHaveBeenCalledWith('job-1', { paused: false, pausedAt: null });
-        expect(events.record).toHaveBeenCalledWith('job-1', 'job.resumed', expect.objectContaining({ message: expect.stringContaining('continues'), payload: expect.objectContaining({ wasRunning: true }) }));
+        expect(events.record).toHaveBeenCalledWith('job-1', 'job.resumed', expect.objectContaining({ message: expect.stringContaining('continues its turn'), payload: expect.objectContaining({ wasRunning: true }) }));
         expect(jobsRepository.patch.mock.calls[0][1]).not.toHaveProperty('state');
     });
 
@@ -154,5 +156,38 @@ describe('AgentJobControlService', () => {
         const { service, jobs } = createControl();
         jobs.getJobOrThrow.mockResolvedValue({ ...baseJob, state: 'RUNNING' });
         await expect(service.replay('job-1', 'alice')).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('retries from a checkpoint and marks the new run as continuing from it', async () => {
+        const { service, jobs, jobsRepository, checkpoints, events } = createControl();
+        jobs.getJobOrThrow.mockResolvedValue({ ...baseJob, state: 'FAILED' });
+
+        const result = await service.retry('job-1', 'alice', { resumeFromCheckpoint: { checkpointId: 'c1' } });
+
+        expect(checkpoints.forResume).toHaveBeenCalledWith('job-1', 'c1', expect.objectContaining({ id: 'job-1' }));
+        expect(jobsRepository.patch).toHaveBeenCalledWith('job-2', {
+            policySnapshot: { agentProvider: 'copilotcli', resumeFromCheckpoint: { jobId: 'job-1', checkpointId: 'c1', step: 4 } },
+        });
+        expect(events.record).toHaveBeenCalledWith('job-2', 'job.resumed_from_checkpoint', expect.objectContaining({ payload: expect.objectContaining({ checkpointId: 'c1', step: 4 }) }));
+        expect(result.created).toBe(true);
+    });
+
+    it('replays from a checkpoint with the same provenance in the policy snapshot', async () => {
+        const { service, jobs, checkpoints } = createControl();
+        jobs.getJobOrThrow.mockResolvedValue({ ...baseJob, state: 'SUCCEEDED' });
+
+        await service.replay('job-1', 'alice', undefined, { checkpointId: 'c1' });
+
+        expect(checkpoints.forResume).toHaveBeenCalledTimes(1);
+        expect(jobs.createJob.mock.calls[0][0].policySnapshot).toMatchObject({ resumeFromCheckpoint: { jobId: 'job-1', checkpointId: 'c1', step: 4 } });
+    });
+
+    it('creates nothing when the checkpoint cannot be resumed', async () => {
+        const { service, jobs, checkpoints } = createControl();
+        jobs.getJobOrThrow.mockResolvedValue({ ...baseJob, state: 'FAILED' });
+        checkpoints.forResume.mockRejectedValue(new BadRequestException('this checkpoint is stale'));
+
+        await expect(service.retry('job-1', 'alice', { resumeFromCheckpoint: { checkpointId: 'c1' } })).rejects.toBeInstanceOf(BadRequestException);
+        expect(jobs.retry).not.toHaveBeenCalled();
     });
 });

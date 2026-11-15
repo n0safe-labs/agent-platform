@@ -1,11 +1,13 @@
 import { Inject, Injectable, Logger, forwardRef } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { EnvService } from '@/config/env/env.module';
+import { AgentHostClient } from '@/core/agent-runtime/ahp/ahp-client';
 import { AgentSessionService } from '@/core/agent-runtime/services/agent-session.service';
 import { WORKER_RUNTIME, type WorkerRuntime } from '@/core/agent-runtime/worker/worker-runtime.interface';
 import { redactSecrets, sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { AgentJobsRepository, type AgentJob } from '../repositories/agent-jobs.repository';
 import { AgentRepositoryConfigsRepository } from '../repositories/agent-repository-configs.repository';
+import { AgentCheckpointsService } from './agent-checkpoints.service';
 import { AgentJobEventsService } from './agent-job-events.service';
 import { AgentJobsService } from './agent-jobs.service';
 import { AgentPublicationService } from './agent-publication.service';
@@ -28,6 +30,8 @@ import { AgentSideEffectsService } from './agent-side-effects.service';
 import { applyOverrides, autonomyOf, subjectOf, type AutonomyMode, type SettingsOverrides } from '../utils/scoped-settings';
 import { ScopedSettingsService } from './scoped-settings.service';
 import { parseExtraHosts } from '@/core/agent-runtime/worker/extra-hosts';
+import { preflightImage } from '@/core/agent-runtime/worker/image';
+import { selectCanaryImage } from '@/core/agent-runtime/worker/image-canary';
 import { ProjectAccessService } from './project-access.service';
 import { PlatformLinksService } from './platform-links.service';
 import { mergeGrants, parseAccessRequests, stripAccessBlocks } from '../utils/access-requests';
@@ -52,6 +56,91 @@ import { renderProjectSkills } from '../utils/project-skills';
 /** How many runs a job may have before link-approved access stops re-running it on its own. */
 const MAX_AUTO_ATTEMPTS = 4;
 
+/** Where the worker writes its own durable snapshots, and how often the controller looks at the pause flag. */
+const CHECKPOINT_DIR = '/tmp/agent-checkpoints';
+const PAUSE_POLL_MS = 3000;
+
+/** The second AHP channel of a run: control commands one way, the agent's checkpoints the other. */
+const controlChannelOf = (jobId: string) => `ahp-control:/${jobId}`;
+
+interface ControlCapabilities {
+    checkpoints: boolean;
+    pause: boolean;
+}
+
+/**
+ * A worker's control channel. It is deliberately separate from the session: the session belongs to one turn, while pause
+ * and checkpoints outlive a turn, and a host that does not know them simply never advertises them.
+ */
+class WorkerControlChannel {
+    readonly channel: string;
+    capabilities: ControlCapabilities = { checkpoints: false, pause: false };
+    private client?: AgentHostClient;
+    private closed = false;
+
+    constructor(
+        private readonly options: {
+            jobId: string;
+            hostUrl: string;
+            token: string;
+            protocolVersions: string[];
+            onCheckpoint: (payload: unknown) => Promise<void> | void;
+            onControlState: (paused: boolean) => void;
+            logger: (line: string) => void;
+        },
+    ) {
+        this.channel = controlChannelOf(options.jobId);
+    }
+
+    /** Best effort: an unreachable or old host costs the run nothing. */
+    async open(): Promise<boolean> {
+        const client = new AgentHostClient({
+            url: this.options.hostUrl,
+            token: this.options.token,
+            clientId: `agent-platform-control-${this.options.jobId}`,
+            protocolVersions: this.options.protocolVersions,
+            reconnect: { enabled: true, maxAttempts: 2, baseDelayMs: 500 },
+            logger: this.options.logger,
+        });
+        client.onAction((envelope) => {
+            if (envelope.channel !== this.channel) return;
+            if (envelope.action.type === 'checkpoint') {
+                void Promise.resolve(this.options.onCheckpoint(envelope.action.checkpoint)).catch(() => undefined);
+            } else if (envelope.action.type === 'control/state') {
+                this.options.onControlState(envelope.action.paused === true);
+            }
+        });
+        // A just-started host needs a moment; anything else is a fact about this image, not an error worth failing for.
+        for (const delay of [250, 500, 1000, 2000, 4000]) {
+            try {
+                const init = (await client.connect()) as unknown as { capabilities?: Partial<ControlCapabilities> };
+                const advertised = init.capabilities ?? {};
+                this.capabilities = { checkpoints: advertised.checkpoints === true, pause: advertised.pause === true };
+                await client.subscribe(this.channel);
+                this.client = client;
+                return true;
+            } catch (error) {
+                this.options.logger(`control channel not available yet: ${sanitizeError(error)}`);
+                await new Promise((resolve) => setTimeout(resolve, delay));
+                if (this.closed) break;
+            }
+        }
+        client.close();
+        return false;
+    }
+
+    apply(paused: boolean): void {
+        if (!this.client || !this.capabilities.pause) return;
+        this.client.dispatchAction(this.channel, { type: 'chat/control', command: paused ? 'pause' : 'resume' });
+    }
+
+    close(): void {
+        this.closed = true;
+        this.client?.close();
+        this.client = undefined;
+    }
+}
+
 /** Runs the full provision -> session -> validate -> publish -> cleanup pipeline. */
 @Injectable()
 export class AgentWorkerService {
@@ -63,6 +152,7 @@ export class AgentWorkerService {
         private readonly configsRepository: AgentRepositoryConfigsRepository,
         private readonly jobs: AgentJobsService,
         private readonly events: AgentJobEventsService,
+        private readonly checkpoints: AgentCheckpointsService,
         private readonly sessions: AgentSessionService,
         private readonly publication: AgentPublicationService,
         private readonly workspace: AgentWorkspaceService,
@@ -98,6 +188,25 @@ export class AgentWorkerService {
         if (Number.isFinite(budget) && budget >= 2000) out.AGENT_CONTEXT_BUDGET_TOKENS = String(Math.min(2_000_000, budget));
         if (process.env.AGENT_SELF_CHECK === '0') out.AGENT_SELF_CHECK = '0';
         return out;
+    }
+
+    /**
+     * The conversation to continue from, when a person picked a checkpoint. The check is repeated here because the base
+     * revision can move between the request and the run; a refusal is a warning on the job, and the run starts clean.
+     */
+    private async resumePayload(job: AgentJob): Promise<string | null> {
+        const ref = job.policySnapshot?.resumeFromCheckpoint as { jobId?: unknown; checkpointId?: unknown } | undefined;
+        if (!ref || typeof ref.jobId !== 'string' || typeof ref.checkpointId !== 'string') return null;
+        try {
+            const { envelope } = await this.checkpoints.forResume(ref.jobId, ref.checkpointId, job);
+            return JSON.stringify(envelope);
+        } catch (error) {
+            await this.events.record(job.id, 'agent.resume_refused', {
+                level: 'warn',
+                message: `Not resuming from the checkpoint: ${sanitizeError(error)} The run starts from the task.`,
+            });
+            return null;
+        }
     }
 
     /** Operator-defined env vars forwarded to workers (model-access credentials only). */
@@ -184,6 +293,11 @@ export class AgentWorkerService {
             .map((value) => value.trim())
             .filter(Boolean);
 
+        // Control outlives no single turn: declared here so the cleanup below always releases it.
+        let control: WorkerControlChannel | null = null;
+        let pausePoll: ReturnType<typeof setInterval> | null = null;
+        let paused = job.paused === true;
+
         try {
             // The provider plugin says which runtime drives the job and how to reach the model.
             const providerId = this.registry.resolveProviderId(provider);
@@ -195,8 +309,40 @@ export class AgentWorkerService {
                 await this.fail(job.id, 'provider_unavailable', `AI provider "${provider}": ${sanitizeError(error)}`);
                 return;
             }
-            const image =
+            const baseImage =
                 config?.agentImage ?? (launch.runtime === 'native-agent' ? this.env.get('AGENT_WORKER_IMAGE_NATIVE') : this.env.get('AGENT_WORKER_IMAGE'));
+            // A project may roll a new tag to a share of jobs, decided by job id (a retry keeps its image).
+            const canary = selectCanaryImage(
+                job.id,
+                baseImage,
+                await this.settings.getValue<string>('worker.imageCanary', `${job.sourcePlugin}:${jobScope}`).catch(() => ''),
+            );
+            let image = baseImage;
+            let canaryReady = false;
+            if (canary) {
+                const check = await preflightImage(this.runtime, canary.image);
+                if (check.ok) {
+                    image = canary.image;
+                    canaryReady = true;
+                    await this.events.record(job.id, 'agent.worker_image', {
+                        message: `Canary worker image ${canary.image} (bucket ${canary.bucket} < ${canary.percent}%)`,
+                        payload: { image: canary.image, tag: canary.tag, percent: canary.percent, bucket: canary.bucket },
+                    });
+                } else {
+                    // A canary that is not built here never runs a job: the project keeps its normal image, and the fallback is on the job.
+                    await this.events.record(job.id, 'agent.worker_image_fallback', {
+                        level: 'warn',
+                        message: `Canary worker image ${canary.image} is not available; running ${baseImage} instead. ${check.message}`,
+                        payload: { canary: canary.image, image: baseImage },
+                    });
+                }
+            }
+            // Never start a container for an image this engine does not have: fail the job with the build hint instead.
+            const preflight = canaryReady ? { ok: true as const } : await preflightImage(this.runtime, image);
+            if (!preflight.ok) {
+                await this.fail(job.id, 'worker_image_missing', preflight.message);
+                return;
+            }
 
             // The harness is the system prompt; MCP servers add tools. Both only apply to the platform's own runtime.
             const native = launch.runtime === 'native-agent';
@@ -375,6 +521,9 @@ export class AgentWorkerService {
                       })
                 : [];
 
+            // Continuing from a checkpoint: the conversation comes back, never the files.
+            const resume = native ? await this.resumePayload(job) : null;
+
             await this.jobs.transition(
                 job.id,
                 ['SCHEDULING'],
@@ -424,6 +573,8 @@ export class AgentWorkerService {
                     ...(effort.phases.length ? { AGENT_PHASES: effort.phases.join(',') } : {}),
                     AGENT_MAX_STEPS: String(Math.min(500, Math.max(5, (harnessMaxSteps ?? config?.maxSteps ?? 60) + granted.steps))),
                     AGENT_CONTEXT_REQUESTS: '1',
+                    ...(native ? { AGENT_CHECKPOINT_DIR: CHECKPOINT_DIR } : {}),
+                    ...(resume ? { AGENT_RESUME_CHECKPOINT: resume, AGENT_RESUME: '1' } : {}),
                     ...this.loopTuningEnv(),
                     // The sharing tools: every run may remember and coordinate; comments follow the project's follow-up level.
                     AGENT_SHARED: '1',
@@ -605,6 +756,57 @@ export class AgentWorkerService {
                 message: 'Instructions sent to the agent',
                 payload: { prompt: prompt.slice(0, 20_000) },
             });
+
+            // Control runs beside the session: pause/resume one way, the agent's checkpoints the other. A host that does not
+            // advertise it costs the run nothing, and an older worker keeps running exactly as it did.
+            control = new WorkerControlChannel({
+                jobId: job.id,
+                hostUrl,
+                token: hostToken,
+                protocolVersions,
+                logger: (line) => this.logger.debug(line),
+                onCheckpoint: async (payload) => {
+                    await this.checkpoints.report(job.id, payload, { baseSha: seed.baseSha, repository: job.repositoryFullName });
+                },
+                onControlState: (value) => {
+                    if (value === paused) return;
+                    paused = value;
+                    void this.events
+                        .record(job.id, value ? 'agent.paused' : 'agent.resumed', { message: value ? 'The agent stopped between tool calls' : 'The agent continued where it stopped' })
+                        .catch(() => undefined);
+                },
+            });
+            const open = await control.open();
+            if (open && !control.capabilities.pause) {
+                await this.events.record(job.id, 'agent.pause_unsupported', {
+                    level: 'warn',
+                    message: 'This worker image cannot hold a run: a pause marks the job and asks the agent to stop between steps, it does not freeze it',
+                });
+            }
+            if (open && !control.capabilities.checkpoints) {
+                await this.events.record(job.id, 'agent.checkpoints_unsupported', {
+                    level: 'warn',
+                    message: resume
+                        ? 'This worker image does not report checkpoints: the run starts from the task, not from the checkpoint you picked'
+                        : 'This worker image does not report checkpoints, so no new ones appear for this run',
+                });
+            }
+            if (open) {
+                control.apply(paused);
+                // The job row is the durable switch; the channel only carries it to the run.
+                pausePoll = setInterval(() => {
+                    void (async () => {
+                        const fresh = await this.jobsRepository.findById(job.id).catch(() => null);
+                        if (!fresh || (fresh.paused === true) === paused) return;
+                        paused = fresh.paused === true;
+                        control?.apply(paused);
+                        await this.events.record(job.id, paused ? 'agent.paused' : 'agent.resumed', {
+                            message: paused ? 'The agent stops between tool calls' : 'The agent continues where it stopped',
+                        });
+                    })().catch(() => undefined);
+                }, PAUSE_POLL_MS);
+                pausePoll.unref?.();
+            }
 
             const result = await this.sessions.runSession({
                 hostUrl,
@@ -822,6 +1024,8 @@ export class AgentWorkerService {
         } catch (error) {
             await this.fail(job.id, classifyError(error), sanitizeError(error));
         } finally {
+            if (pausePoll) clearInterval(pausePoll);
+            control?.close();
             await this.sideEffects.finished(job).catch(() => undefined);
             await this.costs.recordForJob((await this.jobsRepository.findById(job.id).catch(() => null)) ?? job).catch(() => undefined);
             await this.cleanup(job.id);

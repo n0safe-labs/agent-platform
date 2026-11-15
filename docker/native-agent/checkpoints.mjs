@@ -99,6 +99,31 @@ export function validateCheckpoint(value) {
     return { valid: true };
 }
 
+/** What a person reads in the checkpoint list: the last thing the agent said, or where the run was. */
+export function checkpointSummary(checkpoint) {
+    const messages = Array.isArray(checkpoint?.messages) ? checkpoint.messages : [];
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+        const message = messages[index];
+        if (message?.role === 'assistant' && typeof message.content === 'string' && message.content.trim()) return clip(message.content.trim(), 2000);
+    }
+    return clip(checkpoint?.phase ?? '', 2000);
+}
+
+/**
+ * The compact form the controller stores: where the run got to, what it had changed, and the conversation a resume
+ * continues from. Already redacted by the store; the controller re-checks and bounds it again.
+ */
+export function checkpointReport(checkpoint) {
+    return {
+        version: CHECKPOINT_VERSION,
+        step: checkpoint.step,
+        summary: checkpointSummary(checkpoint),
+        changed: Array.isArray(checkpoint.changed) ? checkpoint.changed.slice(0, 200) : [],
+        messages: Array.isArray(checkpoint.messages) ? checkpoint.messages : [],
+        used: checkpoint.used ?? {},
+    };
+}
+
 /**
  * The state to continue from: a dangling assistant tool-call message (checkpointed right after a model call, before its
  * tools ran) is dropped so that step is asked again; a complete batch resumes at the next step.

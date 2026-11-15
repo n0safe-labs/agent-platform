@@ -18,6 +18,7 @@ import { Cassette } from './cassette.mjs';
 import { readHardeningConfig } from './lifecycle.mjs';
 import { readTaskContract } from './task-contract.mjs';
 import { SteeringQueue } from './steering.mjs';
+import { CheckpointStore, checkpointReport, validateCheckpoint } from './checkpoints.mjs';
 
 const MODEL_API_RESOURCE = 'urn:agent-platform:model-api';
 const WORKSPACE = process.env.AGENT_WORKSPACE || '/workspace';
@@ -63,6 +64,57 @@ const cassette = hardening.cassetteFile
     : null;
 // The connection token must not be inherited by anything the agent runs.
 delete process.env.AHP_TOKEN;
+
+// A checkpoint the controller picked for this run: it is already redacted, and the loop reads it back exactly like its own.
+// An unusable one is ignored here (the controller has already said why on the job): a run never starts from half a snapshot.
+const resumeStep = await seedCheckpoint();
+delete process.env.AGENT_RESUME_CHECKPOINT;
+async function seedCheckpoint() {
+    const raw = process.env.AGENT_RESUME_CHECKPOINT;
+    if (!raw || !hardening.checkpointDir) return 0;
+    try {
+        const parsed = JSON.parse(raw);
+        if (!validateCheckpoint(parsed).valid) return 0;
+        await new CheckpointStore(hardening.checkpointDir).save(parsed);
+        return parsed.step;
+    } catch {
+        return 0;
+    }
+}
+
+// Pause holds the run between tool calls; the controller subscribes to this channel and reads the checkpoints it carries.
+const control = { paused: false, waiters: [], channels: new Map() };
+let controlSeq = 0;
+function controlPush(action) {
+    for (const [channel, sockets] of control.channels) {
+        for (const socket of sockets) {
+            if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ method: 'action', params: { channel, action, serverSeq: ++controlSeq } }));
+        }
+    }
+}
+function setPaused(paused) {
+    if (control.paused === paused) return;
+    control.paused = paused;
+    if (!paused) for (const wake of control.waiters.splice(0)) wake();
+    controlPush({ type: 'control/state', paused });
+}
+const waitWhilePaused = () => (control.paused ? new Promise((resolve) => control.waiters.push(resolve)) : Promise.resolve());
+/** A tool call is the safe place to stop: the model's batch waits here until someone resumes the job. */
+const withPauseGate = (base) => ({ ...base, async call(name, args) { await waitWhilePaused(); return base.call(name, args); } });
+
+// Every checkpoint the loop writes is reported once, compacted and already redacted (no key, token or password in it).
+if (hardening.checkpointDir) {
+    let lastReported = resumeStep;
+    const reporter = setInterval(() => {
+        void (async () => {
+            const checkpoint = await new CheckpointStore(hardening.checkpointDir).load().catch(() => null);
+            if (!checkpoint || checkpoint.step <= lastReported) return;
+            lastReported = checkpoint.step;
+            controlPush({ type: 'checkpoint', checkpoint: checkpointReport(checkpoint) });
+        })();
+    }, 1500);
+    reporter.unref?.();
+}
 
 if (!token) fatal('AHP_TOKEN is required');
 if (!model || !baseUrl) fatal('AGENT_MODEL and AGENT_MODEL_BASE_URL are required');
@@ -130,9 +182,19 @@ wss.on('connection', (socket) => {
     const push = (channel, action) => send({ method: 'action', params: { channel, action, serverSeq: ++serverSeq } });
     const sessions = new Map();
     const steering = new SteeringQueue({ file: hardening.steeringFile, items: hardening.steeringItems });
+    // A resumed run inherits the conversation, not the files: say so once, before the model trusts its own earlier edits.
+    if (resumeStep) {
+        steering.push(
+            `This run resumed from a checkpoint taken at step ${resumeStep}. The checkout was seeded again from the base revision: file changes made after that point are NOT restored. Re-read a file before relying on an earlier edit, and redo any edit the working tree does not show.`,
+            { source: 'platform' },
+        );
+    }
     let running = null;
 
-    socket.on('close', () => running?.abort());
+    socket.on('close', () => {
+        for (const sockets of control.channels.values()) sockets.delete(socket);
+        running?.abort();
+    });
 
     socket.on('message', (raw) => {
         let message;
@@ -143,7 +205,7 @@ wss.on('connection', (socket) => {
         }
         const { id, method, params } = message;
 
-        if (method === 'initialize') return reply(id, { protocolVersion: '1.0.0', serverSeq, snapshots: [] });
+        if (method === 'initialize') return reply(id, { protocolVersion: '1.0.0', serverSeq, snapshots: [], capabilities: { checkpoints: true, pause: true } });
 
         if (method === 'authenticate') {
             if (params?.resource === MODEL_API_RESOURCE && typeof params.token === 'string') {
@@ -167,6 +229,13 @@ wss.on('connection', (socket) => {
                 setTimeout(() => push(channel, { type: 'session/ready', state: { defaultChat: chatUri, chats: [{ resource: chatUri }] } }), 20);
                 return;
             }
+            // The controller's control channel: it hears the checkpoints and sends pause/resume.
+            if (channel.startsWith('ahp-control')) {
+                const sockets = control.channels.get(channel) ?? new Set();
+                sockets.add(socket);
+                control.channels.set(channel, sockets);
+                return reply(id, { snapshot: { resource: channel, state: { paused: control.paused }, fromSeq: controlSeq } });
+            }
             return reply(id, { snapshot: { resource: channel, state: {}, fromSeq: serverSeq } });
         }
 
@@ -182,6 +251,14 @@ wss.on('connection', (socket) => {
             const accepted = steering.push(text, { source: action.source === 'user' ? 'user' : 'ahp' });
             if (accepted) push(channel, { type: 'chat/notice', notice: { kind: 'steering_queued', text: text.slice(0, 300), source: 'ahp' } });
             return reply(id, accepted ? { accepted: true } : { accepted: false, reason: 'empty instruction or steering queue full' });
+        }
+
+        if (method === 'dispatchAction' && params?.action?.type === 'chat/control') {
+            const { action } = params;
+            const command = String(action.command ?? '');
+            if (command !== 'pause' && command !== 'resume') return fail(id, `Unknown control command "${command}"`);
+            setPaused(command === 'pause');
+            return reply(id, { paused: control.paused });
         }
 
         if (method === 'dispatchAction' && params?.action?.type === 'chat/turnStarted') {
@@ -240,7 +317,7 @@ wss.on('connection', (socket) => {
                             ...common,
                             system: await systemForRun(),
                             prompt: text,
-                            tools,
+                            tools: withPauseGate(tools),
                             contextBudgetTokens,
                             selfCheck,
                             ...(taskContract ? { contract: taskContract } : {}),

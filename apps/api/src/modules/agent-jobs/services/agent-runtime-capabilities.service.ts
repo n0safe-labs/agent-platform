@@ -42,7 +42,6 @@ export class AgentRuntimeCapabilitiesService {
         }
         off('browser', `No browser automation is configured; web fetching is ${webMode === 'off' ? 'off' : `limited by AGENT_WEB_MODE=${webMode}`}`);
         off('lsp', 'No language server is attached to workers');
-        off('checkpoints', 'Checkpoint metadata can be stored, but the worker does not write or restore file state yet; replay starts from the task');
         off('canary', 'No canary or staged rollout of workers');
         off('warmPool', 'No pre-warmed worker pool');
         off('draining', 'Workers are stopped one by one; the runtime has no draining mode');
@@ -59,7 +58,8 @@ export class AgentRuntimeCapabilitiesService {
             mcp: real,
             steering: true,
             pause: true,
-            checkpoints: false,
+            // A native worker writes snapshots and can hold a run; providers driven by their own host cannot.
+            checkpoints: real,
             canary: false,
             warmPool: false,
             draining: false,

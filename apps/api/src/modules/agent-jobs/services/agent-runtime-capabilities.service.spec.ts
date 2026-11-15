@@ -23,7 +23,7 @@ describe('AgentRuntimeCapabilitiesService', () => {
             pause: true,
             browser: false,
             lsp: false,
-            checkpoints: false,
+            checkpoints: true,
             canary: false,
             warmPool: false,
             draining: false,
@@ -32,7 +32,7 @@ describe('AgentRuntimeCapabilitiesService', () => {
             deterministicClock: false,
         });
         expect(caps.unavailable.browser).toBeTruthy();
-        expect(caps.unavailable.checkpoints).toContain('does not write or restore');
+        expect(caps.unavailable.checkpoints).toBeUndefined();
     });
 
     it('reports no worker features for the fake runtime', async () => {

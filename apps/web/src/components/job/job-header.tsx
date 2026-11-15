@@ -11,6 +11,7 @@ import { deriveEffort, headerChips, stepProgress } from '@/lib/job-view';
 import { duration, ROLE_LABEL, stateMeta, TERMINAL_STATES, TRIGGER_LABEL } from '@/lib/format';
 import { changeTotals, type JobEvent, type Session } from '@/lib/session';
 import { cn } from '@/lib/utils';
+import { LastCheckpoint } from './checkpoints';
 import { useRepoConfig } from './use-repo-config';
 
 function Meta({ icon, title, children, tone }: { icon: ReactNode; title?: string; children: ReactNode; tone?: 'err' }) {
@@ -135,6 +136,7 @@ export function JobHeader({ job, parent, session, events, sessionLive, subAgents
                     )
                 ) : null}
                 {split ? <span className="text-muted-foreground">code in <strong className="font-medium text-foreground">{job.codePlugin}: {job.repositoryFullName}</strong></span> : null}
+                <LastCheckpoint jobId={job.id} live={live} />
             </div>
 
             <StepBar {...steps} />

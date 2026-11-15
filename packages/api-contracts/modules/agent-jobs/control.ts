@@ -26,7 +26,7 @@ export const agentJobPauseContract = oc
     .route({
         method: 'POST',
         path: '/pause',
-        summary: 'Pause a job: a queued job is not claimed; a running agent is only asked to stop safely',
+        summary: 'Pause a job: a queued job is not claimed; a running agent stops between tool calls',
     })
     .input(agentJobPauseInput)
     .output(z.object({ job: agentJobDetailSchema }));
@@ -35,10 +35,15 @@ export const agentJobResumeContract = oc
     .route({
         method: 'POST',
         path: '/resume',
-        summary: 'Clear a pause (a running job keeps running; nothing is re-queued behind its back)',
+        summary: 'Clear a pause (a paused agent continues its turn; a queued job is claimable again)',
     })
     .input(z.object({ jobId: z.string().uuid() }))
     .output(z.object({ job: agentJobDetailSchema }));
+
+/** Continue a finished run from one of its stored checkpoints; the earlier conversation comes back, files do not. */
+export const agentJobResumeFromCheckpointSchema = z.object({
+    checkpointId: z.string().uuid(),
+});
 
 export const agentJobSteerInput = z.object({
     jobId: z.string().uuid(),
@@ -60,6 +65,8 @@ export const agentJobReplayInput = z.object({
     jobId: z.string().uuid(),
     /** Extra instruction for the new run. */
     note: z.string().trim().max(4000).optional(),
+    /** Continue from a stored checkpoint of this job instead of starting from the task again. */
+    resumeFromCheckpoint: agentJobResumeFromCheckpointSchema.optional(),
 });
 
 export const agentJobReplayOutput = z.object({

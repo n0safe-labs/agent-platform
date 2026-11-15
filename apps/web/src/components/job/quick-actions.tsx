@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { DownloadIcon, ExternalLinkIcon, EllipsisIcon, FileJsonIcon, HistoryIcon, KeyboardIcon, LinkIcon, MessageSquareTextIcon, ChevronsDownUpIcon, ChevronsUpDownIcon, ListOrderedIcon, PauseIcon, PlayIcon, RotateCcwIcon, SparklesIcon, SquareIcon, TicketIcon, GitPullRequestIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@n0safe-labs/ui/components/shadcn/dropdown-menu';
@@ -55,7 +55,10 @@ export function QuickActions({ job, session, canWrite, controller, tellOpen, onT
         void invalidateRouters(queryClient, 'agentJobs');
     };
     const cancel = useMutation(orpc.agentJobs.cancel.mutationOptions({ onSuccess: () => { toast.success('Cancelling…'); refresh(); }, onError: (error) => toast.error(error.message) }));
-    const pause = useMutation(orpc.agentJobs.pause.mutationOptions({ onSuccess: () => { toast.success(job.state === 'QUEUED' ? 'Paused before it starts' : 'Pause requested — the agent is told to stop safely'); refresh(); }, onError: (error) => toast.error(error.message) }));
+    // Only offered when the running worker can hold a run; a paused-or-not flag without that is just a note.
+    const capabilities = useQuery({ ...orpc.agentJobs.runtimeCapabilities.queryOptions({ input: {} }), staleTime: 60_000, retry: false });
+    const canPause = capabilities.data?.pause !== false;
+    const pause = useMutation(orpc.agentJobs.pause.mutationOptions({ onSuccess: () => { toast.success(job.state === 'QUEUED' ? 'Paused before it starts' : 'Pause requested — the agent stops between tool calls'); refresh(); }, onError: (error) => toast.error(error.message) }));
     const resume = useMutation(orpc.agentJobs.resume.mutationOptions({ onSuccess: () => { toast.success('Resumed'); refresh(); }, onError: (error) => toast.error(error.message) }));
     const priority = useMutation(orpc.agentJobs.setPriority.mutationOptions({ onSuccess: (_data, variables) => { toast.success(`Priority set to ${variables.priority}`); refresh(); }, onError: (error) => toast.error(error.message) }));
     const replay = useMutation(orpc.agentJobs.replay.mutationOptions({ onSuccess: ({ job: next, created }) => { toast.success(created ? 'Replay queued' : 'The same replay is already queued'); void navigate({ to: '/jobs/$jobId', params: { jobId: next.id } }); }, onError: (error) => toast.error(error.message) }));
@@ -134,15 +137,15 @@ export function QuickActions({ job, session, canWrite, controller, tellOpen, onT
                     <DropdownMenuItem onSelect={() => controller.expandAll(true)}><ChevronsUpDownIcon />Expand all tool details</DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => controller.expandAll(false)}><ChevronsDownUpIcon />Collapse all tool details</DropdownMenuItem>
                     <DropdownMenuSeparator />
-                    {!finished ? (
+                    {!finished && canPause ? (
                         job.paused ? (
                             <DropdownMenuItem onSelect={() => resume.mutate({ jobId: job.id })} disabled={!canWrite || resume.isPending}><PlayIcon />Resume this job</DropdownMenuItem>
                         ) : (
-                            <DropdownMenuItem onSelect={() => pause.mutate({ jobId: job.id })} disabled={!canWrite || pause.isPending}><PauseIcon />Pause after the current step</DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => pause.mutate({ jobId: job.id })} disabled={!canWrite || pause.isPending}><PauseIcon />Pause between tool calls</DropdownMenuItem>
                         )
-                    ) : (
+                    ) : finished ? (
                         <DropdownMenuItem onSelect={() => replay.mutate({ jobId: job.id })} disabled={!canWrite || replay.isPending}><HistoryIcon />Replay from the same task</DropdownMenuItem>
-                    )}
+                    ) : null}
                     <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Scheduling priority</DropdownMenuLabel>
                     {[{ value: 10, label: 'High' }, { value: 0, label: 'Normal' }, { value: -10, label: 'Low' }].map((entry) => (
                         <DropdownMenuItem key={entry.value} onSelect={() => priority.mutate({ jobId: job.id, priority: entry.value })} disabled={!canWrite || priority.isPending || currentPriority === entry.value}>

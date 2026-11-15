@@ -281,7 +281,11 @@ export class AgentJobsController {
     @Implement(agentJobsContract.retry)
     retry() {
         return implement(agentJobsContract.retry).handler(async ({ input }) => {
-            const { job } = await this.jobsService.retry(input.jobId, actorLabel(), { note: input.note, autonomy: input.autonomy });
+            const { job } = await this.control.retry(input.jobId, actorLabel(), {
+                note: input.note,
+                autonomy: input.autonomy,
+                resumeFromCheckpoint: input.resumeFromCheckpoint,
+            });
             return { job: adaptAgentJob(job, this.refOf) };
         });
     }
@@ -329,7 +333,7 @@ export class AgentJobsController {
     @Implement(agentJobsContract.replay)
     replay() {
         return implement(agentJobsContract.replay).handler(async ({ input }) => {
-            const { job, created } = await this.control.replay(input.jobId, actorLabel(), input.note);
+            const { job, created } = await this.control.replay(input.jobId, actorLabel(), input.note, input.resumeFromCheckpoint);
             return { job: adaptAgentJob(job, this.refOf), created };
         });
     }
@@ -340,13 +344,20 @@ export class AgentJobsController {
             await this.jobsService.getJobOrThrow(input.jobId);
             const rows = await this.checkpoints.list(input.jobId);
             return {
-                checkpoints: rows.map((row) => ({
-                    id: row.id,
-                    jobId: row.jobId,
-                    step: row.step,
-                    state: row.state,
-                    createdAt: new Date(row.createdAt).toISOString(),
-                })),
+                checkpoints: rows.map((row) => {
+                    const state = row.state ?? {};
+                    const summary = typeof state.summary === 'string' && state.summary.trim() ? state.summary : undefined;
+                    const changed = Array.isArray(state.changed) ? state.changed.filter((entry): entry is string => typeof entry === 'string').slice(0, 200) : [];
+                    return {
+                        id: row.id,
+                        jobId: row.jobId,
+                        step: row.step,
+                        state,
+                        ...(summary ? { summary } : {}),
+                        ...(changed.length ? { changedFiles: changed } : {}),
+                        createdAt: new Date(row.createdAt).toISOString(),
+                    };
+                }),
             };
         });
     }

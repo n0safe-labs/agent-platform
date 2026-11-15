@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
+import { AgentCheckpointsService } from './agent-checkpoints.service';
 import { AgentJobEventsService } from './agent-job-events.service';
 import { AgentJobsService, type CreateAgentJobInput } from './agent-jobs.service';
 import { OrchestratorService } from './orchestrator.service';
@@ -10,9 +11,14 @@ import type { AgentRole } from '../utils/roles';
 /** A task can only be replayed this many times; a replay is a new run, not an infinite loop. */
 export const MAX_REPLAYS_PER_JOB = 5;
 
+/** What a run continues from when a person picks one of its checkpoints. */
+export interface ResumeSelection {
+    checkpointId: string;
+}
+
 /**
- * Person-driven control of a job: priority, pause/resume, steering and replay. Nothing here pretends a running agent
- * stopped: a pause on a live job is a coordination note, and a replay starts from the task, never from old files.
+ * Person-driven control of a job: priority, pause/resume, steering, replay and continuing from a checkpoint. Nothing here
+ * pretends a checkpoint is a filesystem snapshot: only the conversation comes back, and the checkout is seeded again.
  */
 @Injectable()
 export class AgentJobControlService {
@@ -21,6 +27,7 @@ export class AgentJobControlService {
         private readonly jobs: AgentJobsService,
         private readonly orchestrator: OrchestratorService,
         private readonly events: AgentJobEventsService,
+        private readonly checkpoints: AgentCheckpointsService,
     ) {}
 
     async setPriority(jobId: string, priority: number, actor: string): Promise<AgentJob> {
@@ -45,19 +52,19 @@ export class AgentJobControlService {
 
         const note = reason?.trim() ? ` Reason: ${reason.trim()}` : '';
         if ((WORKER_STATES as readonly string[]).includes(job.state)) {
-            // A live worker is NOT frozen or stopped: tell the agent, record that this is only a request.
+            // The worker holds the running turn between tool calls; the container and the checkout stay exactly as they are.
             await this.orchestrator.say(
                 {
                     toJobId: job.id,
                     scope: projectScope(job),
                     kind: 'hold',
-                    body: `Pause requested by ${actor}. Finish the current step and stop safely; the files are not frozen and the process was not killed.${note}`,
+                    body: `Pause requested by ${actor}. Start no new tool call until someone resumes this run.${note}`,
                 },
                 actor,
             );
             await this.events.record(jobId, 'job.pause_requested', {
                 level: 'warn',
-                message: `Pause requested by ${actor}: the agent was notified and has not been stopped`,
+                message: `Pause requested by ${actor}: the worker stops between tool calls, and a worker that cannot pause carries on`,
                 payload: { actor, reason: reason ?? null, state: job.state, running: true },
             });
         } else if (job.state === 'QUEUED') {
@@ -84,7 +91,7 @@ export class AgentJobControlService {
         // Only a job that was not actually running can be queued again; the others keep their worker and state.
         const running = (WORKER_STATES as readonly string[]).includes(job.state);
         const message = running
-            ? `Resumed by ${actor}: the running agent continues, it is not restarted or re-queued`
+            ? `Resumed by ${actor}: the agent continues its turn where it stopped; it is not restarted or re-queued`
             : job.state === 'QUEUED'
               ? `Resumed by ${actor}: the queued job is claimable again`
               : `Resumed by ${actor}: the job keeps its current state (${job.state})`;
@@ -110,17 +117,39 @@ export class AgentJobControlService {
         return job;
     }
 
-    async replay(jobId: string, actor: string, note?: string): Promise<{ job: AgentJob; created: boolean }> {
+    /**
+     * Retry a finished job as a new run. With a checkpoint, the new run continues that conversation instead of starting
+     * from the task; the checkout is seeded again, so files the old run changed are not restored.
+     */
+    async retry(
+        jobId: string,
+        actor: string,
+        options: { note?: string; autonomy?: 'interactive' | 'autonomous'; resumeFromCheckpoint?: ResumeSelection } = {},
+    ): Promise<{ job: AgentJob; created: boolean }> {
+        const job = await this.jobs.getJobOrThrow(jobId);
+        // Refuse a stale or foreign checkpoint before a new job exists, so nothing is created to throw away.
+        const resume = options.resumeFromCheckpoint ? await this.checkpoints.forResume(job.id, options.resumeFromCheckpoint.checkpointId, job) : null;
+        const { job: created, created: isNew } = await this.jobs.retry(jobId, actor, { note: options.note, autonomy: options.autonomy });
+        if (!isNew || !resume) return { job: created, created: isNew };
+        return { job: await this.attachResume(created, job, resume.checkpoint.id, resume.checkpoint.step), created: isNew };
+    }
+
+    async replay(jobId: string, actor: string, note?: string, resumeFromCheckpoint?: ResumeSelection): Promise<{ job: AgentJob; created: boolean }> {
         const job = await this.jobs.getJobOrThrow(jobId);
         if (!isTerminal(job.state)) throw new BadRequestException('Only finished jobs can be replayed');
         const replays = await this.jobsRepository.countReplays(job.id);
         if (replays >= MAX_REPLAYS_PER_JOB) {
             throw new BadRequestException(`This job was already replayed ${MAX_REPLAYS_PER_JOB} times; start a new job instead`);
         }
+        const resume = resumeFromCheckpoint ? await this.checkpoints.forResume(job.id, resumeFromCheckpoint.checkpointId, job) : null;
 
         const feedback = note?.trim().slice(0, 4000) ?? '';
         // A replay is a new run from the SAME task and policy snapshot. Old files are not restored.
-        const policySnapshot = { ...(job.policySnapshot ?? {}), replayedFromJobId: job.id };
+        const policySnapshot = {
+            ...(job.policySnapshot ?? {}),
+            replayedFromJobId: job.id,
+            ...(resume ? { resumeFromCheckpoint: { jobId: job.id, checkpointId: resume.checkpoint.id, step: resume.checkpoint.step } } : {}),
+        };
         const target = { ...(job.target ?? {}), replayedFromJobId: job.id };
         const { job: created, created: isNew } = await this.jobs.createJob({
             repositoryFullName: job.repositoryFullName,
@@ -151,10 +180,24 @@ export class AgentJobControlService {
         });
         if (isNew) {
             await this.events.record(jobId, 'job.replayed', {
-                message: `Replayed from the task as ${created.id}; no filesystem state was restored`,
-                payload: { actor, replayJobId: created.id, replayedFromJobId: job.id, note: Boolean(feedback) },
+                message: resume
+                    ? `Replayed as ${created.id} from checkpoint ${resume.checkpoint.step}; the conversation comes back, the files do not`
+                    : `Replayed from the task as ${created.id}; no filesystem state was restored`,
+                payload: { actor, replayJobId: created.id, replayedFromJobId: job.id, note: Boolean(feedback), resumeFromCheckpoint: resume ? resume.checkpoint.id : null },
             });
         }
         return { job: created, created: isNew };
+    }
+
+    /** Mark the new run as continuing from a checkpoint; the worker reads it before the session starts. */
+    private async attachResume(created: AgentJob, source: AgentJob, checkpointId: string, step: number): Promise<AgentJob> {
+        const patched = await this.jobsRepository.patch(created.id, {
+            policySnapshot: { ...(created.policySnapshot ?? {}), resumeFromCheckpoint: { jobId: source.id, checkpointId, step } },
+        });
+        await this.events.record(created.id, 'job.resumed_from_checkpoint', {
+            message: `Continues from checkpoint ${step} of ${source.id}; the checkout is seeded again, so files the earlier run changed are not restored`,
+            payload: { jobId: created.id, checkpointId, step, fromJobId: source.id },
+        });
+        return patched ?? created;
     }
 }
