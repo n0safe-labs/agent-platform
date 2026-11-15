@@ -4,13 +4,22 @@ import type { AgentJob } from '@/config/drizzle/schema';
 import { EnvService } from '@/config/env/env.module';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { KnowledgeService } from '@/modules/knowledge/knowledge.service';
+import type { AgentRole } from '../agent-jobs/utils/roles';
+import { ApprovalPolicy } from '../tool-gateway/approval';
+import { AuditLedger } from '../tool-gateway/audit';
+import { ToolResultCache } from '../tool-gateway/cache';
+import { CapabilityBroker } from '../tool-gateway/capability';
+import { ToolGateway } from '../tool-gateway/gateway';
+import { HeartbeatMonitor } from '../tool-gateway/heartbeat';
+import { ToolRateLimiter } from '../tool-gateway/rate-limit';
 import { projectOf, type JobLike } from './access';
 import { ExtensionEventsService } from './extension-events.service';
 import { ExtensionsRepository } from './extensions.repository';
 import { ExtensionsService } from './extensions.service';
 import { CallRateLimiter, dispatchMcp, type McpDeps, type McpHttpResult, type McpTool } from './mcp-dispatch';
+import { callPlatformTool, isPlatformTool, KNOWLEDGE_TOOLS, platformCatalog, PLATFORM_RATE_LIMITS, type AuditNotice } from './platform-mcp-gateway';
 import { secretFrom, signPlatformToken, verifyPlatformToken } from './platform-token';
-import { JobCounters, runPlatformTool, type ToolJob, type ToolPorts, type SourceInfo } from './platform-mcp-tools';
+import { JobCounters, runPlatformTool, type ToolJob, type ToolPorts, type SourceInfo, type ToolResult } from './platform-mcp-tools';
 import { followUpOf, toMcpTool, toolboxFor, type ToolboxContext } from './platform-mcp-toolbox';
 import { UsageService } from './usage.service';
 import { cap } from './util';
@@ -27,23 +36,6 @@ export interface PlatformJob extends JobLike {
     state: string;
 }
 
-const KNOWLEDGE_TOOLS: McpTool[] = [
-    {
-        name: 'knowledge_search',
-        description: 'Search the knowledge sources (documentation, runbooks, wikis) available to this project. Returns titles, links and snippets.',
-        inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'What to look for' }, limit: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum results (default 5)' } }, required: ['query'], additionalProperties: false },
-    },
-    {
-        name: 'knowledge_read',
-        description: 'Read one document found with knowledge_search, by its uri (or docId).',
-        inputSchema: {
-            type: 'object',
-            properties: { uri: { type: 'string' }, docId: { type: 'string' }, source: { type: 'string', description: 'Source id, when known' }, max_chars: { type: 'integer', minimum: 200, maximum: 12000 } },
-            additionalProperties: false,
-        },
-    },
-];
-
 /** The MCP server workers use to reach platform features: knowledge, and the tools of extensions the job may use. */
 @Injectable()
 export class PlatformMcpService {
@@ -51,6 +43,9 @@ export class PlatformMcpService {
     private readonly secret: Buffer;
     private readonly limiter = new CallRateLimiter();
     private readonly counters = new JobCounters();
+    private readonly audit = new AuditLedger({ maxRecords: 5_000 });
+    private readonly cache = new ToolResultCache({ ttlMs: 30_000, maxEntries: 500 });
+    private readonly gateway: ToolGateway;
 
     constructor(
         private readonly env: EnvService,
@@ -62,6 +57,18 @@ export class PlatformMcpService {
         private readonly moduleRef: ModuleRef,
     ) {
         this.secret = secretFrom(this.env.get('AGENT_ENCRYPTION_KEY'), 'platform-mcp-token');
+        this.gateway = new ToolGateway({
+            catalog: platformCatalog(),
+            approval: new ApprovalPolicy([], { defaultDecision: 'allow' }),
+            rateLimiter: new ToolRateLimiter(PLATFORM_RATE_LIMITS),
+            // The MCP endpoint already authenticated the job with its signed token; a second scoped token would
+            // check the same caller twice.
+            capabilities: new CapabilityBroker(secretFrom(this.env.get('AGENT_ENCRYPTION_KEY'), 'platform-mcp-gateway').toString('hex')),
+            audit: this.audit,
+            cache: this.cache,
+            heartbeat: new HeartbeatMonitor(),
+            requireToken: false,
+        });
     }
 
     /** The MCP server entry to hand a job's worker. The token is only good for this job, for 24 hours. */
@@ -99,10 +106,9 @@ export class PlatformMcpService {
             },
             callTool: async (name, args) => {
                 try {
-                    if (name === 'knowledge_search') return await this.search(job, args);
-                    if (name === 'knowledge_read') return await this.read(job, args);
-                    const own = await this.runToolbox(job, name, args);
-                    if (own) return own;
+                    if (isPlatformTool(name)) return await this.invoke(job, name, args);
+                    // Extension tools keep their own permission model (manifest `readOnly`, per-extension grants, call
+                    // stats) and their own input schemas; the gateway covers the platform's own tools only.
                     const split = name.indexOf('__');
                     if (split > 0) {
                         const pluginId = name.slice(0, split);
@@ -120,7 +126,7 @@ export class PlatformMcpService {
         };
     }
 
-    private async search(job: PlatformJob, args: Record<string, unknown>) {
+    private async search(job: PlatformJob, args: Record<string, unknown>): Promise<ToolResult> {
         const query = typeof args.query === 'string' ? args.query.trim().slice(0, 500) : '';
         if (!query) return { content: 'query is required', isError: true };
         const limit = Math.min(10, Math.max(1, Number.isFinite(Number(args.limit)) ? Math.floor(Number(args.limit)) : 5));
@@ -131,7 +137,7 @@ export class PlatformMcpService {
         return { content: cap(`${UNTRUSTED_NOTICE}\n${lines.join('\n')}`, RESULT_MAX_CHARS), isError: false };
     }
 
-    private async read(job: PlatformJob, args: Record<string, unknown>) {
+    private async read(job: PlatformJob, args: Record<string, unknown>): Promise<ToolResult> {
         const uri = typeof args.uri === 'string' ? args.uri : undefined;
         const docId = typeof args.docId === 'string' ? args.docId : undefined;
         if (!uri && !docId) return { content: 'uri or docId is required', isError: true };
@@ -141,6 +147,49 @@ export class PlatformMcpService {
         if (!doc) return { content: 'Document not found', isError: true };
         const header = `${doc.title} (${doc.sourceName})${doc.url ? `\n${doc.url}` : ''}${doc.truncated ? '\n[truncated]' : ''}`;
         return { content: cap(`${UNTRUSTED_NOTICE}\n${header}\n\n${doc.body}`, RESULT_MAX_CHARS + 500), isError: false };
+    }
+
+    // ---------------------------------------------------------------- the gateway
+    /** Every platform tool call goes through the tool gateway: validation, policy, rate limit, cache, timeout, audit. */
+    private async invoke(job: PlatformJob, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+        const full = await this.fullJob(job).catch(() => null);
+        if (!full) return { content: 'The job no longer exists', isError: true };
+        const toolJob = toolJobOf(full);
+        return await callPlatformTool(
+            { gateway: this.gateway, audit: this.audit, sink: (notice) => this.recordToolAudit(full, notice) },
+            { job: toolJob, projectId: projectOf(full), role: full.role as AgentRole, tool: name, args },
+            async () => await this.runTool(full, name, args),
+        );
+    }
+
+    private async runTool(job: AgentJob, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+        if (name === 'knowledge_search') return await this.search(job, args);
+        if (name === 'knowledge_read') return await this.read(job, args);
+        return (await this.runToolbox(job, name, args)) ?? { content: `Unknown tool "${name}"`, isError: true };
+    }
+
+    /** The gateway's audit entry: bounded, redacted, and a counted use of `tool_audit`. Never changes the tool result. */
+    private async recordToolAudit(job: AgentJob, notice: AuditNotice): Promise<void> {
+        const outcome = `${notice.tool}:${notice.outcome}${notice.reason ? `: ${notice.reason}` : ''}`;
+        await this.usage.record('tool_audit', job, cap(outcome, 120));
+        try {
+            const events = await this.lazy(() => import('../agent-jobs/services/agent-job-events.service').then((m) => m.AgentJobEventsService));
+            await events.record(job.id, 'agent.tool_audit', {
+                level: notice.outcome === 'denied' || notice.outcome === 'error' ? 'warn' : 'info',
+                message: cap(outcome, 300),
+                payload: {
+                    seq: notice.seq,
+                    tool: notice.tool,
+                    outcome: notice.outcome,
+                    ...(notice.ledger ? { ledger: notice.ledger } : {}),
+                    ...(notice.stage ? { stage: notice.stage } : {}),
+                    ...(notice.durationMs !== undefined ? { durationMs: notice.durationMs } : {}),
+                    preview: notice.preview,
+                },
+            });
+        } catch (error) {
+            this.logger.warn(`Could not record the audit of "${notice.tool}": ${sanitizeError(error)}`);
+        }
     }
 
     // ---------------------------------------------------------------- the toolbox (knowledge writes, memory, environments, tickets)
@@ -161,12 +210,9 @@ export class PlatformMcpService {
         return { role: job.role, followUp: full ? followUpOf(full) : 'status', tickets };
     }
 
-    private async runToolbox(job: PlatformJob, name: string, args: Record<string, unknown>) {
-        const full = await this.fullJob(job);
-        if (!full) return { content: 'The job no longer exists', isError: true };
+    private async runToolbox(job: AgentJob, name: string, args: Record<string, unknown>) {
         const context = await this.contextFor(job);
-        const toolJob: ToolJob = { id: full.id, role: full.role, sourcePlugin: full.sourcePlugin, sourceScope: full.sourceScope, repositoryFullName: full.repositoryFullName, issueNumber: full.issueNumber, targetType: full.targetType };
-        return await runPlatformTool(name, args, { ...context, job: toolJob, ports: await this.portsFor(full) });
+        return await runPlatformTool(name, args, { ...context, job: toolJobOf(job), ports: await this.portsFor(job) });
     }
 
     private async portsFor(job: AgentJob): Promise<ToolPorts> {
@@ -236,3 +282,5 @@ export class PlatformMcpService {
         };
     }
 }
+
+const toolJobOf = (job: AgentJob): ToolJob => ({ id: job.id, role: job.role, sourcePlugin: job.sourcePlugin, sourceScope: job.sourceScope, repositoryFullName: job.repositoryFullName, issueNumber: job.issueNumber, targetType: job.targetType });
