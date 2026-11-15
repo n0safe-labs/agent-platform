@@ -58,6 +58,12 @@ export interface CiCompletion {
     source: string;
     /** The workflow's name, when the host says. */
     name?: string;
+    /** The host's id for this run/suite (GitHub: `workflow_run.id` or `check_suite.id`). */
+    runId?: number | null;
+    /** Which attempt produced it (GitHub: `workflow_run.run_attempt`; 1 when the host does not say). */
+    runAttempt?: number | null;
+    /** The repository's default branch at event time, when the host names it. */
+    defaultBranch?: string | null;
 }
 
 export type HostEvent =

@@ -175,6 +175,27 @@ export class AgentJobsRepository {
         return Number(row?.value ?? 0);
     }
 
+    /**
+     * Automatic CI investigations for one repository since `since`, newest first. They are marked by the actor the
+     * trigger writes (`ci`), so a person's manual investigator job never counts against the cap.
+     */
+    async listAutomaticInvestigations(repositoryFullName: string, since: Date): Promise<AgentJob[]> {
+        return await this.db
+            .select()
+            .from(agentJobs)
+            .where(
+                and(
+                    eq(agentJobs.repositoryFullName, repositoryFullName),
+                    eq(agentJobs.role, 'investigator'),
+                    eq(agentJobs.trigger, 'manual'),
+                    eq(agentJobs.triggerActor, 'ci'),
+                    gte(agentJobs.createdAt, since),
+                ),
+            )
+            .orderBy(desc(agentJobs.createdAt))
+            .limit(200);
+    }
+
     /** The newest job for one work item of a platform scope (any state), or null. */
     async latestForItem(sourcePlugin: string, scope: string, issueNumber: number): Promise<AgentJob | null> {
         const [row] = await this.db
