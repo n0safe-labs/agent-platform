@@ -1,5 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import { WarmPool } from './warm-pool';
 import type {
+    ImageInspection,
+    WarmWorkerInspection,
     WorkerExecOptions,
     WorkerExecResult,
     WorkerHandle,
@@ -19,6 +22,19 @@ export class FakeWorkerRuntime implements WorkerRuntime {
     private counter = 0;
     /** Archives seeded into workers, by worker id (test inspection). */
     readonly archives = new Map<string, Array<{ path: string; tar: Buffer }>>();
+    /** Images the fake engine has; an image nobody configured is present (existing tests keep working). */
+    readonly images = new Map<string, ImageInspection>();
+    private readonly pool = new WarmPool({
+        createWarmWorker: async (_image, name) => {
+            const id = `fake-warm-${++this.counter}`;
+            this.workers.set(id, { workerId: id, name, running: false, status: 'created' });
+            return { id };
+        },
+        removeWorker: async (id) => {
+            this.workers.delete(id);
+        },
+        env: () => process.env,
+    });
     /** Test hook: scripted command results. Defaults to an empty successful exec. */
     execHandler?: (workerId: string, command: string[], options?: WorkerExecOptions) => WorkerExecResult | Promise<WorkerExecResult>;
 
@@ -27,6 +43,8 @@ export class FakeWorkerRuntime implements WorkerRuntime {
     }
 
     async createWorker(spec: WorkerSpec): Promise<WorkerHandle> {
+        await this.pool.ensure();
+        await this.pool.lease(spec.image);
         const id = `fake-${++this.counter}`;
         this.workers.set(id, {
             workerId: id,
@@ -64,6 +82,23 @@ export class FakeWorkerRuntime implements WorkerRuntime {
 
     async listManagedWorkers(): Promise<WorkerInspection[]> {
         return [...this.workers.values()];
+    }
+
+    async inspectImage(image: string): Promise<ImageInspection> {
+        return this.images.get(image) ?? { image, exists: true, sourceSha: null };
+    }
+
+    /** Test hook: an image this fake engine does not have (or one with a source sha). */
+    setImage(image: string, inspection: { exists: boolean; sourceSha?: string | null }): void {
+        this.images.set(image, { image, exists: inspection.exists, sourceSha: inspection.sourceSha ?? null });
+    }
+
+    async listWarmWorkers(): Promise<WarmWorkerInspection[]> {
+        return this.pool.list();
+    }
+
+    async applyWarmPoolPlan(plan: { start: number; stop: readonly string[] }): Promise<void> {
+        await this.pool.applyPlan(plan);
     }
 
     async putArchive(workerId: string, destinationPath: string, tar: Buffer): Promise<void> {

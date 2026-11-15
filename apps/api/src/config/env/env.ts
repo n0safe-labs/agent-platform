@@ -119,6 +119,11 @@ export const envSchema = z.object({
     AGENT_WORKER_EXTRA_HOSTS: z.string().default('host.docker.internal:host-gateway'),
     /** Worker image for providers that use the built-in agent (9router, OpenAI-compatible APIs). */
     AGENT_WORKER_IMAGE_NATIVE: z.string().default('agent-platform-worker:native'),
+    /**
+     * Pre-created native workers kept ready for the next job (0 = off, 8 max). Each worker is recycled after a job: Docker
+     * cannot change a container's environment, so a lease only guarantees the image is present and the create path warm.
+     */
+    AGENT_WARM_POOL: z.coerce.number().int().min(0).max(8).default(0),
     AGENT_WORKER_NETWORK: z.string().optional(),
     /**
      * What the built-in agent may reach on the web: `off` (default), `allowlist` (only AGENT_WEB_HOSTS and their subdomains) or

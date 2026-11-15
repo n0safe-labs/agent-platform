@@ -16,6 +16,10 @@
 # =============================================================================
 FROM node:22-bookworm-slim
 
+# Source revision this image was built from (set by CI or `docker build --build-arg`): the API reports a stale image.
+ARG AGENT_BUILD_SHA=""
+LABEL agent-platform.source.sha=$AGENT_BUILD_SHA
+
 # The standalone agent host ships in the Insiders channel CLI. Override to pin.
 ARG VSCODE_CLI_URL="https://code.visualstudio.com/sha/download?build=insider&os=cli-alpine-x64"
 

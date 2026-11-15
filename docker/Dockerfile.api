@@ -18,6 +18,10 @@ COPY apps/web/package.json ./apps/web/
 COPY vendor ./vendor
 RUN bun install --frozen-lockfile || bun install
 
+# Source revision this API was built from; compared with the worker image labels at runtime.
+ARG AGENT_BUILD_SHA=""
+ENV AGENT_BUILD_SHA=$AGENT_BUILD_SHA
+
 # Application sources (.dockerignore keeps node_modules/dist/.env out).
 COPY . .
 

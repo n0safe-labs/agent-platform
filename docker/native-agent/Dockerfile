@@ -3,6 +3,10 @@
 # Same user, workdir and hardening expectations as the VS Code-host worker image.
 # Build: docker build -f docker/native-agent/Dockerfile -t agent-platform-worker:native docker/native-agent
 FROM node:22-bookworm-slim
+
+# Source revision this image was built from (set by CI or `docker build --build-arg`): the API reports a stale image.
+ARG AGENT_BUILD_SHA=""
+LABEL agent-platform.source.sha=$AGENT_BUILD_SHA
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ca-certificates ripgrep python3 make chromium fonts-liberation \
     && rm -rf /var/lib/apt/lists/* \

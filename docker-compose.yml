@@ -34,6 +34,8 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.api
+      args:
+        AGENT_BUILD_SHA: ${AGENT_BUILD_SHA:-}
     restart: unless-stopped
     depends_on:
       db:
@@ -156,6 +158,8 @@ services:
   worker-image-native:
     build:
       context: docker/native-agent
+      args:
+        AGENT_BUILD_SHA: ${AGENT_BUILD_SHA:-}
     image: ${AGENT_WORKER_IMAGE_NATIVE:-agent-platform-worker:native}
     entrypoint: ["true"]
     network_mode: none
@@ -167,6 +171,8 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.agent-worker
+      args:
+        AGENT_BUILD_SHA: ${AGENT_BUILD_SHA:-}
     image: ${AGENT_WORKER_IMAGE:-agent-platform-worker:local}
     entrypoint: ["true"]
     network_mode: none

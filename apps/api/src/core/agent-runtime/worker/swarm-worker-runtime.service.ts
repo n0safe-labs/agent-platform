@@ -2,7 +2,9 @@ import { Injectable } from '@nestjs/common';
 import type Docker from 'dockerode';
 import { createDockerClient, INSTANCE_LABEL, instanceId } from './docker-client';
 import { execInContainer } from './docker-exec';
+import { imageSourceSha, isMissingImageLookup } from './image';
 import type {
+    ImageInspection,
     WorkerExecOptions,
     WorkerExecResult,
     WorkerHandle,
@@ -204,6 +206,16 @@ export class SwarmWorkerRuntime implements WorkerRuntime {
                 };
             }),
         );
+    }
+
+    async inspectImage(image: string): Promise<ImageInspection> {
+        try {
+            const info = await this.docker.getImage(image).inspect();
+            return { image, exists: true, sourceSha: imageSourceSha(info.Config?.Labels) };
+        } catch (error) {
+            if (isMissingImageLookup(error)) return { image, exists: false, sourceSha: null };
+            throw error;
+        }
     }
 
     async putArchive(workerId: string, destinationPath: string, tar: Buffer): Promise<void> {
