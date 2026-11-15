@@ -20,6 +20,7 @@ import {
     MoonIcon,
     PauseIcon,
     PlayIcon,
+    SearchIcon,
     SparklesIcon,
     SunIcon,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, C
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { toast } from '@/components/app/kit';
+import { readRecentSearches, rememberSearch } from '@/components/app/recent-searches';
 import { QUEUE_TYPE_LABEL, buildQueue, sortQueue } from '@/components/approvals/queue';
 import { DigestDialog } from '@/components/digest/digest-dialog';
 import { LAB_CONSOLES, isInstalled } from '@/components/labs/consoles';
@@ -58,6 +60,7 @@ export const PALETTE_PAGES = [
     { id: 'job-compare', label: 'Compare jobs', to: '/job-compare', keywords: ['diff', 'side by side', 'two runs', 'comparison', 'changes', 'duration'] },
     { id: 'workflow-runs', label: 'Workflow runs', to: '/workflow-runs', keywords: ['workflows', 'executions', 'automation', 'steps', 'gates', 'child jobs'] },
     { id: 'project-notes', label: 'Project notes', to: '/knowledge', keywords: ['notes', 'documentation', 'wiki', 'pages', 'knowledge', 'hand-written'] },
+    { id: 'notifications', label: 'Activity: what needs attention', to: '/activity', keywords: ['notifications', 'failed', 'stuck', 'overdue', 'approvals'] },
     { id: 'approvals', label: 'Inbox: approvals and requests', to: '/approvals', keywords: ['inbox', 'approve', 'decisions'] },
     { id: 'requests', label: 'Agent requests', to: '/requests', keywords: ['budget', 'web access', 'credentials'] },
     { id: 'access', label: 'People and sign-ins', to: '/access', keywords: ['people', 'users', 'tokens', 'members'] },
@@ -109,6 +112,7 @@ export function CommandPalette() {
     const [steerText, setSteerText] = useState('');
     const [digestOpen, setDigestOpen] = useState(false);
     const [digestPeriod, setDigestPeriod] = useState<DigestPeriod>('day');
+    const [recent, setRecent] = useState<string[]>([]);
 
     const conversations = useQuery({ ...orpc.assistant.conversations.queryOptions({ input: {} }), enabled: open });
     const jobs = useQuery({ ...orpc.agentJobs.list.queryOptions({ input: { limit: 20, ...(debounced.length >= 2 ? { query: debounced } : {}) } }), enabled: open });
@@ -180,7 +184,10 @@ export function CommandPalette() {
         return () => window.clearTimeout(id);
     }, [term]);
     useEffect(() => {
-        if (open) return;
+        if (open) {
+            setRecent(readRecentSearches());
+            return;
+        }
         setTerm('');
         setDebounced('');
         setSelectedJob(null);
@@ -258,6 +265,16 @@ export function CommandPalette() {
                             <SparklesIcon />Ask the assistant
                             <CommandShortcut>Ctrl K</CommandShortcut>
                         </CommandItem>
+                        <CommandItem
+                            value={`search everything ${term}`}
+                            onSelect={() => {
+                                const wanted = term.trim();
+                                if (wanted.length >= 2) setRecent(rememberSearch(wanted));
+                                go('/search', wanted.length >= 2 ? { q: wanted } : undefined);
+                            }}
+                        >
+                            <SearchIcon />Search everything{term.trim().length >= 2 ? ` for “${term.trim()}”` : ''}
+                        </CommandItem>
                         <CommandItem onSelect={() => go('/chat')}>
                             <MessageSquarePlusIcon />New conversation
                             <CommandShortcut>Ctrl ⇧ O</CommandShortcut>
@@ -275,6 +292,20 @@ export function CommandPalette() {
                             <FileTextIcon />New workflow (document)
                         </CommandItem>
                     </CommandGroup>
+
+                    {recent.length ? (
+                        <>
+                            <CommandSeparator />
+                            <CommandGroup heading="Recent searches">
+                                {recent.map((entry) => (
+                                    <CommandItem key={entry} value={`recent search ${entry}`} onSelect={() => go('/search', { q: entry })}>
+                                        <HistoryIcon />
+                                        <span className="min-w-0 flex-1 truncate">{entry}</span>
+                                    </CommandItem>
+                                ))}
+                            </CommandGroup>
+                        </>
+                    ) : null}
 
                     {selectedJob ? (
                         <>

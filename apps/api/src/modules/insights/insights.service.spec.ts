@@ -121,7 +121,7 @@ describe('error text and controller shaping', () => {
 
     it('maps a throw to { items: [], error } and an empty answer to the explanation', async () => {
         const svc = { explain: vi.fn().mockResolvedValue('no insight') };
-        const controller = new InsightsController(svc as never);
+        const controller = new InsightsController(svc as never, {} as never, {} as never);
         const items = (controller as unknown as { items: (ref: unknown, load: () => Promise<unknown[]>) => Promise<unknown> }).items.bind(controller);
         expect(await items({ repository: 'a/b' }, async () => [1])).toEqual({ items: [1], error: null });
         expect(await items({ repository: 'a/b' }, async () => [])).toEqual({ items: [], error: 'no insight' });

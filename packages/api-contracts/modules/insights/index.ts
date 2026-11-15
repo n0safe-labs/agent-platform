@@ -8,6 +8,46 @@ import { z } from 'zod';
 const repo = { repository: z.string().trim().min(3).max(300), codePlugin: z.string().max(60).optional() };
 const checksState = z.enum(['success', 'failure', 'pending', 'none']);
 
+export const searchHitSchema = z.object({
+    id: z.string(),
+    kind: z.enum(['job', 'workflow', 'note']),
+    title: z.string(),
+    snippet: z.string(),
+    link: z.string(),
+    updatedAt: z.string().nullable(),
+});
+
+export const searchGroupSchema = z.object({
+    items: z.array(searchHitSchema),
+    total: z.number().int().nonnegative(),
+});
+
+export const searchOutputSchema = z.object({
+    query: z.string(),
+    groups: z.object({ jobs: searchGroupSchema, workflows: searchGroupSchema, notes: searchGroupSchema }),
+    total: z.number().int().nonnegative(),
+});
+
+export const activityKindSchema = z.enum(['failed-job', 'workflow', 'approval', 'schedule']);
+
+export const activityNotificationSchema = z.object({
+    id: z.string(),
+    kind: activityKindSchema,
+    title: z.string(),
+    detail: z.string(),
+    link: z.string(),
+    /** ISO time the thing happened (or was due). */
+    at: z.string(),
+    /** Whole seconds between `at` and the answer; never negative. */
+    ageSeconds: z.number().int().nonnegative(),
+});
+
+export const activityOutputSchema = z.object({
+    notifications: z.array(activityNotificationSchema),
+    counts: z.object({ 'failed-job': z.number().int(), workflow: z.number().int(), approval: z.number().int(), schedule: z.number().int() }),
+    total: z.number().int().nonnegative(),
+});
+
 export const pullRequestSummarySchema = z.object({
     number: z.number(),
     title: z.string(),
@@ -23,6 +63,14 @@ export const pullRequestSummarySchema = z.object({
 });
 
 export const insightsContract = oc.tag('Insights').prefix('/insights').router({
+    search: oc
+        .route({ method: 'GET', path: '/search', summary: 'Search jobs, workflows and knowledge notes by title or text' })
+        .input(z.object({ query: z.string().trim().min(2).max(120), limit: z.coerce.number().int().min(1).max(20).default(5) }))
+        .output(searchOutputSchema),
+    activity: oc
+        .route({ method: 'GET', path: '/activity', summary: 'What needs attention: failed jobs, stuck workflows, approvals and overdue schedules' })
+        .input(z.object({ limit: z.coerce.number().int().min(1).max(100).default(40) }))
+        .output(activityOutputSchema),
     pullRequests: oc
         .route({ method: 'GET', path: '/pull-requests', summary: 'Pull requests of a repository, newest first' })
         .input(z.object({ ...repo, state: z.enum(['open', 'closed', 'all']).default('open'), limit: z.coerce.number().int().min(1).max(50).default(15), author: z.string().max(100).optional(), query: z.string().max(200).optional() }))

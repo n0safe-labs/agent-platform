@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccessRouteImport } from './routes/access'
+import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as AgentDocsRouteImport } from './routes/agent-docs'
 import { Route as ApprovalsRouteImport } from './routes/approvals'
 import { Route as BotRouteImport } from './routes/bot'
@@ -36,6 +37,7 @@ import { Route as RoutingRouteImport } from './routes/routing'
 import { Route as SafetyRouteImport } from './routes/safety'
 import { Route as SchedulesRouteImport } from './routes/schedules'
 import { Route as ScopesRouteImport } from './routes/scopes'
+import { Route as SearchRouteImport } from './routes/search'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as TimeTravelRouteImport } from './routes/time-travel'
 import { Route as ToolCatalogRouteImport } from './routes/tool-catalog'
@@ -51,6 +53,11 @@ const IndexRoute = IndexRouteImport.update({
 const AccessRoute = AccessRouteImport.update({
   id: '/access',
   path: '/access',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ActivityRoute = ActivityRouteImport.update({
+  id: '/activity',
+  path: '/activity',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AgentDocsRoute = AgentDocsRouteImport.update({
@@ -178,6 +185,11 @@ const ScopesRoute = ScopesRouteImport.update({
   path: '/scopes',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SearchRoute = SearchRouteImport.update({
+  id: '/search',
+  path: '/search',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
@@ -212,6 +224,7 @@ const XExtensionIdPanelIdRoute = XExtensionIdPanelIdRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/access': typeof AccessRoute
+  '/activity': typeof ActivityRoute
   '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
   '/bot': typeof BotRoute
@@ -237,6 +250,7 @@ export interface FileRoutesByFullPath {
   '/safety': typeof SafetyRoute
   '/schedules': typeof SchedulesRoute
   '/scopes': typeof ScopesRoute
+  '/search': typeof SearchRoute
   '/settings': typeof SettingsRoute
   '/time-travel': typeof TimeTravelRoute
   '/tool-catalog': typeof ToolCatalogRoute
@@ -247,6 +261,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/access': typeof AccessRoute
+  '/activity': typeof ActivityRoute
   '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
   '/bot': typeof BotRoute
@@ -272,6 +287,7 @@ export interface FileRoutesByTo {
   '/safety': typeof SafetyRoute
   '/schedules': typeof SchedulesRoute
   '/scopes': typeof ScopesRoute
+  '/search': typeof SearchRoute
   '/settings': typeof SettingsRoute
   '/time-travel': typeof TimeTravelRoute
   '/tool-catalog': typeof ToolCatalogRoute
@@ -283,6 +299,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/access': typeof AccessRoute
+  '/activity': typeof ActivityRoute
   '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
   '/bot': typeof BotRoute
@@ -308,6 +325,7 @@ export interface FileRoutesById {
   '/safety': typeof SafetyRoute
   '/schedules': typeof SchedulesRoute
   '/scopes': typeof ScopesRoute
+  '/search': typeof SearchRoute
   '/settings': typeof SettingsRoute
   '/time-travel': typeof TimeTravelRoute
   '/tool-catalog': typeof ToolCatalogRoute
@@ -320,6 +338,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/access'
+    | '/activity'
     | '/agent-docs'
     | '/approvals'
     | '/bot'
@@ -345,6 +364,7 @@ export interface FileRouteTypes {
     | '/safety'
     | '/schedules'
     | '/scopes'
+    | '/search'
     | '/settings'
     | '/time-travel'
     | '/tool-catalog'
@@ -355,6 +375,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/access'
+    | '/activity'
     | '/agent-docs'
     | '/approvals'
     | '/bot'
@@ -380,6 +401,7 @@ export interface FileRouteTypes {
     | '/safety'
     | '/schedules'
     | '/scopes'
+    | '/search'
     | '/settings'
     | '/time-travel'
     | '/tool-catalog'
@@ -390,6 +412,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/access'
+    | '/activity'
     | '/agent-docs'
     | '/approvals'
     | '/bot'
@@ -415,6 +438,7 @@ export interface FileRouteTypes {
     | '/safety'
     | '/schedules'
     | '/scopes'
+    | '/search'
     | '/settings'
     | '/time-travel'
     | '/tool-catalog'
@@ -426,6 +450,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AccessRoute: typeof AccessRoute
+  ActivityRoute: typeof ActivityRoute
   AgentDocsRoute: typeof AgentDocsRoute
   ApprovalsRoute: typeof ApprovalsRoute
   BotRoute: typeof BotRoute
@@ -451,6 +476,7 @@ export interface RootRouteChildren {
   SafetyRoute: typeof SafetyRoute
   SchedulesRoute: typeof SchedulesRoute
   ScopesRoute: typeof ScopesRoute
+  SearchRoute: typeof SearchRoute
   SettingsRoute: typeof SettingsRoute
   TimeTravelRoute: typeof TimeTravelRoute
   ToolCatalogRoute: typeof ToolCatalogRoute
@@ -473,6 +499,13 @@ declare module '@tanstack/react-router' {
       path: '/access'
       fullPath: '/access'
       preLoaderRoute: typeof AccessRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/activity': {
+      id: '/activity'
+      path: '/activity'
+      fullPath: '/activity'
+      preLoaderRoute: typeof ActivityRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/agent-docs': {
@@ -650,6 +683,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ScopesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/search': {
+      id: '/search'
+      path: '/search'
+      fullPath: '/search'
+      preLoaderRoute: typeof SearchRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/settings': {
       id: '/settings'
       path: '/settings'
@@ -698,6 +738,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AccessRoute: AccessRoute,
+  ActivityRoute: ActivityRoute,
   AgentDocsRoute: AgentDocsRoute,
   ApprovalsRoute: ApprovalsRoute,
   BotRoute: BotRoute,
@@ -723,6 +764,7 @@ const rootRouteChildren: RootRouteChildren = {
   SafetyRoute: SafetyRoute,
   SchedulesRoute: SchedulesRoute,
   ScopesRoute: ScopesRoute,
+  SearchRoute: SearchRoute,
   SettingsRoute: SettingsRoute,
   TimeTravelRoute: TimeTravelRoute,
   ToolCatalogRoute: ToolCatalogRoute,

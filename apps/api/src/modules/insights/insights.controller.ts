@@ -3,11 +3,17 @@ import { Implement, implement } from '@orpc/nest';
 import { insightsContract } from '@agent-platform/api-contracts';
 import { describeInsightError, InsightsService } from './insights.service';
 import type { RepositoryRef } from './insights.types';
+import { ActivityService } from './search/activity.service';
+import { SearchService } from './search/search.service';
 
 /** Read-only repository insight. Any member reads; nothing writes. A host problem never becomes a 500: it comes back as `error`. */
 @Controller()
 export class InsightsController {
-    constructor(private readonly insights: InsightsService) {}
+    constructor(
+        private readonly insights: InsightsService,
+        private readonly search: SearchService,
+        private readonly activity: ActivityService,
+    ) {}
 
     /** The list, or an empty one with the reason (a throw, or a host that cannot answer). */
     private async items<T>(ref: RepositoryRef, load: () => Promise<T[]>): Promise<{ items: T[]; error: string | null }> {
@@ -17,6 +23,16 @@ export class InsightsController {
         } catch (error) {
             return { items: [], error: describeInsightError(error) };
         }
+    }
+
+    @Implement(insightsContract.search)
+    searchAll() {
+        return implement(insightsContract.search).handler(async ({ input }) => await this.search.search(input));
+    }
+
+    @Implement(insightsContract.activity)
+    activityOverview() {
+        return implement(insightsContract.activity).handler(async ({ input }) => await this.activity.overview(input.limit));
     }
 
     @Implement(insightsContract.pullRequests)
