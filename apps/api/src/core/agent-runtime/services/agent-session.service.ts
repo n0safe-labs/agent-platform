@@ -2,9 +2,13 @@ import { parseAgentNotice } from '../utils/agent-notice';
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { AgentHostClient } from '../ahp/ahp-client';
-import type { AhpActionEnvelope, AhpSessionState } from '../ahp/ahp.types';
+import type { AhpActionEnvelope, AhpInitializeResult, AhpSessionState } from '../ahp/ahp.types';
 import { formLabels, parseAgentComment, parseAgentMessage, parseEnvironmentNote, parseEnvironmentRequest, parseMemoryNote, parseParentMessage, parsePresentCard, parseQuestionForm, parseWorkClaim, type QuestionForm } from '@agent-platform/api-contracts';
 import { redactSecrets } from '../utils/redaction';
+import { CircuitBreaker, type BreakerState } from '@/modules/agent-jobs/reliability/circuit-breaker';
+import { RetryPolicy } from '@/modules/agent-jobs/reliability/retry-policy';
+import { callGuarded, type RetryRecord } from '@/modules/agent-jobs/reliability/guarded-call';
+import { SessionTelemetry } from '@/modules/agent-jobs/telemetry/session-telemetry';
 
 export interface AgentSessionEvent {
     type: string;
@@ -57,6 +61,17 @@ interface AdvertisedAgent {
     protectedResources?: Array<{ resource: string; resource_name?: string; required?: boolean }>;
 }
 
+/** Breaker plus the last state that was recorded, so only a real transition is emitted. */
+interface GuardState {
+    breaker: CircuitBreaker;
+    breakerState: BreakerState;
+}
+
+/** Mark an error as not worth retrying: the retry core reads `retryable: false` as a permanent failure. */
+function permanent(error: unknown): Error {
+    return Object.assign(error instanceof Error ? error : new Error(String(error)), { retryable: false });
+}
+
 /** Documented rename: the id the host registers for GitHub Copilot is `copilotcli`. */
 export function normalizeProvider(provider: string): string {
     return provider === 'copilot' ? 'copilotcli' : provider;
@@ -101,8 +116,19 @@ export class AgentSessionService {
             await input.handlers.onEvent(event);
         };
 
+        // One breaker and one latency/span tracer per job: nothing is shared across sessions.
+        const retry = new RetryPolicy({
+            maxAttempts: 4,
+            baseDelayMs: 250,
+            maxDelayMs: 4_000,
+            budgetMs: input.readyTimeoutMs ?? 120_000,
+        });
+        const breaker = new CircuitBreaker({ failureThreshold: 5, cooldownMs: 30_000 });
+        const state: GuardState = { breaker, breakerState: 'closed' };
+        const telemetry = new SessionTelemetry({ emit: (event) => emit(event) });
+
         try {
-            const init = await this.connectWhenReady(client, input.hostStartTimeoutMs ?? 60000, input.signal);
+            const init = await this.connectWhenReady(client, input.hostStartTimeoutMs ?? 60000, input.signal, emit);
             await emit({
                 type: 'session.connected',
                 message: `Connected to agent host (protocol ${init.protocolVersion})`,
@@ -112,7 +138,7 @@ export class AgentSessionService {
             const provider = normalizeProvider(input.provider);
             let agents: AdvertisedAgent[] | undefined;
             try {
-                const root = await client.subscribe('ahp-root://');
+                const root = await this.guarded('provider.subscribe', state, retry, emit, () => client.subscribe('ahp-root://'));
                 const advertised = (root.state as { agents?: AdvertisedAgent[] } | undefined)?.agents;
                 if (Array.isArray(advertised)) {
                     agents = advertised;
@@ -145,7 +171,7 @@ export class AgentSessionService {
                 for (const resource of agent.protectedResources ?? []) {
                     const token = input.credentials?.[resource.resource];
                     if (token) {
-                        await client.authenticate(resource.resource, token);
+                        await this.guarded('provider.authenticate', state, retry, emit, () => client.authenticate(resource.resource, token));
                         await emit({
                             type: 'session.authenticated',
                             message: `Authenticated ${resource.resource_name ?? resource.resource}`,
@@ -168,8 +194,15 @@ export class AgentSessionService {
             // Listen BEFORE creating/subscribing so a fast `session/ready` is never missed.
             const readyWait = this.waitForSessionReady(client, sessionUri, input.signal, input.readyTimeoutMs ?? 120000);
             readyWait.catch(() => undefined);
-            await client.createSession(sessionUri, provider, input.workingDirectories ?? ['file:///workspace']);
-            const snapshot = await client.subscribe(sessionUri);
+            await this.guarded(
+                'provider.createSession',
+                state,
+                retry,
+                emit,
+                () => client.createSession(sessionUri, provider, input.workingDirectories ?? ['file:///workspace']),
+                { idempotent: false },
+            );
+            const snapshot = await this.guarded('provider.subscribe', state, retry, emit, () => client.subscribe(sessionUri));
             const initial = snapshot.state as AhpSessionState;
             await emit({
                 type: 'session.created',
@@ -194,43 +227,139 @@ export class AgentSessionService {
             if (!chatUri) {
                 return { status: 'failed', sessionUri, error: 'Session became ready without a default chat' };
             }
-            await client.subscribe(chatUri);
+            await this.guarded('provider.subscribe', state, retry, emit, () => client.subscribe(chatUri));
             await emit({
                 type: 'session.ready',
                 message: `Session ready; chat ${chatUri}`,
                 payload: { sessionUri, chatUri, protocolVersion: init.protocolVersion },
             });
 
-            return await this.runTurn(client, { sessionUri, chatUri, ...input }, emit);
+            return await this.runTurn(client, { sessionUri, chatUri, ...input }, emit, telemetry);
         } catch (error) {
             const message = redactSecrets(error instanceof Error ? error.message : String(error));
             return { status: 'failed', sessionUri, error: message };
         } finally {
+            await telemetry.finish().catch(() => undefined);
             client.close();
         }
+    }
+
+    /**
+     * Runs one provider/session call through the retry policy and breaker and emits what happened: `agent.retry` per
+     * retry, `agent.breaker` on a state change, and one `agent.call` carrying the terminal outcome and attempt count.
+     * Anything with a side effect must pass `{ idempotent: false }` and is then attempted exactly once.
+     */
+    private async guarded<T>(
+        call: string,
+        state: GuardState,
+        retry: RetryPolicy,
+        emit: (event: AgentSessionEvent) => Promise<void>,
+        operation: () => Promise<T>,
+        options: { idempotent?: boolean } = {},
+    ): Promise<T> {
+        const idempotent = options.idempotent ?? true;
+        const result = await callGuarded({
+            operation,
+            retry,
+            breaker: state.breaker,
+            idempotent,
+            onRetry: async (record: RetryRecord) => {
+                await emit({
+                    type: 'retry',
+                    message: `${call} failed (${record.failureClass}); retrying in ${record.delayMs}ms`,
+                    payload: {
+                        call,
+                        attempt: record.attempt,
+                        nextAttempt: record.attempt + 1,
+                        delayMs: record.delayMs,
+                        failureClass: record.failureClass,
+                        reason: record.reason,
+                        idempotent,
+                    },
+                });
+            },
+        });
+        if (result.breaker.state !== state.breakerState) {
+            state.breakerState = result.breaker.state;
+            await emit({
+                type: 'breaker',
+                message: `Provider breaker ${result.breaker.state} after ${call}`,
+                payload: {
+                    call,
+                    state: result.breaker.state,
+                    failures: result.breaker.failures,
+                    retryAfterMs: result.breaker.retryAfterMs,
+                },
+            });
+        }
+        await emit({
+            type: 'call',
+            message: `${call} ${result.outcome}`,
+            payload: {
+                call,
+                outcome: result.outcome,
+                idempotent,
+                attempts: result.attempts.length,
+                durationMs: result.durationMs,
+                failureClass: result.failureClass ?? null,
+                reason: result.reason ?? null,
+                breakerState: result.breaker.state,
+                ...(result.retryAfterMs === undefined ? {} : { retryAfterMs: result.retryAfterMs }),
+            },
+        });
+        if (result.outcome === 'ok') return result.value as T;
+        throw result.error ?? new Error(`${call} refused: circuit breaker open`);
     }
 
     /**
      * A just-started worker needs a moment before its host listens. Retry only
      * "not reachable yet" failures; auth/protocol errors (e.g. 403) fail immediately.
      */
-    private async connectWhenReady(client: AgentHostClient, timeoutMs: number, signal?: AbortSignal) {
-        const deadline = Date.now() + timeoutMs;
-        let delay = 250;
-        for (;;) {
-            try {
-                return await client.connect();
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
-                // Only an explicit HTTP 401/403 from the host is a permanent (auth) failure. Do not match
-                // loose digits: error text contains the port number (e.g. 127.0.0.1:40123).
-                const authFailure = /Unexpected server response: 40[13]\b/i.test(message);
-                const notReachableYet = /Failed to connect to agent host|Timed out connecting/i.test(message) && !authFailure;
-                if (!notReachableYet || signal?.aborted || Date.now() + delay > deadline) throw error;
-                await new Promise((resolve) => setTimeout(resolve, delay));
-                delay = Math.min(delay * 2, 2000);
-            }
-        }
+    private async connectWhenReady(
+        client: AgentHostClient,
+        timeoutMs: number,
+        signal: AbortSignal | undefined,
+        emit: (event: AgentSessionEvent) => Promise<void>,
+    ) {
+        // The deadline, not the breaker, bounds a slow-booting worker: a warming host must not block later calls.
+        const retry = new RetryPolicy({ maxAttempts: 64, baseDelayMs: 250, maxDelayMs: 2_000, factor: 2, jitterRatio: 0, budgetMs: timeoutMs });
+        const result = await callGuarded({
+            operation: async () => {
+                if (signal?.aborted) throw permanent(new Error('cancelled'));
+                try {
+                    return await client.connect();
+                } catch (error) {
+                    // Only an explicit HTTP 401/403 from the host is a permanent (auth) failure. Do not match
+                    // loose digits: error text contains the port number (e.g. 127.0.0.1:40123).
+                    const message = error instanceof Error ? error.message : String(error);
+                    throw /Unexpected server response: 40[13]\b/i.test(message) ? permanent(error) : error;
+                }
+            },
+            retry,
+            onRetry: async (record: RetryRecord) => {
+                await emit({
+                    type: 'retry',
+                    message: `Agent host not reachable yet; retrying in ${record.delayMs}ms`,
+                    payload: { call: 'provider.connect', attempt: record.attempt, delayMs: record.delayMs, reason: record.reason },
+                });
+            },
+        });
+        await emit({
+            type: 'call',
+            message: `provider.connect ${result.outcome}`,
+            payload: {
+                call: 'provider.connect',
+                outcome: result.outcome,
+                idempotent: true,
+                attempts: result.attempts.length,
+                durationMs: result.durationMs,
+                failureClass: result.failureClass ?? null,
+                reason: result.reason ?? null,
+                breakerState: 'closed',
+            },
+        });
+        if (result.outcome === 'ok') return result.value as AhpInitializeResult;
+        throw result.error ?? new Error('Agent host not reachable');
     }
 
     private resolveChatUri(state: AhpSessionState, fallbackChat: string): string | undefined {
@@ -293,6 +422,7 @@ export class AgentSessionService {
         client: AgentHostClient,
         input: AgentSessionInput & { sessionUri: string; chatUri: string },
         emit: (event: AgentSessionEvent) => Promise<void>,
+        telemetry: SessionTelemetry,
     ): Promise<AgentSessionResult> {
         let summary = '';
         const timeoutMs = input.timeoutMs ?? 900000;
@@ -313,7 +443,7 @@ export class AgentSessionService {
                     .then(() =>
                         this.handleChatAction(client, input, action, emit, (text) => {
                             summary += text;
-                        }, resolve, off, deltas, pendingQuestions),
+                        }, resolve, off, deltas, pendingQuestions, telemetry),
                     )
                     .catch((error) => this.logger.warn(`chat action handler failed: ${redactSecrets(String(error))}`));
             });
@@ -335,6 +465,15 @@ export class AgentSessionService {
 
         // Persist the turn before the prompt leaves: a fast first delta must never be recorded before its turn.
         await emit({ type: 'turn.started', payload: {} });
+        if (!telemetry.canStartModelCall) {
+            return {
+                status: 'failed',
+                sessionUri: input.sessionUri,
+                chatUri: input.chatUri,
+                error: 'Model latency budget exceeded: further model calls were stopped',
+            };
+        }
+        telemetry.modelStarted();
         client.sendTurn(input.chatUri, input.prompt);
 
         try {
@@ -377,6 +516,7 @@ export class AgentSessionService {
                 error: cancelled ? undefined : message,
             };
         } finally {
+            await telemetry.finish().catch(() => undefined);
             clearTimeout(turnTimer); // otherwise every finished turn keeps its 15 min timer alive
         }
     }
@@ -391,6 +531,7 @@ export class AgentSessionService {
         off: () => void,
         deltas: { text: string; lastFlush: number },
         pendingQuestions: { value: string[]; form?: QuestionForm } = { value: [] },
+        telemetry?: SessionTelemetry,
     ): Promise<void> {
         const type = String(action.type ?? '');
         const turnId = String(action.turnId ?? '');
@@ -437,6 +578,9 @@ export class AgentSessionService {
                 break;
             }
             case 'chat/toolCallStart': {
+                // The model call that asked for this tool is over; the tool call gets its own span.
+                await telemetry?.modelEnded({ status: 'ok' });
+                telemetry?.toolStarted(action.toolCallId, action.toolName ?? action.name);
                 const payload: Record<string, unknown> = {
                     toolCallId: action.toolCallId,
                     toolName: action.toolName ?? action.name,
@@ -471,6 +615,8 @@ export class AgentSessionService {
                 break;
             }
             case 'chat/toolCallComplete': {
+                await telemetry?.toolCompleted(action.toolCallId, action.isError === true);
+                telemetry?.modelStarted();
                 const payload: Record<string, unknown> = { toolCallId: action.toolCallId };
                 const output = typeof action.output === 'string' ? action.output : '';
                 if (output) payload.output = redactSecrets(output).slice(0, 4000);
@@ -555,6 +701,7 @@ export class AgentSessionService {
                 break;
             }
             case 'chat/turnComplete':
+                await telemetry?.modelEnded({ status: 'ok' });
                 await emit({ type: 'turn.completed', payload: { turnId } });
                 off();
                 resolve(
@@ -565,6 +712,7 @@ export class AgentSessionService {
                 break;
             case 'session/error':
             case 'chat/turnFailed':
+                await telemetry?.modelEnded({ status: 'error' });
                 off();
                 resolve({ status: 'failed', error: redactSecrets(String(action.error ?? 'agent turn failed')) });
                 break;

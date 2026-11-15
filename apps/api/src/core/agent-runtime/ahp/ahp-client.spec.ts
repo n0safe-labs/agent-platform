@@ -461,7 +461,7 @@ describe('event ordering', () => {
             },
         });
         expect(result.status).toBe('completed');
-        const tail = seen.slice(seen.findIndex((e) => e.type === 'turn.started'));
+        const tail = seen.slice(seen.findIndex((e) => e.type === 'turn.started')).filter((e) => !['span', 'budget', 'call', 'retry', 'breaker'].includes(e.type));
         // Two quick deltas are coalesced into ONE batched event that still carries the full text.
         expect(tail.map((e) => e.type)).toEqual(['turn.started', 'turn.delta', 'turn.completed']);
         expect(tail[1].content).toBe('hello world');

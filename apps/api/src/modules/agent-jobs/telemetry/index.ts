@@ -6,6 +6,7 @@ export * from './golden-eval';
 export * from './heatmap';
 export * from './latency-budget';
 export * from './replay';
+export * from './session-telemetry';
 export * from './span';
 export * from './versions';
 export * from './waterfall';

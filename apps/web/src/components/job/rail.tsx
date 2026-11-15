@@ -139,7 +139,7 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                             <ReviewCommentsPanel jobId={job.id} />
                         </div>
                     </TabsContent>
-                    <TabsContent value="flow"><FlowPanel jobId={job.id} session={session} live={sessionLive} now={now} controller={controller} /></TabsContent>
+                    <TabsContent value="flow"><FlowPanel job={job} session={session} live={sessionLive} now={now} controller={controller} events={events} /></TabsContent>
                     <TabsContent value="plan"><PlanPanel job={job} session={session} controller={controller} /></TabsContent>
                     <TabsContent value="files"><FilesPanel session={session} job={job} controller={controller} /></TabsContent>
                     <TabsContent value="activity"><ActivityPanel job={job} session={session} events={events} requests={accessRequests} now={now} /></TabsContent>

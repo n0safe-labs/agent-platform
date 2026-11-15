@@ -40,6 +40,62 @@ export interface LatencyBudgetReport {
     ok: boolean;
 }
 
+export interface LatencyBreach {
+    dimension: LatencyDimension;
+    key: string;
+    durationMs: number;
+    budgetMs: number;
+    overrunMs: number;
+}
+
+/** The budgets one sample exceeds, largest overrun first. Key-specific budgets win over the shared default. */
+export const breachedBudgets = (sample: LatencySample, budgets: LatencyBudgets = {}): LatencyBreach[] => {
+    if (!sample || typeof sample !== 'object') throw new TypeError('latency sample must be an object');
+    const durationMs = budgetValue(sample.durationMs, 'latency sample durationMs');
+    const breaches: LatencyBreach[] = [];
+    for (const dimension of LATENCY_DIMENSIONS) {
+        const raw = sample[dimension];
+        if (raw === undefined) continue;
+        const key = dimensionKey(raw, `latency sample ${dimension}`);
+        const budgetMs = budgets[dimension]?.[key] ?? budgets.default;
+        if (budgetMs === undefined || durationMs <= budgetMs) continue;
+        breaches.push({ dimension, key, durationMs, budgetMs, overrunMs: durationMs - budgetMs });
+    }
+    return breaches.sort((left, right) => right.overrunMs - left.overrunMs);
+};
+
+/**
+ * Per-job latency guard: accumulates the overrun of every sample and reports each dimension key once, so a job that
+ * keeps exceeding its budget does not emit one event per call.
+ */
+export class LatencyGuard {
+    private readonly budgets: LatencyBudgets;
+    private readonly reported = new Set<string>();
+    private overrun = 0;
+
+    constructor(budgets: LatencyBudgets = {}) {
+        this.budgets = budgets;
+    }
+
+    get totalOverrunMs(): number {
+        return this.overrun;
+    }
+
+    /** Breaches for keys not reported yet; every sample still adds to the running overrun. */
+    record(sample: LatencySample): LatencyBreach[] {
+        const breaches = breachedBudgets(sample, this.budgets);
+        for (const breach of breaches) this.overrun += breach.overrunMs;
+        const fresh: LatencyBreach[] = [];
+        for (const breach of breaches) {
+            const id = `${breach.dimension}\u0000${breach.key}`;
+            if (this.reported.has(id)) continue;
+            this.reported.add(id);
+            fresh.push(breach);
+        }
+        return fresh;
+    }
+}
+
 const percentile = (sorted: readonly number[], p: number): number => {
     const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(p * sorted.length) - 1));
     return sorted[index];
