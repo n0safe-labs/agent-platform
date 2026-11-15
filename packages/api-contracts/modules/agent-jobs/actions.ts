@@ -1,6 +1,7 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import { agentJobDetailSchema } from './schemas';
+import { agentJobResumeFromCheckpointSchema } from './control';
 
 export const agentJobCancelInput = z.object({
     jobId: z.string().uuid(),
@@ -26,6 +27,8 @@ export const agentJobRetryInput = z.object({
     note: z.string().trim().max(4000).optional(),
     /** For this run only, whatever the project says. */
     autonomy: z.enum(['interactive', 'autonomous']).optional(),
+    /** Continue from a stored checkpoint of this job instead of starting from the task again. */
+    resumeFromCheckpoint: agentJobResumeFromCheckpointSchema.optional(),
 });
 
 export const agentJobRetryOutput = z.object({

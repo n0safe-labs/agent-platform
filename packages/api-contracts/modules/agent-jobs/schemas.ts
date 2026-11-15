@@ -83,7 +83,7 @@ export const agentJobSummarySchema = z.object({
     workerId: z.string().nullable(),
     /** Higher runs first; ties are broken by creation time (oldest first). */
     priority: z.number().optional(),
-    /** A person paused this job: queued jobs are not claimed, running ones were only asked to stop safely. */
+    /** A person paused this job: queued jobs are not claimed, running ones stop between tool calls. */
     paused: z.boolean().optional(),
     attempts: z.number(),
     maxAttempts: z.number(),
@@ -231,12 +231,16 @@ export const agentJobCheckpointSchema = z.object({
     step: z.number(),
     /** Snapshot metadata (paths, hashes, counters); no file contents. */
     state: z.record(z.string(), z.unknown()),
+    /** What the agent was doing, for a person reading the list. */
+    summary: z.string().optional(),
+    /** Repository-relative files the run had changed by then. */
+    changedFiles: z.array(z.string()).optional(),
     createdAt: z.string(),
 });
 
 /**
  * What the configured runtime can really do. False is a fact, not a promise to add it: `unavailable` says why.
- * Steering, pause and replay are control-plane features; checkpoints are not restored by the worker yet.
+ * Pause is a control-plane request the worker acts on between tool calls; a checkpoint can be continued from.
  */
 export const agentRuntimeCapabilitiesSchema = z.object({
     runtime: z.string(),

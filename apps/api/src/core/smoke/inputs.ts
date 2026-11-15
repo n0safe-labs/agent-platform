@@ -83,6 +83,7 @@ export const SAMPLES: Record<string, SampleRule> = {
     'skills.bindings': { from: [], build: () => ({ projectScope: 'smoke:project' }) },
     'skills.resolve': { from: [], build: () => ({ projectScope: 'smoke:project' }) },
     'skills.autocomplete': { from: [], build: () => ({ projectScope: 'smoke:project', query: 'release' }) },
+    'insights.search': { from: [], build: () => ({ query: 'smoke' }) },
     'evals.validateSuite': { from: ['evals.listSuites'], build: (b) => { const suite = first(b['evals.listSuites'], 'suites'); return suite ? all({ scope: str(suite.scope), key: str(suite.key) }) : undefined; } },
     'evals.getSuite': { from: ['evals.listSuites'], build: (b) => { const suite = first(b['evals.listSuites'], 'suites'); return suite ? all({ scope: str(suite.scope), key: str(suite.key) }) : undefined; } },
     'evals.getCase': { from: ['evals.listCases'], build: (b) => { const row = first(b['evals.listCases'], 'cases'); return row ? all({ scope: str(row.scope), key: str(row.key) }) : undefined; } },
