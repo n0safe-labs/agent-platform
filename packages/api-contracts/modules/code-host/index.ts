@@ -138,6 +138,8 @@ export const hostStatusSchema = z.object({
 });
 
 const repoInput = platformInput.extend({ repositoryFullName: z.string().max(200) });
+const itemKindSchema = z.enum(['issue', 'pull_request']);
+const itemInput = platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.number().int().positive(), kind: itemKindSchema });
 
 export const codeHostContract = oc.tag('Code host').prefix('/code-host').router({
     platforms: oc
@@ -207,6 +209,38 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
     issueLabel: oc
         .route({ method: 'POST', path: '/operations/labels', summary: 'Add or remove one label on an issue or pull request' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), issueNumber: z.number().int().positive(), label: z.string().trim().min(1).max(200), action: z.enum(['add', 'remove']) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    mergePullRequest: oc
+        .route({ method: 'POST', path: '/operations/pull-request/merge', summary: 'Merge a pull request (merge, squash or rebase)' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                number: z.number().int().positive(),
+                method: z.enum(['merge', 'squash', 'rebase']),
+                title: z.string().trim().max(300).optional(),
+                message: z.string().trim().max(2000).optional(),
+            }),
+        )
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    setItemState: oc
+        .route({ method: 'POST', path: '/operations/state', summary: 'Close or reopen an issue or pull request' })
+        .input(itemInput.extend({ state: z.enum(['open', 'closed']) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    assignableUsers: oc
+        .route({ method: 'GET', path: '/operations/assignees', summary: 'People who can be assigned an issue or pull request' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
+        .output(z.object({ users: z.array(z.object({ login: z.string(), avatarUrl: z.string().nullable() })) }).nullable()),
+    assignItem: oc
+        .route({ method: 'POST', path: '/operations/assignee', summary: 'Assign or unassign one person on an issue or pull request' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.number().int().positive(), login: z.string().trim().min(1).max(100), action: z.enum(['add', 'remove']) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    milestones: oc
+        .route({ method: 'GET', path: '/operations/milestones', summary: 'Milestones of one repository' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
+        .output(z.object({ milestones: z.array(z.object({ number: z.number(), title: z.string(), state: z.string(), dueOn: z.string().nullable() })) }).nullable()),
+    setItemMilestone: oc
+        .route({ method: 'POST', path: '/operations/milestone', summary: 'Set or clear the milestone of an issue or pull request' })
+        .input(itemInput.extend({ milestone: z.number().int().positive().nullable() }))
         .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
     resolveSecretScanningAlert: oc
         .route({ method: 'POST', path: '/operations/secret-scanning/resolve', summary: 'Resolve one secret-scanning alert' })

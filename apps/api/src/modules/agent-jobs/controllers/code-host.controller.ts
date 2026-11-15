@@ -205,6 +205,84 @@ export class CodeHostController {
         });
     }
 
+    @Implement(codeHostContract.mergePullRequest)
+    mergePullRequest() {
+        return implement(codeHostContract.mergePullRequest).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.mergePullRequest) throw new BadRequestException(`${plugin.manifest.name} cannot merge pull requests from here`);
+            try {
+                await plugin.operations.mergePullRequest(ctx, input.repositoryFullName, input.number, { method: input.method, title: input.title ?? null, message: input.message ?? null });
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.setItemState)
+    setItemState() {
+        return implement(codeHostContract.setItemState).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.setItemState) throw new BadRequestException(`${plugin.manifest.name} cannot close or reopen items from here`);
+            try {
+                await plugin.operations.setItemState(ctx, input.repositoryFullName, input.number, input.kind, input.state);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.assignableUsers)
+    assignableUsers() {
+        return implement(codeHostContract.assignableUsers).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listAssignableUsers) return null;
+            return { users: await plugin.operations.listAssignableUsers(ctx, input.repositoryFullName) };
+        });
+    }
+
+    @Implement(codeHostContract.assignItem)
+    assignItem() {
+        return implement(codeHostContract.assignItem).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.setItemAssignee) throw new BadRequestException(`${plugin.manifest.name} cannot change assignees from here`);
+            try {
+                await plugin.operations.setItemAssignee(ctx, input.repositoryFullName, input.number, input.login, input.action);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.milestones)
+    milestones() {
+        return implement(codeHostContract.milestones).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listMilestones) return null;
+            return { milestones: await plugin.operations.listMilestones(ctx, input.repositoryFullName) };
+        });
+    }
+
+    @Implement(codeHostContract.setItemMilestone)
+    setItemMilestone() {
+        return implement(codeHostContract.setItemMilestone).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.setItemMilestone) throw new BadRequestException(`${plugin.manifest.name} cannot set milestones from here`);
+            try {
+                await plugin.operations.setItemMilestone(ctx, input.repositoryFullName, input.number, input.kind, input.milestone);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
     @Implement(codeHostContract.investigateRun)
     investigateRun() {
         return implement(codeHostContract.investigateRun).handler(async ({ input }) => {

@@ -98,3 +98,122 @@ describe('GithubOperationsService.listPullRequestReviews', () => {
         ]);
     });
 });
+
+describe('GithubOperationsService.mergePullRequest', () => {
+    it('passes the chosen method and the optional title and message', async () => {
+        const merge = vi.fn().mockResolvedValue({ data: { merged: true } });
+        const service = setupRest({ pulls: { merge } });
+
+        await service.mergePullRequest(undefined, 'acme/app', 12, { method: 'squash', title: 'Fix login', message: 'One commit' });
+
+        expect(merge).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', pull_number: 12, merge_method: 'squash', commit_title: 'Fix login', commit_message: 'One commit' });
+    });
+
+    it('omits the commit title and message when they are empty', async () => {
+        const merge = vi.fn().mockResolvedValue({ data: { merged: true } });
+        const service = setupRest({ pulls: { merge } });
+
+        await service.mergePullRequest(undefined, 'acme/app', 12, { method: 'rebase' });
+
+        expect(merge).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', pull_number: 12, merge_method: 'rebase' });
+    });
+
+    it('reports conflicts instead of the generic refusal', async () => {
+        const merge = vi.fn().mockRejectedValue(Object.assign(new Error('Pull Request is not mergeable'), { status: 405 }));
+        const get = vi.fn().mockResolvedValue({ data: { mergeable: false, mergeable_state: 'dirty', base: { ref: 'main' }, head: { sha: 'abc' } } });
+        const service = setupRest({ pulls: { merge, get } });
+
+        await expect(service.mergePullRequest(undefined, 'acme/app', 12, { method: 'merge' })).rejects.toThrow(/#12: it conflicts with main/);
+    });
+
+    it('names the failing checks when a blocked pull request is refused', async () => {
+        const merge = vi.fn().mockRejectedValue(Object.assign(new Error('Pull Request is not mergeable'), { status: 405 }));
+        const get = vi.fn().mockResolvedValue({ data: { mergeable: true, mergeable_state: 'blocked', base: { ref: 'main' }, head: { sha: 'abc' } } });
+        const listForRef = vi.fn().mockResolvedValue({
+            data: { check_runs: [{ name: 'ci', status: 'completed', conclusion: 'failure' }, { name: 'lint', status: 'completed', conclusion: 'success' }] },
+        });
+        const service = setupRest({ pulls: { merge, get }, checks: { listForRef } });
+
+        await expect(service.mergePullRequest(undefined, 'acme/app', 12, { method: 'merge' })).rejects.toThrow(/checks failing \(ci\)/);
+        expect(listForRef).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', ref: 'abc', per_page: 100 });
+    });
+
+    it('lets any other error through untouched', async () => {
+        const merge = vi.fn().mockRejectedValue(Object.assign(new Error('Bad credentials'), { status: 401 }));
+        const service = setupRest({ pulls: { merge } });
+
+        await expect(service.mergePullRequest(undefined, 'acme/app', 12, { method: 'merge' })).rejects.toThrow('Bad credentials');
+    });
+});
+
+describe('GithubOperationsService.setItemState', () => {
+    it('closes a pull request through the pulls endpoint', async () => {
+        const update = vi.fn().mockResolvedValue({ data: {} });
+        const service = setupRest({ pulls: { update } });
+
+        await service.setItemState(undefined, 'acme/app', 12, 'pull_request', 'closed');
+
+        expect(update).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', pull_number: 12, state: 'closed' });
+    });
+
+    it('reopens an issue through the issues endpoint', async () => {
+        const update = vi.fn().mockResolvedValue({ data: {} });
+        const service = setupRest({ issues: { update } });
+
+        await service.setItemState(undefined, 'acme/app', 7, 'issue', 'open');
+
+        expect(update).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', issue_number: 7, state: 'open' });
+    });
+});
+
+describe('GithubOperationsService.assignees', () => {
+    it('lists the first page of assignable people', async () => {
+        const listAssignees = vi.fn().mockResolvedValue({ data: [{ login: 'ana', avatar_url: 'https://avatars/ana' }, { login: 'bo', avatar_url: null }] });
+        const service = setupRest({ issues: { listAssignees } });
+
+        const users = await service.listAssignableUsers(undefined, 'acme/app');
+
+        expect(listAssignees).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', per_page: 100 });
+        expect(users).toEqual([{ login: 'ana', avatarUrl: 'https://avatars/ana' }, { login: 'bo', avatarUrl: null }]);
+    });
+
+    it('adds and removes one person by login', async () => {
+        const addAssignees = vi.fn().mockResolvedValue({ data: {} });
+        const removeAssignees = vi.fn().mockResolvedValue({ data: {} });
+        const service = setupRest({ issues: { addAssignees, removeAssignees } });
+
+        await service.setItemAssignee(undefined, 'acme/app', 7, 'ana', 'add');
+        await service.setItemAssignee(undefined, 'acme/app', 7, 'ana', 'remove');
+
+        expect(addAssignees).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', issue_number: 7, assignees: ['ana'] });
+        expect(removeAssignees).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', issue_number: 7, assignees: ['ana'] });
+    });
+});
+
+describe('GithubOperationsService.milestones', () => {
+    it('lists open and closed milestones, null-safe on the due date', async () => {
+        const listMilestones = vi.fn().mockResolvedValue({
+            data: [{ number: 3, title: 'v2.0', state: 'open', due_on: '2026-06-01T00:00:00Z' }, { number: 2, title: 'v1.0', state: 'closed', due_on: null }],
+        });
+        const service = setupRest({ issues: { listMilestones } });
+
+        const milestones = await service.listMilestones(undefined, 'acme/app');
+
+        expect(listMilestones).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', state: 'all', sort: 'due_on', direction: 'asc', per_page: 100 });
+        expect(milestones).toEqual([
+            { number: 3, title: 'v2.0', state: 'open', dueOn: '2026-06-01T00:00:00Z' },
+            { number: 2, title: 'v1.0', state: 'closed', dueOn: null },
+        ]);
+    });
+
+    it('sets and clears the milestone of an item through the issues endpoint', async () => {
+        const update = vi.fn().mockResolvedValue({ data: {} });
+        const service = setupRest({ issues: { update } });
+
+        await service.setItemMilestone(undefined, 'acme/app', 7, 'issue', 3);
+        await service.setItemMilestone(undefined, 'acme/app', 7, 'issue', null);
+
+        expect(update).toHaveBeenNthCalledWith(1, { owner: 'acme', repo: 'app', issue_number: 7, milestone: 3 });
+        expect(update).toHaveBeenNthCalledWith(2, { owner: 'acme', repo: 'app', issue_number: 7, milestone: null });
+    });
+});

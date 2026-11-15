@@ -455,6 +455,21 @@ export interface PlatformPullRequestReview {
     url: string;
 }
 
+/** Someone an issue or pull request can be assigned to. */
+export interface PlatformAssignableUser {
+    login: string;
+    avatarUrl: string | null;
+}
+
+/** One milestone of a repository. */
+export interface PlatformMilestone {
+    number: number;
+    title: string;
+    /** `open` or `closed`. */
+    state: string;
+    dueOn: string | null;
+}
+
 export interface PlatformDiscussion {
     number: number;
     title: string;
@@ -490,6 +505,18 @@ export interface PlatformOperations {
     listPullRequestReviews?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformPullRequestReview[]>;
     /** Add or remove one label on an issue or pull request. Needs the host's issues-write permission. */
     setIssueLabel?(ctx: PluginContext, repositoryFullName: string, issueNumber: number, label: string, action: 'add' | 'remove'): Promise<void>;
+    /** Merge a pull request. Throws with the host's own reason (conflicts, failing checks) when it refuses. */
+    mergePullRequest?(ctx: PluginContext, repositoryFullName: string, number: number, input: { method: 'merge' | 'squash' | 'rebase'; title?: string | null; message?: string | null }): Promise<void>;
+    /** Close or reopen an issue or pull request. */
+    setItemState?(ctx: PluginContext, repositoryFullName: string, number: number, kind: TargetType, state: 'open' | 'closed'): Promise<void>;
+    /** People who can be assigned to an issue or pull request. */
+    listAssignableUsers?(ctx: PluginContext, repositoryFullName: string): Promise<PlatformAssignableUser[]>;
+    /** Add or remove one assignee on an issue or pull request. */
+    setItemAssignee?(ctx: PluginContext, repositoryFullName: string, number: number, login: string, action: 'add' | 'remove'): Promise<void>;
+    /** Milestones of a repository, open and closed. */
+    listMilestones?(ctx: PluginContext, repositoryFullName: string): Promise<PlatformMilestone[]>;
+    /** Move an issue or pull request to a milestone, or clear it with `null`. */
+    setItemMilestone?(ctx: PluginContext, repositoryFullName: string, number: number, kind: TargetType, milestone: number | null): Promise<void>;
     /** Dismiss one Dependabot alert. The reason is the platform's accepted vocabulary. */
     dismissDependabotAlert?(ctx: PluginContext, repositoryFullName: string, alertNumber: number, reason: string): Promise<void>;
     /** Dismiss one code-scanning alert with the platform's accepted reason. */

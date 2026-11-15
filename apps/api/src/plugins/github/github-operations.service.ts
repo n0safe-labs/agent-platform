@@ -1,5 +1,13 @@
 import { Injectable } from '@nestjs/common';
-import type { PlatformCheckRun, PlatformOperations, PlatformOperationsOverview, PlatformPullRequestReview, PlatformWorkflowJob } from '@agent-platform/plugin-sdk';
+import type {
+    PlatformAssignableUser,
+    PlatformCheckRun,
+    PlatformMilestone,
+    PlatformOperations,
+    PlatformOperationsOverview,
+    PlatformPullRequestReview,
+    PlatformWorkflowJob,
+} from '@agent-platform/plugin-sdk';
 import { GitHubAppService } from './github-app.service';
 import { GithubRepositoriesRepository } from './github-apps.repository';
 
@@ -87,6 +95,67 @@ export class GithubOperationsService implements PlatformOperations {
         const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
         if (action === 'add') await octokit.rest.issues.addLabels({ owner, repo, issue_number: issueNumber, labels: [label] });
         else await octokit.rest.issues.removeLabel({ owner, repo, issue_number: issueNumber, name: label });
+    }
+
+    async mergePullRequest(_ctx: unknown, repositoryFullName: string, pullNumber: number, input: { method: 'merge' | 'squash' | 'rebase'; title?: string | null; message?: string | null }): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        try {
+            await octokit.rest.pulls.merge({
+                owner,
+                repo,
+                pull_number: pullNumber,
+                merge_method: input.method,
+                ...(input.title ? { commit_title: input.title } : {}),
+                ...(input.message ? { commit_message: input.message } : {}),
+            });
+        } catch (error) {
+            // 405/409/422 mean GitHub refused; say why instead of echoing "not mergeable".
+            const status = (error as { status?: number }).status;
+            if (status !== 405 && status !== 409 && status !== 422) throw error;
+            const pull = await octokit.rest.pulls.get({ owner, repo, pull_number: pullNumber }).catch(() => null);
+            const data = pull?.data;
+            if (data?.mergeable === false) throw new Error(`GitHub refuses to merge #${pullNumber}: it conflicts with ${data.base.ref}`);
+            if (data?.mergeable === null) throw new Error(`GitHub has not finished checking whether #${pullNumber} can merge; try again in a moment`);
+            if (data?.mergeable_state === 'blocked') {
+                const response = await octokit.rest.checks.listForRef({ owner, repo, ref: data.head.sha, per_page: 100 }).catch(() => null);
+                const failing = (response?.data.check_runs ?? [])
+                    .filter((run) => run.status === 'completed' && run.conclusion !== 'success' && run.conclusion !== 'neutral' && run.conclusion !== 'skipped')
+                    .map((run) => run.name);
+                throw new Error(failing.length ? `GitHub refuses to merge: checks failing (${failing.slice(0, 5).join(', ')})` : 'GitHub refuses to merge: required reviews or checks are not satisfied');
+            }
+            throw new Error(messageOf(error));
+        }
+    }
+
+    async setItemState(_ctx: unknown, repositoryFullName: string, itemNumber: number, kind: 'issue' | 'pull_request', state: 'open' | 'closed'): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        if (kind === 'pull_request') await octokit.rest.pulls.update({ owner, repo, pull_number: itemNumber, state });
+        else await octokit.rest.issues.update({ owner, repo, issue_number: itemNumber, state });
+    }
+
+    async listAssignableUsers(_ctx: unknown, repositoryFullName: string): Promise<PlatformAssignableUser[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.issues.listAssignees({ owner, repo, per_page: 100 });
+        return response.data.map((user) => ({ login: user.login, avatarUrl: user.avatar_url ?? null }));
+    }
+
+    async setItemAssignee(_ctx: unknown, repositoryFullName: string, itemNumber: number, login: string, action: 'add' | 'remove'): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const params = { owner, repo, issue_number: itemNumber, assignees: [login] };
+        if (action === 'add') await octokit.rest.issues.addAssignees(params);
+        else await octokit.rest.issues.removeAssignees(params);
+    }
+
+    async listMilestones(_ctx: unknown, repositoryFullName: string): Promise<PlatformMilestone[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.issues.listMilestones({ owner, repo, state: 'all', sort: 'due_on', direction: 'asc', per_page: 100 });
+        return response.data.map((milestone) => ({ number: milestone.number, title: milestone.title, state: milestone.state, dueOn: milestone.due_on ?? null }));
+    }
+
+    /** GitHub numbers issues and pull requests together, so `kind` changes nothing on this host. */
+    async setItemMilestone(_ctx: unknown, repositoryFullName: string, itemNumber: number, _kind: 'issue' | 'pull_request', milestone: number | null): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        await octokit.rest.issues.update({ owner, repo, issue_number: itemNumber, milestone });
     }
 
     async listDiscussions(_ctx: unknown, repositoryFullName: string, limit = MAX): Promise<Array<{ number: number; title: string; url: string; category: string; comments: number; answered: boolean; updatedAt: string }>> {

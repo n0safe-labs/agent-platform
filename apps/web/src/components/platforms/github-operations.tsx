@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { ActivityIcon, ChevronDownIcon, ChevronRightIcon, GitBranchIcon, GitPullRequestIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RocketIcon, RotateCwIcon, SearchIcon, ShieldAlertIcon, TagIcon } from 'lucide-react';
+import { ActivityIcon, ChevronDownIcon, ChevronRightIcon, FlagIcon, GitBranchIcon, GitMergeIcon, GitPullRequestIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RocketIcon, RotateCwIcon, SearchIcon, ShieldAlertIcon, TagIcon, UserPlusIcon, XCircleIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
@@ -68,6 +68,14 @@ export function GithubOperations({ status }: { status: HostStatus }) {
     const [checkRef, setCheckRef] = useState(status.repositories[0]?.defaultBranch ?? '');
     const [issueNumber, setIssueNumber] = useState('');
     const [issueLabel, setIssueLabel] = useState('');
+    const [itemKind, setItemKind] = useState<'issue' | 'pull_request'>('issue');
+    const [assignee, setAssignee] = useState('');
+    const [milestone, setMilestone] = useState('');
+    const [stateTarget, setStateTarget] = useState<'open' | 'closed' | null>(null);
+    const [mergeOpen, setMergeOpen] = useState(false);
+    const [mergeMethod, setMergeMethod] = useState<'merge' | 'squash' | 'rebase'>('merge');
+    const [mergeTitle, setMergeTitle] = useState('');
+    const [mergeMessage, setMergeMessage] = useState('');
     const [cancelTarget, setCancelTarget] = useState<{ id: number; name: string } | null>(null);
     const queryClient = useQueryClient();
     const navigate = useNavigate();
@@ -91,6 +99,18 @@ export function GithubOperations({ status }: { status: HostStatus }) {
     });
     const labels = useQuery({
         ...orpc.codeHost.labels.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
+        enabled: isGithub && Boolean(repository),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const assignable = useQuery({
+        ...orpc.codeHost.assignableUsers.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
+        enabled: isGithub && Boolean(repository),
+        staleTime: 300_000,
+        retry: false,
+    });
+    const milestones = useQuery({
+        ...orpc.codeHost.milestones.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
         enabled: isGithub && Boolean(repository),
         staleTime: 60_000,
         retry: false,
@@ -202,10 +222,58 @@ export function GithubOperations({ status }: { status: HostStatus }) {
             onError: (error) => toast.error(error.message),
         }),
     );
+    const mergeAction = useMutation(
+        orpc.codeHost.mergePullRequest.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the merge');
+                else {
+                    toast.success('Pull request merged');
+                    setMergeOpen(false);
+                    setMergeTitle('');
+                    setMergeMessage('');
+                }
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const stateAction = useMutation(
+        orpc.codeHost.setItemState.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the change');
+                else {
+                    toast.success(stateTarget === 'closed' ? 'Closed' : 'Reopened');
+                    setStateTarget(null);
+                }
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const assignAction = useMutation(
+        orpc.codeHost.assignItem.mutationOptions({
+            onSuccess: (result, variables) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the assignment');
+                else toast.success(`${variables.login} ${variables.action === 'add' ? 'assigned' : 'unassigned'}`);
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const milestoneAction = useMutation(
+        orpc.codeHost.setItemMilestone.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the milestone change');
+                else toast.success('Milestone updated');
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.milestones.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
     if (!isGithub || !status.repositories.length) return null;
     const data = operations.data;
     const issueNumberValue = Number(issueNumber);
-    const canChangeLabel = Number.isInteger(issueNumberValue) && issueNumberValue > 0 && Boolean(issueLabel) && !labelAction.isPending;
+    const itemReady = Number.isInteger(issueNumberValue) && issueNumberValue > 0;
+    const canChangeLabel = itemReady && Boolean(issueLabel) && !labelAction.isPending;
+    const canAssign = itemReady && Boolean(assignee) && !assignAction.isPending;
+    const canSetMilestone = itemReady && Boolean(milestone) && !milestoneAction.isPending;
     return (
         <Card>
             <CardHeader>
@@ -386,6 +454,46 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                             <p className="text-xs text-muted-foreground">Changing labels needs the App&apos;s issues-write permission; a missing label or permission is reported above.</p>
                         </section>
                         <section className="grid gap-2 lg:col-span-2">
+                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitPullRequestIcon className="size-3.5" />Issues and pull requests</h3>
+                            <div className="flex flex-wrap items-end gap-2">
+                                <Field label="Number" htmlFor="item-number">
+                                    <Input id="item-number" className="w-28" inputMode="numeric" value={issueNumber} onChange={(event) => setIssueNumber(event.target.value)} placeholder="42" />
+                                </Field>
+                                <Field label="Kind" htmlFor="item-kind">
+                                    <select id="item-kind" className="h-9 rounded-md border bg-background px-2 text-sm" value={itemKind} onChange={(event) => setItemKind(event.target.value as 'issue' | 'pull_request')}>
+                                        <option value="issue">Issue</option>
+                                        <option value="pull_request">Pull request</option>
+                                    </select>
+                                </Field>
+                                <Field label="Assignee" htmlFor="item-assignee">
+                                    <select id="item-assignee" className="h-9 min-w-40 rounded-md border bg-background px-2 text-sm" value={assignee} onChange={(event) => setAssignee(event.target.value)}>
+                                        <option value="">Pick a person…</option>
+                                        {(assignable.data?.users ?? []).map((user) => <option key={user.login} value={user.login}>{user.login}</option>)}
+                                    </select>
+                                </Field>
+                                <Button size="sm" disabled={!canAssign} onClick={() => assignAction.mutate({ platform: 'github', repositoryFullName: repository, number: issueNumberValue, login: assignee, action: 'add' })}><UserPlusIcon />Assign</Button>
+                                <Button size="sm" variant="outline" disabled={!canAssign} onClick={() => assignAction.mutate({ platform: 'github', repositoryFullName: repository, number: issueNumberValue, login: assignee, action: 'remove' })}>Unassign</Button>
+                            </div>
+                            <div className="flex flex-wrap items-end gap-2">
+                                <Field label="Milestone" htmlFor="item-milestone">
+                                    <select id="item-milestone" className="h-9 min-w-48 rounded-md border bg-background px-2 text-sm" value={milestone} onChange={(event) => setMilestone(event.target.value)}>
+                                        <option value="">Pick a milestone…</option>
+                                        {(milestones.data?.milestones ?? []).map((entry) => <option key={entry.number} value={entry.number}>{entry.title}{entry.state === 'closed' ? ' (closed)' : ''}</option>)}
+                                    </select>
+                                </Field>
+                                <Button size="sm" disabled={!canSetMilestone} onClick={() => milestoneAction.mutate({ platform: 'github', repositoryFullName: repository, number: issueNumberValue, kind: itemKind, milestone: Number(milestone) })}><FlagIcon />Set milestone</Button>
+                                <Button size="sm" variant="outline" disabled={!itemReady || milestoneAction.isPending} onClick={() => milestoneAction.mutate({ platform: 'github', repositoryFullName: repository, number: issueNumberValue, kind: itemKind, milestone: null })}>Clear</Button>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Button size="sm" variant="outline" disabled={!itemReady} onClick={() => setStateTarget('closed')}><XCircleIcon />Close…</Button>
+                                <Button size="sm" variant="outline" disabled={!itemReady} onClick={() => setStateTarget('open')}><RotateCwIcon />Reopen…</Button>
+                                <Button size="sm" disabled={!itemReady || itemKind !== 'pull_request'} onClick={() => setMergeOpen(true)}><GitMergeIcon />Merge pull request…</Button>
+                            </div>
+                            {assignable.isError ? <Notice tone="warn" title="Could not list the assignable people">{assignable.error.message}</Notice> : null}
+                            {milestones.isError ? <Notice tone="warn" title="Could not list the milestones">{milestones.error.message}</Notice> : null}
+                            <p className="text-xs text-muted-foreground">Assigning, closing and setting a milestone need the App&apos;s issues-write permission; merging needs pull-requests-write. A refusal from GitHub (conflicts, failing checks) is reported.</p>
+                        </section>
+                        <section className="grid gap-2 lg:col-span-2">
                             <div className="flex items-center justify-between gap-2">
                                 <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><MessageSquareIcon className="size-3.5" />Discussions</h3>
                                 <Button size="xs" variant="outline" onClick={() => setComposing(true)}><PlusIcon />New discussion</Button>
@@ -450,6 +558,47 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                     <DialogFooter>
                         <Button variant="ghost" onClick={() => setCancelTarget(null)}>Keep running</Button>
                         <LoadingButton loading={act.isPending} onClick={() => cancelTarget && act.mutate({ platform: 'github', repositoryFullName: repository, action: 'cancel', runId: cancelTarget.id })}>Cancel run</LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={stateTarget !== null} onOpenChange={(open) => { if (!open) setStateTarget(null); }}>
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>{stateTarget === 'open' ? 'Reopen' : 'Close'} #{issueNumberValue}?</DialogTitle>
+                        <DialogDescription>
+                            {stateTarget === 'open'
+                                ? `The ${itemKind === 'pull_request' ? 'pull request' : 'issue'} becomes open again.`
+                                : `The ${itemKind === 'pull_request' ? 'pull request' : 'issue'} stops accepting work until it is reopened; nothing is deleted.`}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setStateTarget(null)}>Cancel</Button>
+                        <LoadingButton loading={stateAction.isPending} onClick={() => stateAction.mutate({ platform: 'github', repositoryFullName: repository, number: issueNumberValue, kind: itemKind, state: stateTarget ?? 'closed' })}>
+                            {stateTarget === 'open' ? 'Reopen' : 'Close'}
+                        </LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={mergeOpen} onOpenChange={setMergeOpen}>
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Merge pull request #{issueNumberValue}</DialogTitle>
+                        <DialogDescription>GitHub refuses the merge when required checks fail or the branch conflicts; the reason is reported.</DialogDescription>
+                    </DialogHeader>
+                    <div className="grid gap-4">
+                        <Field label="Method" htmlFor="merge-method">
+                            <select id="merge-method" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={mergeMethod} onChange={(event) => setMergeMethod(event.target.value as 'merge' | 'squash' | 'rebase')}>
+                                <option value="merge">Create a merge commit</option>
+                                <option value="squash">Squash and merge</option>
+                                <option value="rebase">Rebase and merge</option>
+                            </select>
+                        </Field>
+                        <Field label="Title (optional)" htmlFor="merge-title"><Input id="merge-title" value={mergeTitle} onChange={(event) => setMergeTitle(event.target.value)} maxLength={300} placeholder="Defaults to the pull request title" /></Field>
+                        <Field label="Message (optional)" htmlFor="merge-message"><Textarea id="merge-message" rows={3} value={mergeMessage} onChange={(event) => setMergeMessage(event.target.value)} /></Field>
+                    </div>
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setMergeOpen(false)}>Cancel</Button>
+                        <LoadingButton loading={mergeAction.isPending} disabled={!itemReady} onClick={() => mergeAction.mutate({ platform: 'github', repositoryFullName: repository, number: issueNumberValue, method: mergeMethod, ...(mergeTitle.trim() ? { title: mergeTitle.trim() } : {}), ...(mergeMessage.trim() ? { message: mergeMessage.trim() } : {}) })}>Merge</LoadingButton>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
