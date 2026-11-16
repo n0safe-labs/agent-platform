@@ -9,8 +9,10 @@ export interface CostLimits {
 }
 
 export interface ProjectCostLimits extends CostLimits {
-    /** A project hard ceiling only stops when its budget action is block. Defaults to true. */
+    /** A project hard ceiling only stops when its budget action cancels running jobs. Defaults to true. */
     enforceHard?: boolean;
+    /** Project month-to-date spend; the ceilings are compared with it. Defaults to the job spend (standalone use). */
+    spentUsd?: number | null;
 }
 
 export type BreakerLevel = 'ok' | 'soft' | 'hard';
@@ -20,6 +22,8 @@ export interface CostBreakerDecision {
     level: BreakerLevel;
     action: BreakerAction;
     spentUsd: number;
+    /** Project month-to-date spend when the project limits carried it. */
+    projectSpentUsd: number | null;
     effectiveSoftUsd: number | null;
     effectiveHardUsd: number | null;
     /** Share of the tightest ceiling; null when there is no ceiling. */
@@ -42,7 +46,7 @@ const tighter = (...values: Array<number | null>): number | null => {
     return present.length ? Math.min(...present) : null;
 };
 
-/** Job hard limits always stop; project hard limits stop only when the project's budget action blocks new work. */
+/** Job hard limits always stop; project hard limits stop only when the project's action cancels running jobs. */
 export const evaluateCostBreaker = (
     spentUsd: number,
     limits: { job?: CostLimits | null; project?: ProjectCostLimits | null } = {},
@@ -53,41 +57,53 @@ export const evaluateCostBreaker = (
     const jobHard = ceiling(limits.job?.hardUsd, 'job hardUsd');
     const projectSoft = ceiling(limits.project?.softUsd, 'project softUsd');
     const projectHard = ceiling(limits.project?.hardUsd, 'project hardUsd');
+    const projectSpent = ceiling(limits.project?.spentUsd, 'project spentUsd') ?? spentUsd;
     const enforceProjectHard = limits.project?.enforceHard !== false;
 
     const effectiveSoftUsd = tighter(jobSoft, projectSoft);
     const jobHardHit = jobHard !== null && spentUsd >= jobHard;
-    const projectHardHit = enforceProjectHard && projectHard !== null && spentUsd >= projectHard;
+    const projectHardHit = enforceProjectHard && projectHard !== null && projectSpent >= projectHard;
     const hardUsd = tighter(jobHard, enforceProjectHard ? projectHard : null);
-    const base = { spentUsd, effectiveSoftUsd, effectiveHardUsd: hardUsd };
+    const base = { spentUsd, projectSpentUsd: limits.project?.spentUsd === undefined || limits.project?.spentUsd === null ? null : projectSpent, effectiveSoftUsd, effectiveHardUsd: hardUsd };
 
     if (jobHardHit || projectHardHit) {
+        const share = jobHardHit ? (jobHard && jobHard > 0 ? spentUsd / jobHard : null) : projectHard && projectHard > 0 ? projectSpent / projectHard : null;
         return {
             ...base,
             level: 'hard',
             action: 'stop',
-            percent: hardUsd && hardUsd > 0 ? spentUsd / hardUsd : null,
+            percent: share,
             remainingUsd: hardUsd === null ? null : Math.max(0, hardUsd - spentUsd),
-            message: `The hard cost limit of ${money(hardUsd ?? spentUsd)} is reached (${money(spentUsd)} spent). The run stops.`,
+            message: projectHardHit && !jobHardHit
+                ? `The project's hard cost limit of ${money(projectHard!)} is reached (${money(projectSpent)} spent this month). The run stops.`
+                : `The hard cost limit of ${money(hardUsd ?? spentUsd)} is reached (${money(spentUsd)} spent). The run stops.`,
         };
     }
-    const softHit = effectiveSoftUsd !== null && spentUsd >= effectiveSoftUsd;
+    const jobSoftHit = jobSoft !== null && spentUsd >= jobSoft;
+    const projectSoftHit = projectSoft !== null && projectSpent >= projectSoft;
+    const softHit = jobSoftHit || projectSoftHit;
     return {
         ...base,
         level: softHit ? 'soft' : 'ok',
         action: softHit ? 'warn' : 'continue',
-        percent: criticalPercent(spentUsd, effectiveSoftUsd, hardUsd),
+        percent: criticalPercent(spentUsd, jobSoft, jobHard, projectSpent, projectSoft, projectHard),
         remainingUsd: hardUsd === null ? null : Math.max(0, hardUsd - spentUsd),
-        message: softHit
-            ? `The soft cost limit of ${money(effectiveSoftUsd!)} is reached (${money(spentUsd)} spent); the run may continue.`
-            : `Within the cost limits (${money(spentUsd)} spent).`,
+        message: projectSoftHit && !jobSoftHit
+            ? `The project's soft cost limit of ${money(projectSoft!)} is reached (${money(projectSpent)} spent this month); the run may continue.`
+            : softHit
+              ? `The soft cost limit of ${money(effectiveSoftUsd!)} is reached (${money(spentUsd)} spent); the run may continue.`
+              : `Within the cost limits (${money(spentUsd)} spent).`,
     };
 };
 
-const criticalPercent = (spent: number, soft: number | null, hard: number | null): number | null => {
-    if (hard !== null && hard > 0) return spent / hard;
-    if (soft !== null && soft > 0) return spent / soft;
-    return null;
+const criticalPercent = (jobSpent: number, jobSoft: number | null, jobHard: number | null, projectSpent: number, projectSoft: number | null, projectHard: number | null): number | null => {
+    const shares: number[] = [];
+    if (jobHard !== null && jobHard > 0) shares.push(jobSpent / jobHard);
+    if (projectHard !== null && projectHard > 0) shares.push(projectSpent / projectHard);
+    if (shares.length) return Math.max(...shares);
+    if (jobSoft !== null && jobSoft > 0) shares.push(jobSpent / jobSoft);
+    if (projectSoft !== null && projectSoft > 0) shares.push(projectSpent / projectSoft);
+    return shares.length ? Math.max(...shares) : null;
 };
 
 /** Reads a `costLimit` JSON value from a job target or a request body; junk becomes "no limit" rather than a crash. */

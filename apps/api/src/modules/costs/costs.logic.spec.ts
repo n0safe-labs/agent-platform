@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { budgetState, buildOverview, collectPrices, costOf, fillDays, levelsReached, lookupPrice, parsePriceItems, periodStart, repriceRows, usageFromEvents, type CostRow } from './costs.logic';
+import { budgetActionOf, budgetState, buildAllocation, buildOverview, collectPrices, costOf, fillDays, levelsReached, lookupModelLimit, lookupPrice, numberOrNull, parseModelLimits, parsePriceItems, periodStart, projectMonth, repriceRows, resolveBudget, usageFromEvents, type CostRow } from './costs.logic';
 
 describe('price parsing and lookup', () => {
     it('reads model=input:output and reports what it cannot use', () => {
@@ -57,18 +57,69 @@ describe('budget state', () => {
         expect(budgetState(50, 0)).toEqual({ percent: null, state: 'ok' });
         expect(budgetState(50, null).state).toBe('ok');
     });
-    it('warns from 80% and is over from 100%', () => {
-        expect(budgetState(79.9, 100).state).toBe('ok');
-        expect(budgetState(80, 100).state).toBe('warn');
-        expect(budgetState(99.99, 100).state).toBe('warn');
+    it('warns from 50% and is over from 100%', () => {
+        expect(budgetState(49.9, 100).state).toBe('ok');
+        expect(budgetState(50, 100).state).toBe('warn');
+        expect(budgetState(79.9, 100).state).toBe('warn');
         expect(budgetState(100, 100).state).toBe('over');
         expect(budgetState(150, 100)).toEqual({ percent: 150, state: 'over' });
     });
     it('lists the alert levels reached', () => {
         expect(levelsReached(null)).toEqual([]);
-        expect(levelsReached(79)).toEqual([]);
-        expect(levelsReached(85)).toEqual([80]);
-        expect(levelsReached(120)).toEqual([80, 100]);
+        expect(levelsReached(49)).toEqual([]);
+        expect(levelsReached(55)).toEqual([50]);
+        expect(levelsReached(85)).toEqual([50, 80]);
+        expect(levelsReached(120)).toEqual([50, 80, 100]);
+    });
+});
+
+describe('budget resolution', () => {
+    const setting = (value: unknown, source: 'project' | 'global' = 'project') => ({ value, source });
+
+    it('resolves limits, action and model constraints with provenance', () => {
+        const budget = resolveBudget({
+            monthlyUsd: setting(100),
+            softUsd: setting(70),
+            perJobUsd: setting('2.5', 'global'),
+            action: setting('cancel'),
+            modelLimits: setting(['claude-opus-4=20', 'anthropic/claude-sonnet=90', '*=500']),
+        });
+        expect(budget).toMatchObject({ monthlyUsd: 100, softUsd: 70, perJobUsd: 2.5, action: 'cancel' });
+        expect(budget.modelLimits).toEqual([
+            { model: 'claude-opus-4', usd: 20 },
+            { model: 'anthropic/claude-sonnet', usd: 90 },
+            { model: '*', usd: 500 },
+        ]);
+        expect(budget.sources).toEqual({ monthlyUsd: 'project', softUsd: 'project', perJobUsd: 'global', action: 'project', modelLimits: 'project' });
+    });
+
+    it('reads 0, junk and the legacy block/pause as no limit or the matching action', () => {
+        expect(numberOrNull(0)).toBeNull();
+        expect(numberOrNull('')).toBeNull();
+        expect(numberOrNull('12.5')).toBe(12.5);
+        expect(budgetActionOf('pause')).toBe('block');
+        expect(budgetActionOf('nonsense')).toBe('notify');
+        const { limits, problems } = parseModelLimits(['gpt-4o=10', 'broken', 'x=0', 'y=']);
+        expect(limits).toEqual([{ model: 'gpt-4o', usd: 10 }]);
+        expect(problems).toHaveLength(3);
+    });
+
+    it('picks the most specific model limit', () => {
+        const limits = [{ model: 'claude-*', usd: 50 }, { model: 'anthropic/claude-sonnet', usd: 20 }, { model: 'claude-opus-4', usd: 10 }, { model: '*', usd: 500 }];
+        expect(lookupModelLimit(limits, 'anthropic', 'claude-opus-4')?.usd).toBe(10);
+        expect(lookupModelLimit(limits, 'anthropic', 'claude-sonnet')?.usd).toBe(20);
+        expect(lookupModelLimit(limits, 'anthropic', 'claude-haiku')?.usd).toBe(50);
+        expect(lookupModelLimit(limits, 'other', 'gpt-4o')?.usd).toBe(500);
+        expect(lookupModelLimit([{ model: 'gpt-4o', usd: 1 }], 'openai', 'claude')).toBeNull();
+    });
+});
+
+describe('projection', () => {
+    const projectedAt = new Date('2026-11-13T12:00:00Z');
+    it('projects month-to-date spend over the whole UTC month', () => {
+        expect(projectMonth(26, projectedAt)).toEqual({ projectedUsd: 60, daysElapsed: 13, daysInMonth: 30 });
+        expect(projectMonth(0, projectedAt).projectedUsd).toBe(0);
+        expect(projectMonth(31, new Date('2026-02-28T23:00:00Z'))).toEqual({ projectedUsd: 31, daysElapsed: 28, daysInMonth: 28 });
     });
 });
 
@@ -114,4 +165,32 @@ describe('overview aggregation', () => {
         const fixed = repriceRows(rows, [{ model: 'unknown', inputPerMillion: 1000, outputPerMillion: 0 }]);
         expect(fixed[1]).toMatchObject({ priced: true, costUsd: 1 });
     });
+    it('shows the current month breakdown and projection', () => {
+        expect(overview.month).toMatchObject({ spentUsd: 2, projectedUsd: 4.615385, daysElapsed: 13, daysInMonth: 30 });
+        expect(overview.month.byHarness.find((entry) => entry.harness === 'p')?.costUsd).toBe(2);
+        expect(overview.byHarness.find((entry) => entry.harness === 'q')?.jobs).toBe(1);
+    });
 });
+
+describe('allocation report', () => {
+    const report = buildAllocation({
+        period: 'month',
+        now,
+        rows: [
+            row({ jobId: 'a', provider: 'copilot', model: 'gpt-4o', costUsd: 2 }),
+            row({ jobId: 'b', provider: 'copilot', model: 'gpt-4o', costUsd: 3 }),
+            row({ jobId: 'c', scope: 'jira:KEY', provider: 'claude-code', model: 'sonnet', costUsd: 1 }),
+            row({ jobId: 'd', scope: 'jira:KEY', provider: 'claude-code', model: 'unknown', costUsd: null, priced: false, inputTokens: 0, outputTokens: 0 }),
+        ],
+        budgetOf: (scope) => (scope === 'github:a/b' ? 10 : null),
+        currency: 'USD',
+    });
+
+    it('groups project, harness and model with totals', () => {
+        expect(report.rows).toHaveLength(3);
+        expect(report.rows[0]).toMatchObject({ scope: 'github:a/b', harness: 'copilot', model: 'gpt-4o', jobs: 2, costUsd: 5, budgetUsd: 10, percent: 50, state: 'warn' });
+        expect(report.rows.find((entry) => entry.model === 'unknown')).toMatchObject({ costUsd: null, priced: false, budgetUsd: null, state: 'ok' });
+        expect(report.totals).toEqual({ costUsd: 6, tokens: 450, jobs: 4, unpricedJobs: 1 });
+    });
+});
+

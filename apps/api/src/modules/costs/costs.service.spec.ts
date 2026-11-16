@@ -2,8 +2,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { CostsService } from './costs.service';
 import type { CostRow } from './costs.logic';
 
-function build(options: { rows?: CostRow[]; budget?: number; action?: 'notify' | 'block'; prices?: string[] } = {}) {
+function build(options: { rows?: CostRow[]; budget?: number; soft?: number; perJob?: number; action?: 'notify' | 'block' | 'cancel'; prices?: string[]; modelLimits?: string[] } = {}) {
     const alerts = new Set<string>();
+    const values: Record<string, unknown> = {
+        'budgets.monthlyUsd': options.budget ?? 0,
+        'budgets.softMonthlyUsd': options.soft ?? 0,
+        'budgets.perJobUsd': options.perJob ?? 0,
+        'budgets.action': options.action ?? 'notify',
+        'budgets.modelLimits': options.modelLimits ?? [],
+        'costs.prices': options.prices ?? [],
+        'costs.currency': 'USD',
+    };
     const repository = {
         usageEvents: vi.fn(async () => [{ type: 'agent.usage', payload: { promptTokens: 1_000_000, completionTokens: 0, requests: 1 } }]),
         upsert: vi.fn(async () => undefined),
@@ -15,20 +24,25 @@ function build(options: { rows?: CostRow[]; budget?: number; action?: 'notify' |
             alerts.add(key);
             return true;
         }),
+        alerts: vi.fn(async (limit: number): Promise<Array<{ id: string; scope: string; month: string; level: number; at: Date }>> => []),
     };
     const settings = {
-        getValue: vi.fn(async (key: string) => {
-            if (key === 'budgets.monthlyUsd') return options.budget ?? 0;
-            if (key === 'budgets.action') return options.action ?? 'notify';
-            if (key === 'costs.prices') return options.prices ?? [];
-            return 'USD';
+        get: vi.fn(async (key: string) => ({ value: values[key], source: 'global' })),
+        getValue: vi.fn(async (key: string) => values[key]),
+        set: vi.fn(async (key: string, scope: string, value: unknown) => {
+            values[key] = value;
+            return { key, scope, value };
+        }),
+        reset: vi.fn(async (key: string) => {
+            values[key] = 0;
+            return { key };
         }),
     };
     const coordination = { createMessage: vi.fn(async () => ({})) };
     const service = new CostsService(repository as never, settings as never, coordination as never, { get: () => '' } as never);
     let now = new Date('2026-11-13T12:00:00Z');
     service.clock = () => now;
-    return { service, repository, coordination, setNow: (date: Date) => (now = date) };
+    return { service, repository, settings, coordination, setNow: (date: Date) => (now = date) };
 }
 
 const spent = (amount: number): CostRow => ({ jobId: 'j', scope: 'github:a/b', provider: 'p', model: 'm', inputTokens: 1, outputTokens: 1, cachedTokens: 0, costUsd: amount, priced: true, calls: 1, at: new Date('2026-11-05T00:00:00Z'), title: 't', role: 'r' });
@@ -37,6 +51,19 @@ describe('CostsService.status and alerts', () => {
     it('reports spend, percent and state', async () => {
         const { service } = build({ rows: [spent(85)], budget: 100 });
         expect(await service.status('github:a/b')).toMatchObject({ spent: 85, budget: 100, percent: 85, state: 'warn', action: 'notify' });
+    });
+
+    it('exposes the soft budget and the cancel action', async () => {
+        const { service } = build({ rows: [spent(55)], budget: 100, soft: 60, action: 'cancel' });
+        expect(await service.status('github:a/b')).toMatchObject({ spent: 55, budget: 100, softBudget: 60, percent: 55, state: 'warn', action: 'cancel' });
+    });
+
+    it('announces 50%, 80% and 100% once each per month', async () => {
+        const { service, coordination } = build({ rows: [spent(55)], budget: 100 });
+        await service.checkAlerts('github:a/b');
+        await service.checkAlerts('github:a/b');
+        expect(coordination.createMessage).toHaveBeenCalledTimes(1);
+        expect(coordination.createMessage).toHaveBeenCalledWith(expect.objectContaining({ source: 'orchestrator', scope: 'github:a/b', toJobId: null }));
     });
 
     it('announces 80% once per month and 100% once, then stays quiet', async () => {
@@ -109,6 +136,50 @@ describe('CostsService.overview', () => {
         expect(overview.totals.jobs).toBe(0);
         const month = await service.overview('month');
         expect(month.totals.costUsd).toBe(10);
-        expect(month.byProject[0]).toMatchObject({ budget: 20, percent: 50, state: 'ok' });
+        expect(month.byProject[0]).toMatchObject({ budget: 20, percent: 50, state: 'warn' });
+        expect(month.month).toMatchObject({ spentUsd: 10, projectedUsd: 23.076923, daysElapsed: 13, daysInMonth: 30 });
+    });
+});
+
+describe('CostsService budgets', () => {
+    it('resolves the effective limits and model constraints with provenance', async () => {
+        const { service } = build({ rows: [spent(30)], budget: 100, soft: 60, perJob: 5, action: 'cancel', modelLimits: ['m=10'] });
+        const view = await service.budgetView('github:a/b');
+        expect(view).toMatchObject({ scope: 'github:a/b', monthlyUsd: 100, softUsd: 60, perJobUsd: 5, action: 'cancel', spentUsd: 30, percent: 30, state: 'ok', levels: [] });
+        expect(view.modelLimits).toEqual([{ model: 'm', usd: 10 }]);
+        expect(view.sources.monthlyUsd).toBe('global');
+        expect(view.projectedUsd).toBe(69.230769);
+    });
+
+    it('sets and resets limits through the settings store', async () => {
+        const { service, settings } = build();
+        const view = await service.setBudget({ scope: 'github:a/b', monthlyUsd: 100, softUsd: 60, perJobUsd: 5, action: 'cancel', modelLimits: ['m=10'] });
+        expect(settings.set).toHaveBeenCalledWith('budgets.monthlyUsd', 'github:a/b', 100);
+        expect(settings.set).toHaveBeenCalledWith('budgets.action', 'github:a/b', 'cancel');
+        expect(settings.set).toHaveBeenCalledWith('budgets.modelLimits', 'github:a/b', ['m=10']);
+        expect(view).toMatchObject({ monthlyUsd: 100, softUsd: 60, perJobUsd: 5, action: 'cancel', modelLimits: [{ model: 'm', usd: 10 }] });
+        await service.setBudget({ scope: 'github:a/b', monthlyUsd: null });
+        expect(settings.reset).toHaveBeenCalledWith('budgets.monthlyUsd', 'github:a/b');
+        await service.resetBudget('github:a/b');
+        expect(settings.reset).toHaveBeenCalledWith('budgets.perJobUsd', 'github:a/b');
+        expect(settings.reset).toHaveBeenCalledWith('budgets.modelLimits', 'github:a/b');
+    });
+
+    it('rejects an unusable model limit', async () => {
+        const { service } = build();
+        await expect(service.setBudget({ scope: 'github:a/b', modelLimits: ['nope'] })).rejects.toThrow(/Model limits/);
+    });
+
+    it('reports one model against its monthly limit', async () => {
+        const { service } = build({ rows: [spent(10)], modelLimits: ['m=5'] });
+        expect(await service.modelStatus('github:a/b', 'p', 'm')).toMatchObject({ model: 'm', spent: 10, budget: 5, percent: 200, state: 'over' });
+        expect(await service.modelStatus('github:a/b', 'p', 'other')).toMatchObject({ budget: null, state: 'ok' });
+    });
+
+    it('maps recorded thresholds to alerts', async () => {
+        const { service, repository } = build();
+        repository.alerts.mockResolvedValueOnce([{ id: 'a', scope: 'github:a/b', month: '2026-11', level: 100, at: new Date('2026-11-10T00:00:00Z') }]);
+        const result = await service.alerts(10);
+        expect(result.alerts[0]).toMatchObject({ scope: 'github:a/b', level: 100, kind: 'exceeded' });
     });
 });

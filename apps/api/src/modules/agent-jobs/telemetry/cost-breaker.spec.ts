@@ -24,6 +24,16 @@ describe('evaluateCostBreaker', () => {
         expect(evaluateCostBreaker(6, { project: { hardUsd: 5, enforceHard: false } })).toMatchObject({ level: 'ok', action: 'continue' });
     });
 
+    it('compares project ceilings with month-to-date spend, not with the job spend', () => {
+        const decision = evaluateCostBreaker(3, { project: { hardUsd: 100, spentUsd: 100, enforceHard: true } });
+        expect(decision).toMatchObject({ level: 'hard', action: 'stop', spentUsd: 3, projectSpentUsd: 100 });
+        expect(decision.percent).toBe(1);
+        expect(decision.message).toMatch(/project/);
+        // A pause (enforceHard false) leaves the running job alone; cancel (true) stops it.
+        expect(evaluateCostBreaker(3, { project: { hardUsd: 100, spentUsd: 120, enforceHard: false } })).toMatchObject({ level: 'ok', action: 'continue' });
+        expect(evaluateCostBreaker(3, { project: { hardUsd: 100, spentUsd: 120, enforceHard: true } })).toMatchObject({ level: 'hard', action: 'stop' });
+    });
+
     it('rejects nonsense and reads junk limits as no limit', () => {
         expect(() => evaluateCostBreaker(-1)).toThrow(RangeError);
         expect(() => evaluateCostBreaker(1, { job: { hardUsd: -2 } })).toThrow(RangeError);

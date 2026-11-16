@@ -67,4 +67,14 @@ export class CostsRepository {
         const rows = await this.db.insert(agentBudgetAlerts).values({ scope, month, level }).onConflictDoNothing().returning({ id: agentBudgetAlerts.id });
         return rows.length > 0;
     }
+
+    /** The thresholds already announced, newest first (optionally one scope). */
+    async alerts(limit: number, scope?: string): Promise<Array<{ id: string; scope: string; month: string; level: number; at: Date }>> {
+        return await this.db
+            .select({ id: agentBudgetAlerts.id, scope: agentBudgetAlerts.scope, month: agentBudgetAlerts.month, level: agentBudgetAlerts.level, at: agentBudgetAlerts.at })
+            .from(agentBudgetAlerts)
+            .where(scope ? eq(agentBudgetAlerts.scope, scope) : undefined)
+            .orderBy(desc(agentBudgetAlerts.at), desc(agentBudgetAlerts.level))
+            .limit(limit);
+    }
 }

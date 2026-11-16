@@ -1,9 +1,12 @@
-import { estimateCost, parseModelPrices, priceFor, type BudgetState, type CostPeriod, type CostsOverview, type ModelPrice } from '@agent-platform/api-contracts';
+import { estimateCost, parseModelPrices, priceFor, type AllocationReport, type BudgetAction, type BudgetSource, type BudgetState, type CostPeriod, type CostsOverview, type ModelLimit, type ModelPrice } from '@agent-platform/api-contracts';
 
-/** Pure functions behind the costs service: prices, cost math, budget thresholds, periods and the overview. */
+/** Pure functions behind the costs service: prices, cost math, budget thresholds, periods, allocation and the overview. */
 
+/** Warning thresholds: 50% and 80% warn, 100% is the hard limit. */
+export const NOTICE_PERCENT = 50;
 export const WARN_PERCENT = 80;
 export const OVER_PERCENT = 100;
+export const ALERT_LEVELS = [NOTICE_PERCENT, WARN_PERCENT, OVER_PERCENT] as const;
 const DAY_MS = 24 * 3600 * 1000;
 
 // ------------------------------------------------------------------------------------------------ prices
@@ -99,21 +102,117 @@ export interface BudgetStatus {
     spent: number;
     /** Null when no budget is set (0 = no limit). */
     budget: number | null;
+    /** The early-warning limit in USD, when one is set separately from the hard limit. */
+    softBudget?: number | null;
     percent: number | null;
     state: BudgetState;
-    action: 'notify' | 'block';
+    action: BudgetAction;
 }
 
 export function budgetState(spent: number, budget: number | null | undefined): { percent: number | null; state: BudgetState } {
     if (!budget || budget <= 0) return { percent: null, state: 'ok' };
     const percent = (spent / budget) * 100;
-    return { percent: Math.round(percent * 10) / 10, state: percent >= OVER_PERCENT ? 'over' : percent >= WARN_PERCENT ? 'warn' : 'ok' };
+    return { percent: Math.round(percent * 10) / 10, state: percent >= OVER_PERCENT ? 'over' : percent >= NOTICE_PERCENT ? 'warn' : 'ok' };
 }
 
-/** The alert levels (80, 100) a percentage has reached. */
-export function levelsReached(percent: number | null): Array<80 | 100> {
+/** The alert levels (50, 80, 100) a percentage has reached. */
+export function levelsReached(percent: number | null): Array<50 | 80 | 100> {
     if (percent === null) return [];
-    return ([80, 100] as const).filter((level) => percent >= level);
+    return ALERT_LEVELS.filter((level) => percent >= level);
+}
+
+/** A positive setting value as a limit; 0, empty or junk means "no limit". */
+export function numberOrNull(value: unknown): number | null {
+    const number = typeof value === 'string' && value.trim() ? Number(value) : value;
+    return typeof number === 'number' && Number.isFinite(number) && number > 0 ? Math.round(number * 1e6) / 1e6 : null;
+}
+
+export function budgetActionOf(value: unknown): BudgetAction {
+    if (value === 'cancel') return 'cancel';
+    // `pause` was the old label of block; keep it working for stored values.
+    if (value === 'block' || value === 'pause') return 'block';
+    return 'notify';
+}
+
+/** `model=usd` entries (also `provider/model=usd` and `*`); unusable entries are reported, never thrown. */
+export function parseModelLimits(items: readonly string[] | null | undefined): { limits: ModelLimit[]; problems: string[] } {
+    const limits: ModelLimit[] = [];
+    const problems: string[] = [];
+    for (const raw of items ?? []) {
+        const item = String(raw).trim();
+        if (!item) continue;
+        const match = /^([^=\s]+)=(\d+(?:\.\d+)?)$/.exec(item);
+        const usd = match ? Number(match[2]) : NaN;
+        if (!match || !Number.isFinite(usd) || usd <= 0) {
+            problems.push(`“${item.slice(0, 60)}” is not model=usd`);
+            continue;
+        }
+        limits.push({ model: match[1]!, usd });
+    }
+    return { limits, problems };
+}
+
+/** The most specific monthly model limit: the model id, then `provider/model`, then a catch-all `*`. */
+export function lookupModelLimit(limits: readonly ModelLimit[], provider: string | null | undefined, model: string | null | undefined): ModelLimit | null {
+    const id = (model ?? '').trim().toLowerCase();
+    const specific = limits.filter((limit) => limit.model !== '*');
+    if (id) {
+        const exact = specific.find((limit) => limit.model.toLowerCase() === id);
+        if (exact) return exact;
+        if (provider) {
+            const qualified = specific.find((limit) => limit.model.toLowerCase() === `${provider}/${id}`.toLowerCase());
+            if (qualified) return qualified;
+        }
+        const prefixes = specific.filter((limit) => limit.model.endsWith('*') && id.startsWith(limit.model.slice(0, -1).toLowerCase())).sort((a, b) => b.model.length - a.model.length);
+        if (prefixes[0]) return prefixes[0];
+    }
+    return limits.find((limit) => limit.model === '*') ?? null;
+}
+
+export interface NumberSetting {
+    value: unknown;
+    source: BudgetSource;
+}
+
+export interface ResolvedBudget {
+    monthlyUsd: number | null;
+    softUsd: number | null;
+    perJobUsd: number | null;
+    action: BudgetAction;
+    modelLimits: ModelLimit[];
+    sources: { monthlyUsd: BudgetSource; softUsd: BudgetSource; perJobUsd: BudgetSource; action: BudgetSource; modelLimits: BudgetSource };
+}
+
+/** Merge the resolved settings of one scope into the budget the services enforce. */
+export function resolveBudget(input: {
+    monthlyUsd: NumberSetting;
+    softUsd: NumberSetting;
+    perJobUsd: NumberSetting;
+    action: NumberSetting;
+    modelLimits: NumberSetting;
+}): ResolvedBudget {
+    const items = Array.isArray(input.modelLimits.value) ? (input.modelLimits.value as string[]) : [];
+    return {
+        monthlyUsd: numberOrNull(input.monthlyUsd.value),
+        softUsd: numberOrNull(input.softUsd.value),
+        perJobUsd: numberOrNull(input.perJobUsd.value),
+        action: budgetActionOf(input.action.value),
+        modelLimits: parseModelLimits(items).limits,
+        sources: {
+            monthlyUsd: input.monthlyUsd.source,
+            softUsd: input.softUsd.source,
+            perJobUsd: input.perJobUsd.source,
+            action: input.action.source,
+            modelLimits: input.modelLimits.source,
+        },
+    };
+}
+
+/** Straight-line projection of a month-to-date spend over the whole UTC month. */
+export function projectMonth(spent: number, now: Date): { projectedUsd: number; daysElapsed: number; daysInMonth: number } {
+    const daysInMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0)).getUTCDate();
+    const daysElapsed = Math.min(daysInMonth, Math.max(1, now.getUTCDate()));
+    return { projectedUsd: round((Math.max(0, spent) / daysElapsed) * daysInMonth), daysElapsed, daysInMonth };
 }
 
 export const monthKey = (date: Date): string => date.toISOString().slice(0, 7);
@@ -188,6 +287,38 @@ export interface OverviewInput {
     currency: string;
 }
 
+type Group = { costUsd: number; tokens: number; jobs: number; priced: boolean };
+
+const groupInto = (rows: readonly CostRow[], keyOf: (row: CostRow) => string): Map<string, Group> => {
+    const groups = new Map<string, Group>();
+    for (const row of rows) {
+        const key = keyOf(row);
+        const group = groups.get(key) ?? { costUsd: 0, tokens: 0, jobs: 0, priced: true };
+        group.costUsd += row.costUsd ?? 0;
+        group.tokens += row.inputTokens + row.outputTokens;
+        group.jobs += 1;
+        if (!row.priced) group.priced = false;
+        groups.set(key, group);
+    }
+    return groups;
+};
+
+const monthBreakdown = (rows: readonly CostRow[], now: Date) => {
+    const byHarness = groupInto(rows, (row) => row.provider || '(unknown harness)');
+    const byModel = groupInto(rows, (row) => `${row.provider}\u0000${row.model}`);
+    return {
+        byHarness: [...byHarness.entries()]
+            .map(([harness, group]) => ({ harness, costUsd: round(group.costUsd), tokens: group.tokens, jobs: group.jobs, priced: group.priced, projectedUsd: projectMonth(group.costUsd, now).projectedUsd }))
+            .sort((a, b) => b.costUsd - a.costUsd || a.harness.localeCompare(b.harness)),
+        byModel: [...byModel.entries()]
+            .map(([key, group]) => {
+                const [provider, model] = key.split('\u0000');
+                return { provider: provider!, model: model ?? '', costUsd: round(group.costUsd), tokens: group.tokens, jobs: group.jobs, priced: group.priced, projectedUsd: projectMonth(group.costUsd, now).projectedUsd };
+            })
+            .sort((a, b) => b.costUsd - a.costUsd || b.tokens - a.tokens),
+    };
+};
+
 export function buildOverview(input: OverviewInput): CostsOverview {
     const since = periodStart(input.period, input.now);
     const rows = input.rows.filter((row) => row.at >= since);
@@ -226,6 +357,10 @@ export function buildOverview(input: OverviewInput): CostsOverview {
             return { scope, costUsd: round(value.costUsd), jobs: value.jobs, monthCostUsd: round(input.monthSpent.get(scope) ?? 0), budget: budget && budget > 0 ? budget : null, percent: status.percent, state: status.state };
         })
         .sort((a, b) => b.costUsd - a.costUsd || a.scope.localeCompare(b.scope));
+    const monthRows = input.rows.filter((row) => row.at >= monthStart(input.now));
+    const monthSpentTotal = monthRows.reduce((sum, row) => sum + (row.costUsd ?? 0), 0);
+    const projection = projectMonth(monthSpentTotal, input.now);
+    const harnessRows = groupInto(rows, (row) => row.provider || '(unknown harness)');
     return {
         period: input.period,
         since: since.toISOString(),
@@ -234,6 +369,10 @@ export function buildOverview(input: OverviewInput): CostsOverview {
         byDay: fillDays(rows, since, input.now),
         byProject,
         byModel: [...models.values()].map((m) => ({ ...m, costUsd: round(m.costUsd) })).sort((a, b) => b.costUsd - a.costUsd || b.tokens - a.tokens),
+        byHarness: [...harnessRows.entries()]
+            .map(([harness, group]) => ({ harness, costUsd: round(group.costUsd), tokens: group.tokens, jobs: group.jobs, priced: group.priced }))
+            .sort((a, b) => b.costUsd - a.costUsd || a.harness.localeCompare(b.harness)),
+        month: { spentUsd: round(monthSpentTotal), ...projection, ...monthBreakdown(monthRows, input.now) },
         topJobs: [...rows]
             .sort((a, b) => (b.costUsd ?? 0) - (a.costUsd ?? 0) || b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens))
             .slice(0, 10)
@@ -242,3 +381,66 @@ export function buildOverview(input: OverviewInput): CostsOverview {
         budgetsConfigured: byProject.some((p) => p.budget !== null) || [...input.monthSpent.keys()].some((scope) => (input.budgetOf(scope) ?? 0) > 0),
     };
 }
+
+export interface AllocationInput {
+    period: CostPeriod;
+    now: Date;
+    rows: readonly CostRow[];
+    budgetOf: (scope: string) => number | null;
+    currency: string;
+}
+
+/** Rows grouped by project, harness and model, with each group's project budget state. */
+export function buildAllocation(input: AllocationInput): AllocationReport {
+    const since = periodStart(input.period, input.now);
+    const rows = input.rows.filter((row) => row.at >= since);
+    const monthSpent = new Map<string, number>();
+    for (const row of input.rows) if (row.at >= monthStart(input.now)) monthSpent.set(row.scope, (monthSpent.get(row.scope) ?? 0) + (row.costUsd ?? 0));
+    const groups = new Map<string, { scope: string; harness: string; model: string; group: Group; priced: boolean; inputTokens: number; outputTokens: number }>();
+    const totals = { costUsd: 0, tokens: 0, jobs: 0, unpricedJobs: 0 };
+    for (const row of rows) {
+        const harness = row.provider || '(unknown harness)';
+        const key = `${row.scope}\u0000${harness}\u0000${row.model}`;
+        const entry = groups.get(key) ?? { scope: row.scope, harness, model: row.model, group: { costUsd: 0, tokens: 0, jobs: 0, priced: true }, priced: true, inputTokens: 0, outputTokens: 0 };
+        entry.group.costUsd += row.costUsd ?? 0;
+        entry.group.tokens += row.inputTokens + row.outputTokens;
+        entry.group.jobs += 1;
+        entry.inputTokens += row.inputTokens;
+        entry.outputTokens += row.outputTokens;
+        if (!row.priced) {
+            entry.group.priced = false;
+            entry.priced = false;
+            totals.unpricedJobs += 1;
+        }
+        groups.set(key, entry);
+        totals.costUsd += row.costUsd ?? 0;
+        totals.tokens += row.inputTokens + row.outputTokens;
+        totals.jobs += 1;
+    }
+    return {
+        period: input.period,
+        since: since.toISOString(),
+        currency: input.currency,
+        rows: [...groups.values()]
+            .map((entry) => {
+                const status = budgetState(monthSpent.get(entry.scope) ?? 0, input.budgetOf(entry.scope));
+                return {
+                    scope: entry.scope,
+                    harness: entry.harness,
+                    model: entry.model,
+                    jobs: entry.group.jobs,
+                    inputTokens: entry.inputTokens,
+                    outputTokens: entry.outputTokens,
+                    tokens: entry.group.tokens,
+                    costUsd: entry.priced || entry.group.costUsd > 0 ? round(entry.group.costUsd) : null,
+                    priced: entry.priced,
+                    budgetUsd: numberOrNull(input.budgetOf(entry.scope)),
+                    percent: status.percent,
+                    state: status.state,
+                };
+            })
+            .sort((a, b) => (b.costUsd ?? 0) - (a.costUsd ?? 0) || a.scope.localeCompare(b.scope) || a.harness.localeCompare(b.harness) || a.model.localeCompare(b.model)),
+        totals: { ...totals, costUsd: round(totals.costUsd) },
+    };
+}
+
