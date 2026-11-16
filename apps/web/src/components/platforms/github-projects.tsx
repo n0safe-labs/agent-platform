@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeftIcon, ChevronRightIcon, Columns3Icon, MoveRightIcon } from 'lucide-react';
+import { ChevronLeftIcon, ChevronRightIcon, Columns3Icon, MoveRightIcon, PlusIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
@@ -37,6 +37,11 @@ export function GithubProjects({ repository }: { repository: string }) {
     const [number, setNumber] = useState('');
     const [kind, setKind] = useState<'issue' | 'pull_request'>('issue');
     const [bulk, setBulk] = useState('');
+    const [addMode, setAddMode] = useState<'existing' | 'draft'>('existing');
+    const [addNumber, setAddNumber] = useState('');
+    const [addTitle, setAddTitle] = useState('');
+    const [addBody, setAddBody] = useState('');
+    const [addDefault, setAddDefault] = useState(false);
     const queryClient = useQueryClient();
     const projects = useQuery({
         ...orpc.codeHost.projectFields.queryOptions({ input: { platform: PLATFORM, repositoryFullName: repository, ...(cursor ? { after: cursor } : {}) } }),
@@ -64,6 +69,21 @@ export function GithubProjects({ repository }: { repository: string }) {
             onError: (error) => toast.error(error.message),
         }),
     );
+    const addItem = useMutation(
+        orpc.codeHost.addProjectItem.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused to add the item');
+                else {
+                    toast.success(result.draft ? 'Draft issue created on the board' : 'Added to the board');
+                    setAddNumber('');
+                    setAddTitle('');
+                    setAddBody('');
+                }
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.projectFields.queryKey({ input: { platform: PLATFORM, repositoryFullName: repository, ...(cursor ? { after: cursor } : {}) } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
     const board = projects.data?.projects.find((entry) => entry.id === projectId);
     const field = board?.fields.find((entry) => entry.id === fieldId);
     const optionName = () => field?.options.find((entry) => entry.id === optionId)?.name ?? field?.iterations?.find((entry) => entry.id === iterationId)?.title ?? (text.trim() || 'the chosen value');
@@ -72,6 +92,9 @@ export function GithubProjects({ repository }: { repository: string }) {
     const singleReady = Boolean(projectId && fieldId) && current.ready && Number.isInteger(itemNumber) && itemNumber > 0;
     const bulkNumbers = [...new Set(bulk.split(/[\s,]+/).map((entry) => Number(entry)).filter((entry) => Number.isInteger(entry) && entry > 0))];
     const bulkReady = Boolean(projectId && fieldId) && current.ready && bulkNumbers.length > 0 && bulkNumbers.length <= BULK_LIMIT;
+    const addNumberValue = Number(addNumber);
+    const addReady = Boolean(projectId) && (addMode === 'draft' ? Boolean(addTitle.trim()) : Number.isInteger(addNumberValue) && addNumberValue > 0) && !addItem.isPending;
+    const defaultsReady = Boolean(addDefault && fieldId && current.ready);
     const goNext = () => {
         if (!projects.data?.nextCursor) return;
         setPrevious((current) => [...current, cursor]);
@@ -177,6 +200,56 @@ export function GithubProjects({ repository }: { repository: string }) {
                                 ))}
                             </ul>
                         ) : null}
+                    </div>
+                    <div className="grid gap-2 rounded-md border p-2.5">
+                        <p className="text-xs font-medium text-muted-foreground">Add an item to the board</p>
+                        <div className="flex flex-wrap items-end gap-2">
+                            <Field label="What to add" htmlFor="project-add-mode">
+                                <select id="project-add-mode" className="h-9 rounded-md border bg-background px-2 text-sm" value={addMode} onChange={(event) => setAddMode(event.target.value as 'existing' | 'draft')}>
+                                    <option value="existing">Link an existing issue or PR</option>
+                                    <option value="draft">Create a draft issue on the board</option>
+                                </select>
+                            </Field>
+                            {addMode === 'existing' ? (
+                                <>
+                                    <Field label="Number" htmlFor="project-add-number"><Input id="project-add-number" className="w-28" inputMode="numeric" value={addNumber} onChange={(event) => setAddNumber(event.target.value)} placeholder="42" /></Field>
+                                    <Field label="Kind" htmlFor="project-add-kind">
+                                        <select id="project-add-kind" className="h-9 rounded-md border bg-background px-2 text-sm" value={kind} onChange={(event) => setKind(event.target.value as 'issue' | 'pull_request')}>
+                                            <option value="issue">Issue</option>
+                                            <option value="pull_request">Pull request</option>
+                                        </select>
+                                    </Field>
+                                </>
+                            ) : (
+                                <Field label="Draft title" htmlFor="project-add-title"><Input id="project-add-title" className="w-56" value={addTitle} onChange={(event) => setAddTitle(event.target.value)} maxLength={300} /></Field>
+                            )}
+                        </div>
+                        {addMode === 'draft' ? <Textarea aria-label="Draft body" rows={2} value={addBody} onChange={(event) => setAddBody(event.target.value)} placeholder="Body (optional)" /> : null}
+                        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <input type="checkbox" className="size-4" checked={addDefault} disabled={!fieldId || !current.ready} onChange={(event) => setAddDefault(event.target.checked)} />
+                            Also set the selected field{fieldId ? ` (${field?.name ?? 'field'})` : ''}; pick a field and value above.
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <LoadingButton
+                                size="sm"
+                                loading={addItem.isPending}
+                                disabled={!addReady}
+                                onClick={() =>
+                                    addItem.mutate({
+                                        platform: PLATFORM,
+                                        repositoryFullName: repository,
+                                        projectId,
+                                        ...(addMode === 'existing' ? { number: addNumberValue, kind } : { title: addTitle.trim(), ...(addBody.trim() ? { body: addBody.trim() } : {}) }),
+                                        fieldDefaults: defaultsReady ? [{ fieldId, value: current.value as never }] : [],
+                                    })
+                                }
+                            >
+                                <PlusIcon />{addMode === 'draft' ? 'Create draft' : 'Add to board'}
+                            </LoadingButton>
+                            <span className="text-xs text-muted-foreground">Needs the App&apos;s Projects permission.</span>
+                        </div>
+                        {addItem.data && !addItem.data.ok ? <Notice tone="err" title="GitHub refused the item">{addItem.data.message}</Notice> : null}
+                        {addItem.data?.notes.length ? <ul className="grid gap-0.5 text-xs text-muted-foreground">{addItem.data.notes.map((note) => <li key={note}>{note}</li>)}</ul> : null}
                     </div>
                     {field?.options.length ? (
                         <div className="flex flex-wrap items-center gap-1.5">

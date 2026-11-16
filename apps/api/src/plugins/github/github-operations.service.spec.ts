@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { codeownersFor, GithubOperationsService, parseCodeowners, rankDuplicateIssues, tokensOf } from './github-operations.service';
+import { codeownersFor, GithubOperationsService, parseCodeowners, rankDuplicateIssues, repositoryPermissionMatrix, tokensOf } from './github-operations.service';
 
 function setup(jobs: unknown[]) {
     const listJobsForWorkflowRun = vi.fn().mockResolvedValue({ data: { jobs } });
@@ -60,8 +60,8 @@ describe('GithubOperationsService.listCheckRuns', () => {
         const listForRef = vi.fn().mockResolvedValue({
             data: {
                 check_runs: [
-                    { name: 'ci', status: 'completed', conclusion: 'success', html_url: 'https://github.com/acme/app/runs/1', details_url: 'https://ci', output: { title: 'All green', summary: 'ok' } },
-                    { name: 'lint', status: 'in_progress', conclusion: null, html_url: null, details_url: 'https://ci/2', output: null },
+                    { id: 31, name: 'ci', status: 'completed', conclusion: 'success', html_url: 'https://github.com/acme/app/runs/1', details_url: 'https://ci', output: { title: 'All green', summary: 'ok' } },
+                    { id: 32, name: 'lint', status: 'in_progress', conclusion: null, html_url: null, details_url: 'https://ci/2', output: null },
                 ],
             },
         });
@@ -71,8 +71,8 @@ describe('GithubOperationsService.listCheckRuns', () => {
 
         expect(listForRef).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', ref: 'refs/pull/5/head', per_page: 100 });
         expect(checks).toEqual([
-            { name: 'ci', state: 'completed', conclusion: 'success', url: 'https://github.com/acme/app/runs/1', summary: 'All green' },
-            { name: 'lint', state: 'in_progress', conclusion: null, url: 'https://ci/2', summary: null },
+            { id: 31, name: 'ci', state: 'completed', conclusion: 'success', url: 'https://github.com/acme/app/runs/1', summary: 'All green' },
+            { id: 32, name: 'lint', state: 'in_progress', conclusion: null, url: 'https://ci/2', summary: null },
         ]);
     });
 });
@@ -654,5 +654,181 @@ describe('GithubOperationsService releases and deployments', () => {
             { id: 1, environment: 'production', ref: 'main', state: 'success', url: 'https://acme.example', createdAt: '2026-01-01T00:00:00Z' },
             { id: 2, environment: 'staging', ref: 'dev', state: 'pending', url: null, createdAt: '2026-01-01T00:00:00Z' },
         ]);
+    });
+});
+
+describe('GithubOperationsService.createRelease', () => {
+    it('creates the release on the tag with its name, body and flags, and returns the mapped row', async () => {
+        const createRelease = vi.fn().mockResolvedValue({
+            data: { tag_name: 'v3.0.0', name: 'Three', draft: true, prerelease: true, published_at: null, html_url: 'https://github.com/acme/app/releases/tag/v3.0.0' },
+        });
+        const service = setupRest({ repos: { createRelease } });
+
+        const release = await service.createRelease(undefined, 'acme/app', { tag: 'v3.0.0', name: 'Three', body: 'Notes', draft: true, prerelease: true });
+
+        expect(createRelease).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', tag_name: 'v3.0.0', name: 'Three', body: 'Notes', draft: true, prerelease: true });
+        expect(release).toEqual({ tag: 'v3.0.0', name: 'Three', draft: true, prerelease: true, publishedAt: null, url: 'https://github.com/acme/app/releases/tag/v3.0.0' });
+    });
+});
+
+describe('GithubOperationsService.listCheckAnnotations', () => {
+    it('maps file, line range, level and message', async () => {
+        const listAnnotations = vi.fn().mockResolvedValue({
+            data: [
+                { path: 'src/auth.ts', start_line: 42, end_line: 44, annotation_level: 'failure', title: 'Token check', message: 'Use <= here', raw_details: null },
+                { path: 'src/db.ts', start_line: null, end_line: 8, annotation_level: 'warning', title: null, message: 'N+1' },
+            ],
+        });
+        const service = setupRest({ checks: { listAnnotations } });
+
+        const result = await service.listCheckAnnotations(undefined, 'acme/app', 99);
+
+        expect(listAnnotations).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', check_run_id: 99, per_page: 100 });
+        expect(result.annotations).toEqual([
+            { file: 'src/auth.ts', line: 42, endLine: 44, level: 'failure', title: 'Token check', message: 'Use <= here' },
+            { file: 'src/db.ts', line: 8, endLine: 8, level: 'warning', title: null, message: 'N+1' },
+        ]);
+        expect(result.total).toBe(2);
+    });
+});
+
+describe('GithubOperationsService.failedJobLogs', () => {
+    it('downloads the failed job log and keeps a bounded tail', async () => {
+        const listJobsForWorkflowRun = vi.fn().mockResolvedValue({
+            data: { jobs: [{ id: 1, name: 'build', conclusion: 'success', html_url: 'https://github.com/job/1' }, { id: 2, name: 'test', conclusion: 'failure', html_url: 'https://github.com/job/2' }] },
+        });
+        const downloadJobLogsForWorkflowRun = vi.fn().mockResolvedValue({ data: `${'noise\n'.repeat(200)}FAIL: expected 1 to be 2` });
+        const service = setupRest({ actions: { listJobsForWorkflowRun, downloadJobLogsForWorkflowRun } });
+
+        const logs = await service.failedJobLogs(undefined, 'acme/app', 5, { maxChars: 500 });
+
+        expect(downloadJobLogsForWorkflowRun).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', job_id: 2 });
+        expect(logs.jobId).toBe(2);
+        expect(logs.jobName).toBe('test');
+        expect(logs.truncated).toBe(true);
+        expect(logs.excerpt.startsWith('…\n')).toBe(true);
+        expect(logs.excerpt).toContain('FAIL: expected 1 to be 2');
+        expect(logs.excerpt.length).toBeLessThanOrEqual(502);
+    });
+
+    it('refuses clearly when the run has no failed job', async () => {
+        const listJobsForWorkflowRun = vi.fn().mockResolvedValue({ data: { jobs: [{ id: 1, name: 'build', conclusion: 'success' }] } });
+        const service = setupRest({ actions: { listJobsForWorkflowRun } });
+
+        await expect(service.failedJobLogs(undefined, 'acme/app', 5)).rejects.toThrow(/no failed job/);
+    });
+});
+
+describe('GithubOperationsService.addProjectItem', () => {
+    it('links an existing issue and writes its default field', async () => {
+        const graphql = vi
+            .fn()
+            .mockResolvedValueOnce({ repository: { item: { id: 'I_7', url: 'https://github.com/acme/app/issues/7' } } })
+            .mockResolvedValueOnce({ addProjectV2ItemById: { item: { id: 'PVTI_7' } } })
+            .mockResolvedValueOnce({ updateProjectV2ItemFieldValue: { projectV2Item: { id: 'PVTI_7' } } });
+        const service = setupGraphql(graphql);
+
+        const result = await service.addProjectItem(undefined, 'acme/app', {
+            projectId: 'P_1',
+            number: 7,
+            kind: 'issue',
+            fieldDefaults: [{ fieldId: 'F_status', value: { optionId: 'O_todo' } }],
+        });
+
+        expect(graphql.mock.calls[1]![0]).toContain('addProjectV2ItemById');
+        expect(graphql.mock.calls[1]![1]).toEqual({ projectId: 'P_1', contentId: 'I_7' });
+        expect(graphql.mock.calls[2]![1]).toEqual({ projectId: 'P_1', itemId: 'PVTI_7', fieldId: 'F_status', value: { singleSelectOptionId: 'O_todo' } });
+        expect(result).toEqual({ itemId: 'PVTI_7', url: 'https://github.com/acme/app/issues/7', draft: false, notes: [] });
+    });
+
+    it('creates a draft issue and reports a refused field default without losing the item', async () => {
+        const graphql = vi
+            .fn()
+            .mockResolvedValueOnce({ addProjectV2DraftIssue: { projectItem: { id: 'PVTI_new' } } })
+            .mockRejectedValueOnce(new Error('Field not found'));
+        const service = setupGraphql(graphql);
+
+        const result = await service.addProjectItem(undefined, 'acme/app', {
+            projectId: 'P_1',
+            title: 'Draft title',
+            body: 'Draft body',
+            fieldDefaults: [{ fieldId: 'F_missing', value: { text: 'x' } }],
+        });
+
+        expect(graphql.mock.calls[0]![1]).toEqual({ projectId: 'P_1', title: 'Draft title', body: 'Draft body' });
+        expect(result.draft).toBe(true);
+        expect(result.notes[0]).toContain('Field F_missing: Field not found');
+    });
+
+    it('refuses a draft without a title', async () => {
+        const graphql = vi.fn();
+        const service = setupGraphql(graphql);
+
+        await expect(service.addProjectItem(undefined, 'acme/app', { projectId: 'P_1', title: '  ' })).rejects.toThrow(/needs a title/);
+        expect(graphql).not.toHaveBeenCalled();
+    });
+});
+
+describe('GithubOperationsService.relationshipGraph', () => {
+    it('links the parent, sub-issues, cross-references and dependency links in one compact graph', async () => {
+        const get = vi.fn().mockResolvedValue({
+            data: { number: 7, title: 'Crash on save', html_url: 'https://github.com/acme/app/issues/7', state: 'open' },
+        });
+        const getParent = vi.fn().mockResolvedValue({ data: { number: 5, title: 'Save errors', html_url: 'https://github.com/acme/app/issues/5', state: 'open' } });
+        const listSubIssues = vi.fn().mockResolvedValue({
+            data: [
+                { number: 8, title: 'Repro on Windows', html_url: 'https://github.com/acme/app/issues/8', state: 'open' },
+                { number: 9, title: 'Fix save', html_url: 'https://github.com/acme/app/pull/9', state: 'closed', pull_request: {} },
+            ],
+        });
+        const listEventsForTimeline = vi.fn().mockResolvedValue({
+            data: [
+                { event: 'cross-referenced', source: { issue: { number: 12, title: 'Related report', html_url: 'https://github.com/acme/app/issues/12', state: 'open' } } },
+                { event: 'cross-referenced', source: { issue: { number: 14, title: 'Fix save', html_url: 'https://github.com/acme/app/pull/14', state: 'open', pull_request: {} } } },
+                { event: 'blocked-by-added', blocked_by: { number: 13, title: 'Schema migration', html_url: 'https://github.com/acme/app/issues/13', state: 'open' } },
+                { event: 'labeled' },
+            ],
+        });
+        const service = setupRest({ issues: { get, getParent, listSubIssues, listEventsForTimeline } });
+
+        const graph = await service.relationshipGraph(undefined, 'acme/app', 7);
+
+        expect(graph.item.ref).toBe('acme/app#7');
+        expect(graph.nodes.map((node) => node.ref).sort()).toEqual(['acme/app#12', 'acme/app#13', 'acme/app#14', 'acme/app#5', 'acme/app#7', 'acme/app#8', 'acme/app#9']);
+        expect(graph.edges).toEqual([
+            { from: 'acme/app#5', to: 'acme/app#7', relation: 'parent' },
+            { from: 'acme/app#7', to: 'acme/app#8', relation: 'sub-issue' },
+            { from: 'acme/app#7', to: 'acme/app#9', relation: 'sub-issue' },
+            { from: 'acme/app#7', to: 'acme/app#12', relation: 'cross-reference', label: 'mention' },
+            { from: 'acme/app#7', to: 'acme/app#14', relation: 'linked', label: 'pull request' },
+            { from: 'acme/app#7', to: 'acme/app#13', relation: 'linked', label: 'blocked by' },
+        ]);
+        expect(graph.nodes.find((node) => node.ref === 'acme/app#9')?.kind).toBe('pull_request');
+    });
+});
+
+describe('repositoryPermissionMatrix', () => {
+    it('reports the effective level per repository and what each missing grant blocks', () => {
+        const matrix = repositoryPermissionMatrix({
+            permissions: { contents: 'write', issues: 'read', pull_requests: 'write', organization_projects: 'read' },
+            repositories: [{ fullName: 'acme/app', private: true, installationId: 7 }],
+            installations: [{ installationId: 7, suspended: false }],
+        });
+
+        expect(matrix.repositories[0]!.permissions).toEqual({ contents: 'write', issues: 'read', pull_requests: 'write', actions: null, projects: 'read' });
+        expect(matrix.repositories[0]!.missing).toEqual([{ permission: 'issues: write', effect: 'comment, label, assign and close issues' }, { permission: 'actions: write', effect: 'read job logs and re-run or cancel workflow runs' }]);
+        expect(matrix.repositories[0]!.notes).toEqual([]);
+    });
+
+    it('notes a suspended installation and an App whose permissions were never read', () => {
+        const matrix = repositoryPermissionMatrix({
+            permissions: null,
+            repositories: [{ fullName: 'acme/app', installationId: 7 }],
+            installations: [{ installationId: 7, suspended: true }],
+        });
+
+        expect(matrix.notes[0]).toContain('did not report the App permissions');
+        expect(matrix.repositories[0]!.notes[0]).toContain('suspended');
+        expect(matrix.repositories[0]!.missing.map((gap) => gap.permission)).toEqual(['contents: write', 'issues: write', 'pull_requests: write', 'actions: write', 'projects: read']);
     });
 });

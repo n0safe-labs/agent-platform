@@ -2,18 +2,25 @@ import { Injectable, Optional } from '@nestjs/common';
 import type {
     HostEvent,
     PlatformAssignableUser,
+    PlatformCheckAnnotations,
     PlatformCheckRun,
     PlatformCodeOwners,
     PlatformDiscussionTriage,
     PlatformDuplicateIssue,
     PlatformDeployment,
+    PlatformFailedJobLogs,
+    PlatformItemGraph,
+    PlatformItemGraphEdge,
+    PlatformItemGraphNode,
     PlatformMilestone,
     PlatformOperations,
     PlatformOperationsOverview,
+    PlatformPermissionMatrix,
     PlatformProjectBoard,
     PlatformProjectFieldValue,
     PlatformPullRequestReview,
     PlatformRelease,
+    PlatformRepositoryPermissions,
     PlatformReviewThread,
     PlatformTriageItem,
     PlatformTriageResult,
@@ -69,14 +76,26 @@ export class GithubOperationsService implements PlatformOperations {
     async listReleases(_ctx: unknown, repositoryFullName: string, limit = 10): Promise<PlatformRelease[]> {
         const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
         const response = await octokit.rest.repos.listReleases({ owner, repo, per_page: Math.min(Math.max(1, limit), 30) });
-        return response.data.map((release) => ({
-            tag: release.tag_name,
-            name: release.name ?? release.tag_name,
-            draft: release.draft,
-            prerelease: release.prerelease,
-            publishedAt: release.published_at ?? null,
-            url: release.html_url,
-        }));
+        return response.data.map(releaseOf);
+    }
+
+    /** Publish a release on a tag; a draft stays unpublished until someone publishes it on GitHub. */
+    async createRelease(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: { tag: string; name?: string | null; body?: string | null; draft: boolean; prerelease: boolean },
+    ): Promise<PlatformRelease> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.repos.createRelease({
+            owner,
+            repo,
+            tag_name: input.tag,
+            ...(input.name ? { name: input.name } : {}),
+            ...(input.body ? { body: input.body } : {}),
+            draft: input.draft,
+            prerelease: input.prerelease,
+        });
+        return releaseOf(response.data);
     }
 
     /** Deployments with the state of their latest status; a deployment row alone only says it was created. */
@@ -192,12 +211,66 @@ export class GithubOperationsService implements PlatformOperations {
         const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
         const response = await octokit.rest.checks.listForRef({ owner, repo, ref, per_page: 100 });
         return response.data.check_runs.map((run) => ({
+            id: run.id,
             name: run.name,
             state: run.status,
             conclusion: run.conclusion ?? null,
             url: run.html_url ?? run.details_url ?? null,
             summary: run.output?.title ?? run.output?.summary ?? null,
         }));
+    }
+
+    /** Annotations of one check run: file, line range, level and message. GitHub serves 100 per page. */
+    async listCheckAnnotations(_ctx: unknown, repositoryFullName: string, checkRunId: number): Promise<PlatformCheckAnnotations> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.checks.listAnnotations({ owner, repo, check_run_id: checkRunId, per_page: 100 });
+        const annotations = response.data.map((annotation) => ({
+            file: annotation.path,
+            line: annotation.start_line ?? annotation.end_line ?? 0,
+            endLine: annotation.end_line ?? annotation.start_line ?? 0,
+            level: annotation.annotation_level ?? 'notice',
+            title: annotation.title ?? null,
+            message: annotation.message ?? '',
+        }));
+        return {
+            checkRunId,
+            total: annotations.length,
+            annotations,
+            notes: annotations.length >= 100 ? ['Only the first 100 annotations are shown.'] : [],
+        };
+    }
+
+    /**
+     * The tail of the log of the job that failed (or the job named). Bounded on purpose: it goes into a prompt, and a
+     * whole Actions log can be tens of megabytes.
+     */
+    async failedJobLogs(
+        _ctx: unknown,
+        repositoryFullName: string,
+        runId: number,
+        options: { jobId?: number; maxChars?: number } = {},
+    ): Promise<PlatformFailedJobLogs> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const jobs = await octokit.rest.actions.listJobsForWorkflowRun({ owner, repo, run_id: runId, per_page: 50 });
+        const job = options.jobId
+            ? jobs.data.jobs.find((entry) => entry.id === options.jobId)
+            : jobs.data.jobs.find((entry) => entry.conclusion === 'failure' || entry.conclusion === 'timed_out');
+        if (!job) {
+            throw new Error(options.jobId ? `Job ${options.jobId} is not part of run ${runId}` : `Run ${runId} has no failed job in its first 50 jobs`);
+        }
+        const maxChars = Math.min(Math.max(500, options.maxChars ?? 6000), 12_000);
+        const response = await octokit.rest.actions.downloadJobLogsForWorkflowRun({ owner, repo, job_id: job.id });
+        const text = typeof response.data === 'string' ? response.data : Buffer.from(response.data as ArrayBuffer).toString('utf8');
+        const normalized = text.replace(/\r\n/g, '\n').trimEnd();
+        const truncated = normalized.length > maxChars;
+        return {
+            jobId: job.id,
+            jobName: job.name,
+            jobUrl: job.html_url ?? null,
+            excerpt: `${truncated ? '…\n' : ''}${truncated ? normalized.slice(-maxChars) : normalized}`,
+            truncated,
+            notes: truncated ? [`Only the last ${maxChars} characters of the job log are included.`] : [],
+        };
     }
 
     async listPullRequestReviews(_ctx: unknown, repositoryFullName: string, limit = 5): Promise<PlatformPullRequestReview[]> {
@@ -405,6 +478,86 @@ export class GithubOperationsService implements PlatformOperations {
             if ((error as { status?: number }).status === 404) return null;
             throw error;
         }
+    }
+
+    /**
+     * Read-only relationships of one item: its parent and sub-issues (GitHub's sub-issue API), the issues and pull
+     * requests its timeline cross-references, and the dependency links it declares. No writes.
+     */
+    async relationshipGraph(_ctx: unknown, repositoryFullName: string, number: number): Promise<PlatformItemGraph> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const notes: string[] = [];
+        const issue = await octokit.rest.issues.get({ owner, repo, issue_number: number });
+        const self = issueGraphNode(repositoryFullName, issue.data);
+        const nodes = new Map<string, PlatformItemGraphNode>([[self.ref, self]]);
+        const edges: PlatformItemGraphEdge[] = [];
+        const relate = (from: string, to: string, relation: PlatformItemGraphEdge['relation'], label?: string) => {
+            if (from === to) return;
+            if (edges.some((edge) => edge.from === from && edge.to === to && edge.relation === relation)) return;
+            edges.push({ from, to, relation, ...(label ? { label } : {}) });
+        };
+        const remember = (node: PlatformItemGraphNode) => {
+            nodes.set(node.ref, node);
+            return node;
+        };
+
+        const parent = await octokit.rest.issues
+            .getParent({ owner, repo, issue_number: number })
+            .catch((error) => {
+                if ((error as { status?: number }).status !== 404) notes.push(`Parent: ${messageOf(error)}`);
+                return null;
+            });
+        if (parent) {
+            const node = remember(issueGraphNode(repositoryFullName, parent.data));
+            relate(node.ref, self.ref, 'parent');
+        }
+
+        const subIssues = await octokit.rest.issues
+            .listSubIssues({ owner, repo, issue_number: number, per_page: 50 })
+            .catch((error) => {
+                notes.push(`Sub-issues: ${messageOf(error)}`);
+                return null;
+            });
+        for (const sub of subIssues?.data ?? []) relate(self.ref, remember(issueGraphNode(repositoryFullName, sub)).ref, 'sub-issue');
+
+        let crossReferenced = 0;
+        const timeline = await octokit.rest.issues
+            .listEventsForTimeline({ owner, repo, issue_number: number, per_page: 100 })
+            .catch((error) => {
+                notes.push(`Timeline: ${messageOf(error)}`);
+                return null;
+            });
+        for (const raw of (timeline?.data ?? []) as unknown as Array<Record<string, unknown>>) {
+            const event = typeof raw.event === 'string' ? raw.event : '';
+            if (event === 'cross-referenced') {
+                const source = (raw.source as { issue?: Record<string, unknown> } | undefined)?.issue;
+                if (!source || typeof source.number !== 'number') continue;
+                const node = remember(issueGraphNode(repositoryFullName, source as unknown as Parameters<typeof issueGraphNode>[1]));
+                if (crossReferenced >= 15) {
+                    notes.push('Only the first 15 cross-references on the timeline are shown.');
+                    break;
+                }
+                relate(self.ref, node.ref, node.kind === 'pull_request' ? 'linked' : 'cross-reference', node.kind === 'pull_request' ? 'pull request' : 'mention');
+                crossReferenced += 1;
+            } else if (event === 'blocked-by-added' || event === 'blocking-added') {
+                const reference = (raw.blocked_by ?? raw.blocking) as Record<string, unknown> | null | undefined;
+                if (!reference || typeof reference.number !== 'number') continue;
+                relate(self.ref, remember(issueGraphNode(repositoryFullName, reference as unknown as Parameters<typeof issueGraphNode>[1])).ref, 'linked', event === 'blocked-by-added' ? 'blocked by' : 'blocking');
+            }
+        }
+        return { repository: repositoryFullName, item: self, nodes: [...nodes.values()], edges, notes };
+    }
+
+    /** Effective App permission per visible repository, with what each missing grant blocks. Read from the App's own grant. */
+    async repositoryPermissions(_ctx: unknown, repositoryFullName?: string | null): Promise<PlatformPermissionMatrix> {
+        const status = await this.github.getStatus();
+        const repositories = status.repositories.filter((repository) => !repositoryFullName || repository.fullName === repositoryFullName);
+        if (repositoryFullName && !repositories.length) throw new Error(`${repositoryFullName} is not accessible to this GitHub App (not installed or not synced)`);
+        return repositoryPermissionMatrix({
+            permissions: status.app?.permissions ?? null,
+            repositories,
+            installations: status.installations,
+        });
     }
 
     /** Open issues ranked by text overlap with the given title/body. No embeddings: plain token overlap. */
@@ -630,6 +783,68 @@ export class GithubOperationsService implements PlatformOperations {
             }
         }
         return results;
+    }
+
+    /**
+     * Link an existing issue/PR to a board, or create a draft issue on the board itself. Field defaults are written after
+     * the item exists; each refused value is reported in `notes` so the item is never half-created without a word.
+     */
+    async addProjectItem(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: {
+            projectId: string;
+            number?: number | null;
+            kind?: 'issue' | 'pull_request';
+            title?: string | null;
+            body?: string | null;
+            fieldDefaults?: Array<{ fieldId: string; value: PlatformProjectFieldValue }>;
+        },
+    ): Promise<{ itemId: string; url: string | null; draft: boolean; notes: string[] }> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const notes: string[] = [];
+        let itemId: string | null = null;
+        let url: string | null = null;
+        let draft = false;
+        if (input.number) {
+            const node = input.kind === 'pull_request' ? 'pullRequest' : 'issue';
+            const existing = await octokit.graphql<{ repository: { item: { id: string; url: string } | null } | null }>(
+                `query($owner: String!, $name: String!, $number: Int!) {
+                    repository(owner: $owner, name: $name) { item: ${node}(number: $number) { id url } }
+                }`,
+                { owner, name: repo, number: input.number },
+            );
+            const content = existing.repository?.item;
+            if (!content) throw new Error(`#${input.number} does not exist in ${repositoryFullName}`);
+            const added = await octokit.graphql<{ addProjectV2ItemById: { item: { id: string } } | null }>(
+                `mutation($projectId: ID!, $contentId: ID!) {
+                    addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) { item { id } }
+                }`,
+                { projectId: input.projectId, contentId: content.id },
+            );
+            itemId = added.addProjectV2ItemById?.item?.id ?? null;
+            url = content.url;
+        } else {
+            const title = input.title?.trim();
+            if (!title) throw new Error('A draft issue needs a title');
+            const added = await octokit.graphql<{ addProjectV2DraftIssue: { projectItem: { id: string } } | null }>(
+                `mutation($projectId: ID!, $title: String!, $body: String) {
+                    addProjectV2DraftIssue(input: { projectId: $projectId, title: $title, body: $body }) { projectItem { id } }
+                }`,
+                { projectId: input.projectId, title, body: input.body ?? '' },
+            );
+            itemId = added.addProjectV2DraftIssue?.projectItem?.id ?? null;
+            draft = true;
+        }
+        if (!itemId) throw new Error('GitHub did not return the new board item');
+        for (const entry of (input.fieldDefaults ?? []).slice(0, 10)) {
+            try {
+                await this.writeProjectField(octokit, { projectId: input.projectId, itemId, fieldId: entry.fieldId, value: entry.value });
+            } catch (error) {
+                notes.push(`Field ${entry.fieldId}: ${messageOf(error)}`);
+            }
+        }
+        return { itemId, url, draft, notes };
     }
 
     async submitPullRequestReview(
@@ -1049,6 +1264,87 @@ export class GithubOperationsService implements PlatformOperations {
 }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const releaseOf = (release: {
+    tag_name: string;
+    name: string | null;
+    draft: boolean;
+    prerelease: boolean;
+    published_at?: string | null;
+    html_url: string;
+}): PlatformRelease => ({
+    tag: release.tag_name,
+    name: release.name ?? release.tag_name,
+    draft: release.draft,
+    prerelease: release.prerelease,
+    publishedAt: release.published_at ?? null,
+    url: release.html_url,
+});
+
+/** One issue/pull request as a graph node. Works for REST issues and timeline references alike. */
+function issueGraphNode(
+    repository: string,
+    issue: { number: number; title: string; html_url?: string | null; url?: string | null; state?: string | null; pull_request?: unknown },
+): PlatformItemGraphNode {
+    return {
+        ref: `${repository}#${issue.number}`,
+        number: issue.number,
+        title: issue.title,
+        url: issue.html_url ?? issue.url ?? '',
+        kind: issue.pull_request ? 'pull_request' : 'issue',
+        state: issue.state ?? null,
+    };
+}
+
+/** What each permission key must grant for the features this platform offers, and what it blocks when missing. */
+const REQUIRED_CODE_PERMISSIONS = [
+    { key: 'contents', level: 'write', effect: 'clone, push a branch and publish a release' },
+    { key: 'issues', level: 'write', effect: 'comment, label, assign and close issues' },
+    { key: 'pull_requests', level: 'write', effect: 'open, review and merge pull requests' },
+    { key: 'actions', level: 'write', effect: 'read job logs and re-run or cancel workflow runs' },
+    { key: 'projects', level: 'read', effect: 'read and edit Projects (v2) boards' },
+] as const;
+
+const PERMISSION_RANK: Record<string, number> = { read: 1, write: 2, admin: 3 };
+
+/**
+ * Effective App permissions per repository. GitHub grants App permissions account-wide, so every visible repository
+ * gets the same level; the row is what lets the dashboard say "this repository, this grant". Pure, so it is tested.
+ */
+export function repositoryPermissionMatrix(input: {
+    permissions: Record<string, string> | null;
+    repositories: Array<{ fullName: string; private?: boolean; installationId: number }>;
+    installations?: Array<{ installationId: number; suspended?: boolean }>;
+}): PlatformPermissionMatrix {
+    const notes: string[] = [];
+    if (!input.permissions) notes.push('GitHub did not report the App permissions yet; refresh the platform health card.');
+    const levelFor = (key: string): string | null => {
+        const names = key === 'projects' ? ['organization_projects', 'projects'] : [key];
+        for (const name of names) {
+            const value = input.permissions?.[name];
+            if (value) return value;
+        }
+        return null;
+    };
+    const repositories: PlatformRepositoryPermissions[] = input.repositories.map((repository) => {
+        const permissions = {
+            contents: levelFor('contents'),
+            issues: levelFor('issues'),
+            pull_requests: levelFor('pull_requests'),
+            actions: levelFor('actions'),
+            projects: levelFor('projects'),
+        };
+        const missing = REQUIRED_CODE_PERMISSIONS.filter((required) => (PERMISSION_RANK[permissions[required.key] ?? ''] ?? 0) < PERMISSION_RANK[required.level]!).map(
+            (required) => ({ permission: `${required.key}: ${required.level}`, effect: required.effect }),
+        );
+        const repoNotes: string[] = [];
+        if (input.installations?.find((installation) => installation.installationId === repository.installationId)?.suspended) {
+            repoNotes.push('The App installation is suspended: nothing can be read or written on this repository until its owner reinstalls it.');
+        }
+        return { repository: repository.fullName, installationId: repository.installationId, private: repository.private ?? false, permissions, missing, notes: repoNotes };
+    });
+    return { repositories, notes };
+}
 
 // ---------------------------------------------------------------- duplicate issues
 

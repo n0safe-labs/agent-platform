@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { ActivityIcon, ChevronDownIcon, ChevronRightIcon, FlagIcon, GitBranchIcon, GitMergeIcon, GitPullRequestIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RocketIcon, RotateCwIcon, SearchIcon, ShieldAlertIcon, TagIcon, UserPlusIcon, XCircleIcon } from 'lucide-react';
+import { ActivityIcon, ChevronDownIcon, ChevronRightIcon, FileTextIcon, FlagIcon, GitBranchIcon, GitMergeIcon, GitPullRequestIcon, ListChecksIcon, MessageSquareIcon, PlusIcon, RocketIcon, RotateCwIcon, SearchIcon, ShieldAlertIcon, TagIcon, UserPlusIcon, XCircleIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
@@ -14,6 +14,8 @@ import { orpc } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
 import type { HostStatus } from './types';
 import { GithubProjects } from './github-projects';
+import { GithubPermissions } from './github-permissions';
+import { GithubRelationships } from './github-relationships';
 import { GithubReviewers } from './github-reviewers';
 import { GithubReviewThreads } from './github-review-threads';
 import { GithubPullRequests, GithubTriageWork } from './github-work';
@@ -58,6 +60,57 @@ function RunJobs({ repository, runId }: { repository: string; runId: number }) {
 const stateTone = (state: string | null): 'ok' | 'err' | 'warn' | 'plain' =>
     state === 'success' ? 'ok' : state === 'failure' || state === 'timed_out' || state === 'cancelled' ? 'err' : state === 'skipped' ? 'plain' : 'warn';
 
+/** Bounded log excerpt of the failed job, with the action that hands it to the investigator. */
+function RunLogs({ repository, runId, onInvestigate }: { repository: string; runId: number; onInvestigate: (excerpt: string) => void }) {
+    const query = useQuery({
+        ...orpc.codeHost.runLogs.queryOptions({ input: { platform: 'github', repositoryFullName: repository, runId, maxChars: 6000 } }),
+        staleTime: 60_000,
+        retry: false,
+    });
+    if (query.isLoading) return <Skeleton className="h-16" />;
+    if (query.isError) return <Notice tone="warn" title="Could not read the job log">{query.error.message}</Notice>;
+    if (!query.data) return <p className="text-xs text-muted-foreground">This platform does not expose job logs.</p>;
+    const logs = query.data;
+    if (!logs.jobId) return <p className="text-xs text-muted-foreground">No failed job to read.</p>;
+    return (
+        <div className="grid gap-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+                <Badge variant="secondary" className="font-normal">{logs.jobName ?? `job ${logs.jobId}`}</Badge>
+                {logs.truncated ? <Badge variant="outline" className="font-normal">tail only</Badge> : null}
+                {logs.jobUrl ? <a href={logs.jobUrl} target="_blank" rel="noreferrer" className="underline underline-offset-4">Open job</a> : null}
+                <Button size="xs" variant="outline" disabled={!logs.excerpt} onClick={() => onInvestigate(logs.excerpt)}><SearchIcon />Investigate with logs</Button>
+            </div>
+            <pre className="max-h-56 overflow-auto rounded-md bg-muted/50 p-2 text-[11px] whitespace-pre-wrap">{logs.excerpt}</pre>
+            {logs.notes.map((note) => <p key={note} className="text-xs text-muted-foreground">{note}</p>)}
+        </div>
+    );
+}
+
+/** Inline annotations of one check run: file, line, level and message. */
+function CheckAnnotations({ repository, checkRunId }: { repository: string; checkRunId: number }) {
+    const query = useQuery({
+        ...orpc.codeHost.checkAnnotations.queryOptions({ input: { platform: 'github', repositoryFullName: repository, checkRunId } }),
+        staleTime: 60_000,
+        retry: false,
+    });
+    if (query.isLoading) return <Skeleton className="h-8" />;
+    if (query.isError) return <Notice tone="warn" title="Could not read the annotations">{query.error.message}</Notice>;
+    if (!query.data) return <p className="text-xs text-muted-foreground">This platform does not expose annotations.</p>;
+    if (!query.data.annotations.length) return <p className="text-xs text-muted-foreground">No annotation on this check run.</p>;
+    return (
+        <ul className="grid gap-1">
+            {query.data.annotations.map((annotation, index) => (
+                <li key={`${annotation.file}-${annotation.line}-${index}`} className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/20 px-2 py-1 text-xs">
+                    <StatusBadge tone={annotation.level === 'failure' ? 'err' : annotation.level === 'warning' ? 'warn' : 'plain'}>{annotation.level}</StatusBadge>
+                    <span className="font-mono">{annotation.file}:{annotation.line}{annotation.endLine > annotation.line ? `-${annotation.endLine}` : ''}</span>
+                    <span className="min-w-0 flex-1 truncate" title={annotation.message}>{annotation.title ? `${annotation.title}: ` : ''}{annotation.message}</span>
+                </li>
+            ))}
+            {query.data.notes.map((note) => <li key={note} className="text-xs text-muted-foreground">{note}</li>)}
+        </ul>
+    );
+}
+
 /** Optional GitHub surfaces, only when the App has the permissions for them. Failures are shown, never hidden. */
 export function GithubOperations({ status }: { status: HostStatus }) {
     const isGithub = status.plugin.id === 'github';
@@ -70,6 +123,14 @@ export function GithubOperations({ status }: { status: HostStatus }) {
     const [newBody, setNewBody] = useState('');
     const [categoryId, setCategoryId] = useState('');
     const [checkRef, setCheckRef] = useState(status.repositories[0]?.defaultBranch ?? '');
+    const [logsRun, setLogsRun] = useState<{ id: number; name: string } | null>(null);
+    const [annotationsFor, setAnnotationsFor] = useState<number | null>(null);
+    const [releaseOpen, setReleaseOpen] = useState(false);
+    const [releaseTag, setReleaseTag] = useState('');
+    const [releaseName, setReleaseName] = useState('');
+    const [releaseBody, setReleaseBody] = useState('');
+    const [releaseDraft, setReleaseDraft] = useState(false);
+    const [releasePrerelease, setReleasePrerelease] = useState(false);
     const [issueNumber, setIssueNumber] = useState('');
     const [issueLabel, setIssueLabel] = useState('');
     const [itemKind, setItemKind] = useState<'issue' | 'pull_request'>('issue');
@@ -164,6 +225,25 @@ export function GithubOperations({ status }: { status: HostStatus }) {
             onSuccess: (result) => {
                 toast.success(result.created ? 'Investigator job started' : 'This run already has an investigator job');
                 void navigate({ to: '/jobs/$jobId', params: { jobId: result.jobId } });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const createRelease = useMutation(
+        orpc.codeHost.createRelease.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the release');
+                else {
+                    toast.success(`${result.release?.draft ? 'Draft release' : 'Release'} ${result.release?.tag} created`);
+                    setReleaseOpen(false);
+                    setReleaseTag('');
+                    setReleaseName('');
+                    setReleaseBody('');
+                    setReleaseDraft(false);
+                    setReleasePrerelease(false);
+                }
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.releases.queryKey({ input: { platform: 'github', repositoryFullName: repository, limit: 10 } }) });
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.operations.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
             },
             onError: (error) => toast.error(error.message),
         }),
@@ -406,6 +486,7 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                                                     {run.conclusion === 'failure' ? (
                                                         <>
                                                             <Button size="icon-xs" variant="ghost" aria-label={`Re-run failed jobs of ${run.name}`} title="Re-run failed jobs" disabled={act.isPending} onClick={() => act.mutate({ platform: 'github', repositoryFullName: repository, action: 'rerun_failed', runId: run.id })}><RotateCwIcon /></Button>
+                                                            <Button size="xs" variant="ghost" aria-expanded={logsRun?.id === run.id} title="Read the failed job log" onClick={() => setLogsRun(logsRun?.id === run.id ? null : { id: run.id, name: run.name })}><FileTextIcon />Logs</Button>
                                                             <Button size="xs" variant="ghost" title="Start an investigator job for this run" disabled={investigate.isPending} onClick={() => investigate.mutate({ platform: 'github', repositoryFullName: repository, runId: run.id, name: run.name, ...(run.url ? { url: run.url } : {}) })}><SearchIcon />Investigate</Button>
                                                         </>
                                                     ) : null}
@@ -415,6 +496,15 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                                             )}
                                             {run.url ? <a href={run.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a> : null}
                                             {expandedRun === run.id ? <div className="basis-full"><RunJobs repository={repository} runId={run.id} /></div> : null}
+                                            {logsRun?.id === run.id ? (
+                                                <div className="basis-full">
+                                                    <RunLogs
+                                                        repository={repository}
+                                                        runId={run.id}
+                                                        onInvestigate={(excerpt) => investigate.mutate({ platform: 'github', repositoryFullName: repository, runId: run.id, name: run.name, ...(run.url ? { url: run.url } : {}), logExcerpt: excerpt })}
+                                                    />
+                                                </div>
+                                            ) : null}
                                         </li>
                                     ))}
                                 </ul>
@@ -476,7 +566,10 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                             ) : <p className="text-sm text-muted-foreground">No deployment visible.</p>}
                         </section>
                         <section className="grid gap-2">
-                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><RocketIcon className="size-3.5" />Releases</h3>
+                            <div className="flex items-center justify-between gap-2">
+                                <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><RocketIcon className="size-3.5" />Releases</h3>
+                                <Button size="xs" variant="outline" onClick={() => setReleaseOpen(true)}><PlusIcon />New release…</Button>
+                            </div>
                             {releases.isError ? <Notice tone="warn" title="Could not read the releases">{releases.error.message}</Notice> : null}
                             {releases.data?.releases.length ? (
                                 <ul className="grid gap-1.5">
@@ -491,6 +584,11 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                                     ))}
                                 </ul>
                             ) : <p className="text-sm text-muted-foreground">No release visible.</p>}
+                            {createRelease.data?.release ? (
+                                <Notice tone="ok" title={`Release ${createRelease.data.release.tag} created`}>
+                                    <a href={createRelease.data.release.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">Open it on GitHub</a>
+                                </Notice>
+                            ) : null}
                         </section>
                         <section className="grid gap-2">
                             <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ShieldAlertIcon className="size-3.5" />Security alerts</h3>
@@ -569,11 +667,13 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                             ) : checks.data.checks.length ? (
                                 <ul className="grid gap-1.5">
                                     {checks.data.checks.map((check) => (
-                                        <li key={`${check.name}-${check.url ?? ''}`} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                                        <li key={check.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
                                             <StatusBadge tone={stateTone(check.conclusion ?? check.state)}>{check.conclusion ?? check.state}</StatusBadge>
                                             <span className="min-w-0 flex-1 truncate">{check.name}</span>
                                             {check.summary ? <span className="max-w-48 truncate text-xs text-muted-foreground" title={check.summary}>{check.summary}</span> : null}
+                                            <Button size="xs" variant="ghost" aria-expanded={annotationsFor === check.id} onClick={() => setAnnotationsFor(annotationsFor === check.id ? null : check.id)}><ListChecksIcon />Annotations</Button>
                                             {check.url ? <a href={check.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a> : null}
+                                            {annotationsFor === check.id ? <div className="basis-full"><CheckAnnotations repository={repository} checkRunId={check.id} /></div> : null}
                                         </li>
                                     ))}
                                 </ul>
@@ -671,6 +771,8 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                             <p className="text-xs text-muted-foreground">Assigning, closing and setting a milestone need the App&apos;s issues-write permission; merging needs pull-requests-write. A refusal from GitHub (conflicts, failing checks) is reported.</p>
                         </section>
                         <GithubProjects repository={repository} />
+                        <GithubPermissions repository={repository} />
+                        <GithubRelationships repository={repository} />
                         <GithubPullRequests repository={repository} />
                         <GithubTriageWork repository={repository} />
                         <GithubReviewThreads repository={repository} />
@@ -855,6 +957,44 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                     <DialogFooter>
                         <Button variant="ghost" onClick={() => setCloseCommentOpen(false)}>Cancel</Button>
                         <LoadingButton loading={closeWithComment.isPending} disabled={!closeComment.trim()} onClick={() => closeWithComment.mutate({ platform: 'github', repositoryFullName: repository, number: issueNumberValue, kind: itemKind, body: closeComment.trim() })}>Close and comment</LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={releaseOpen} onOpenChange={setReleaseOpen}>
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Publish a release</DialogTitle>
+                        <DialogDescription>{repository} · the tag is created at the current default branch when it does not exist. Needs the App&apos;s contents-write permission.</DialogDescription>
+                    </DialogHeader>
+                    <div className="grid gap-4">
+                        <Field label="Tag" htmlFor="release-tag" hint="For example v2.0.0."><Input id="release-tag" value={releaseTag} onChange={(event) => setReleaseTag(event.target.value)} maxLength={200} /></Field>
+                        <Field label="Name (optional)" htmlFor="release-name"><Input id="release-name" value={releaseName} onChange={(event) => setReleaseName(event.target.value)} maxLength={300} placeholder="Defaults to the tag" /></Field>
+                        <Field label="Notes (optional)" htmlFor="release-body"><Textarea id="release-body" rows={5} value={releaseBody} onChange={(event) => setReleaseBody(event.target.value)} /></Field>
+                        <div className="flex flex-wrap gap-4">
+                            <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-4" checked={releaseDraft} onChange={(event) => setReleaseDraft(event.target.checked)} />Draft</label>
+                            <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="size-4" checked={releasePrerelease} onChange={(event) => setReleasePrerelease(event.target.checked)} />Pre-release</label>
+                        </div>
+                        {createRelease.data && !createRelease.data.ok ? <Notice tone="err" title="GitHub refused the release">{createRelease.data.message}</Notice> : null}
+                    </div>
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setReleaseOpen(false)}>Cancel</Button>
+                        <LoadingButton
+                            loading={createRelease.isPending}
+                            disabled={!releaseTag.trim()}
+                            onClick={() =>
+                                createRelease.mutate({
+                                    platform: 'github',
+                                    repositoryFullName: repository,
+                                    tag: releaseTag.trim(),
+                                    ...(releaseName.trim() ? { name: releaseName.trim() } : {}),
+                                    ...(releaseBody.trim() ? { body: releaseBody.trim() } : {}),
+                                    draft: releaseDraft,
+                                    prerelease: releasePrerelease,
+                                })
+                            }
+                        >
+                            {releaseDraft ? 'Create draft' : 'Publish'}
+                        </LoadingButton>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>

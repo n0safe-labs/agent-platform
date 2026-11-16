@@ -231,6 +231,29 @@ export class CodeHostController {
         });
     }
 
+    /** Publishing a release is a write anyone reading the repository sees, so it is administrator-only like settings. */
+    @RequireRole('admin')
+    @Implement(codeHostContract.createRelease)
+    createRelease() {
+        return implement(codeHostContract.createRelease).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.createRelease) throw new BadRequestException(`${plugin.manifest.name} cannot publish releases from here`);
+            try {
+                const release = await plugin.operations.createRelease(ctx, input.repositoryFullName, {
+                    tag: input.tag,
+                    ...(input.name ? { name: input.name } : {}),
+                    ...(input.body ? { body: input.body } : {}),
+                    draft: input.draft,
+                    prerelease: input.prerelease,
+                });
+                return { ok: true, message: null, release };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), release: null };
+            }
+        });
+    }
+
     @Implement(codeHostContract.deployments)
     deployments() {
         return implement(codeHostContract.deployments).handler(async ({ input }) => {
@@ -269,6 +292,18 @@ export class CodeHostController {
         });
     }
 
+    @Implement(codeHostContract.runLogs)
+    runLogs() {
+        return implement(codeHostContract.runLogs).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.failedJobLogs) return null;
+            return await plugin.operations.failedJobLogs(ctx, input.repositoryFullName, input.runId, {
+                ...(input.jobId ? { jobId: input.jobId } : {}),
+                ...(input.maxChars ? { maxChars: input.maxChars } : {}),
+            });
+        });
+    }
+
     @Implement(codeHostContract.checks)
     checks() {
         return implement(codeHostContract.checks).handler(async ({ input }) => {
@@ -277,6 +312,15 @@ export class CodeHostController {
             const { plugin, ctx } = await this.platform(input.platform);
             if (!plugin.operations?.listCheckRuns) return null;
             return { ref: input.ref, checks: await plugin.operations.listCheckRuns(ctx, input.repositoryFullName, input.ref) };
+        });
+    }
+
+    @Implement(codeHostContract.checkAnnotations)
+    checkAnnotations() {
+        return implement(codeHostContract.checkAnnotations).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listCheckAnnotations) return null;
+            return await plugin.operations.listCheckAnnotations(ctx, input.repositoryFullName, input.checkRunId);
         });
     }
 
@@ -807,6 +851,16 @@ export class CodeHostController {
         });
     }
 
+    /** Read-only: the relationships of one issue or pull request, for the compact graph. */
+    @Implement(codeHostContract.relationshipGraph)
+    relationshipGraph() {
+        return implement(codeHostContract.relationshipGraph).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.relationshipGraph) return null;
+            return await plugin.operations.relationshipGraph(ctx, input.repositoryFullName, input.number);
+        });
+    }
+
     @Implement(codeHostContract.applyIssueTriage)
     applyIssueTriage() {
         return implement(codeHostContract.applyIssueTriage).handler(async ({ input }) => {
@@ -884,6 +938,30 @@ export class CodeHostController {
                 value: input.value,
             });
             return { results };
+        });
+    }
+
+    /** Creating board content is a write: it is administrator-only, and a refused board permission is reported. */
+    @RequireRole('admin')
+    @Implement(codeHostContract.addProjectItem)
+    addProjectItem() {
+        return implement(codeHostContract.addProjectItem).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.addProjectItem) throw new BadRequestException(`${plugin.manifest.name} cannot add items to a project board from here`);
+            try {
+                const result = await plugin.operations.addProjectItem(ctx, input.repositoryFullName, {
+                    projectId: input.projectId,
+                    ...(input.number ? { number: input.number } : {}),
+                    ...(input.kind ? { kind: input.kind } : {}),
+                    ...(input.title ? { title: input.title } : {}),
+                    ...(input.body ? { body: input.body } : {}),
+                    fieldDefaults: input.fieldDefaults,
+                });
+                return { ok: true, message: null, ...result };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), itemId: null, url: null, draft: false, notes: [] };
+            }
         });
     }
 
@@ -982,6 +1060,7 @@ export class CodeHostController {
                 prompt: [
                     `Investigate the failing GitHub Actions workflow run "${label}" (run ${input.runId})${input.url ? `: ${input.url}` : ''}.`,
                     'Read the workflow file and the code it exercises, explain why it failed with evidence, and say what to change. Do not modify the repository.',
+                    ...(input.logExcerpt?.trim() ? ['The failing job log excerpt follows; use it as evidence:', '```', input.logExcerpt.trim(), '```'] : []),
                     'Use `knowledge_write` to leave the durable findings in this project\'s Project notes.',
                 ].join('\n'),
                 trigger: 'manual',
@@ -1358,6 +1437,16 @@ export class CodeHostController {
                 rows.push({ platform: id, platformName, ...report });
             }
             return { platforms: rows };
+        });
+    }
+
+    /** The effective App permission for each repository of one platform, with what each missing grant blocks. */
+    @Implement(codeHostContract.permissionMatrix)
+    permissionMatrix() {
+        return implement(codeHostContract.permissionMatrix).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.repositoryPermissions) return null;
+            return await plugin.operations.repositoryPermissions(ctx, input.repositoryFullName ?? null);
         });
     }
 

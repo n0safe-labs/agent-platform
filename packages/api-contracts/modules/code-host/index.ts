@@ -140,6 +140,14 @@ export const hostStatusSchema = z.object({
 const repoInput = platformInput.extend({ repositoryFullName: z.string().max(200) });
 const itemKindSchema = z.enum(['issue', 'pull_request']);
 const itemInput = platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.number().int().positive(), kind: itemKindSchema });
+const graphNodeSchema = z.object({
+    ref: z.string(),
+    number: z.number().nullable(),
+    title: z.string(),
+    url: z.string(),
+    kind: itemKindSchema,
+    state: z.string().nullable(),
+});
 
 export const codeHostContract = oc.tag('Code host').prefix('/code-host').router({
     platforms: oc
@@ -193,6 +201,25 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
                 })
                 .nullable(),
         ),
+    createRelease: oc
+        .route({ method: 'POST', path: '/operations/releases/create', summary: 'Publish a release, or a draft, on a tag' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                tag: z.string().trim().min(1).max(200),
+                name: z.string().trim().max(300).optional(),
+                body: z.string().max(20_000).optional(),
+                draft: z.boolean().default(false),
+                prerelease: z.boolean().default(false),
+            }),
+        )
+        .output(
+            z.object({
+                ok: z.boolean(),
+                message: z.string().nullable(),
+                release: z.object({ tag: z.string(), name: z.string(), draft: z.boolean(), prerelease: z.boolean(), publishedAt: z.string().nullable(), url: z.string() }).nullable(),
+            }),
+        ),
     deployments: oc
         .route({ method: 'GET', path: '/operations/deployments', summary: 'Deployments of a repository with the state of their latest status' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300).optional(), limit: z.coerce.number().int().min(1).max(30).default(10) }))
@@ -224,11 +251,49 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
                 })
                 .nullable(),
         ),
+    runLogs: oc
+        .route({ method: 'GET', path: '/operations/run-logs', summary: 'Bounded log excerpt of the job that failed in a workflow run' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                runId: z.coerce.number().int().positive(),
+                /** Read this job instead of the first failed one. */
+                jobId: z.coerce.number().int().positive().optional(),
+                maxChars: z.coerce.number().int().min(500).max(12_000).optional(),
+            }),
+        )
+        .output(
+            z
+                .object({
+                    jobId: z.number().nullable(),
+                    jobName: z.string().nullable(),
+                    jobUrl: z.string().nullable(),
+                    excerpt: z.string(),
+                    truncated: z.boolean(),
+                    notes: z.array(z.string()),
+                })
+                .nullable(),
+        ),
     checks: oc
         .route({ method: 'GET', path: '/operations/checks', summary: 'Check runs on a ref (a branch, tag, commit SHA or a pull request head)' })
         // Optional: the contract smoke calls every GET without input, and an unspecified ref only means "nothing to list".
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300).optional(), ref: z.string().trim().min(1).max(300).optional() }))
-        .output(z.object({ ref: z.string(), checks: z.array(z.object({ name: z.string(), state: z.string(), conclusion: z.string().nullable(), url: z.string().nullable(), summary: z.string().nullable() })) }).nullable()),
+        .output(z.object({ ref: z.string(), checks: z.array(z.object({ id: z.number(), name: z.string(), state: z.string(), conclusion: z.string().nullable(), url: z.string().nullable(), summary: z.string().nullable() })) }).nullable()),
+    checkAnnotations: oc
+        .route({ method: 'GET', path: '/operations/check-annotations', summary: 'Inline annotations of one check run (file, line, level, message)' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), checkRunId: z.coerce.number().int().positive() }))
+        .output(
+            z
+                .object({
+                    checkRunId: z.number(),
+                    total: z.number(),
+                    annotations: z.array(
+                        z.object({ file: z.string(), line: z.number(), endLine: z.number(), level: z.string(), title: z.string().nullable(), message: z.string() }),
+                    ),
+                    notes: z.array(z.string()),
+                })
+                .nullable(),
+        ),
     pullRequestReviews: oc
         .route({ method: 'GET', path: '/operations/reviews', summary: 'Reviews on the most recently updated pull requests' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300).optional(), limit: z.coerce.number().int().min(1).max(20).default(5) }))
@@ -568,6 +633,45 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
             }),
         )
         .output(z.object({ results: z.array(z.object({ number: z.number(), ok: z.boolean(), message: z.string().nullable() })) })),
+    addProjectItem: oc
+        .route({ method: 'POST', path: '/projects/items', summary: 'Add an existing issue/PR to a project, or create a draft issue on it' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                projectId: z.string().trim().min(1).max(200),
+                /** An existing issue or pull request. Omit it to create a draft issue with `title`/`body`. */
+                number: z.number().int().positive().optional(),
+                kind: itemKindSchema.optional(),
+                title: z.string().trim().min(1).max(300).optional(),
+                body: z.string().max(20_000).optional(),
+                /** Written right after the item exists; a refused value is reported in `notes`. */
+                fieldDefaults: z
+                    .array(
+                        z.object({
+                            fieldId: z.string().trim().min(1).max(200),
+                            value: z.union([
+                                z.object({ optionId: z.string().trim().min(1).max(200) }),
+                                z.object({ iterationId: z.string().trim().min(1).max(200) }),
+                                z.object({ text: z.string().max(1000) }),
+                                z.object({ number: z.number() }),
+                                z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD') }),
+                            ]),
+                        }),
+                    )
+                    .max(10)
+                    .default([]),
+            }),
+        )
+        .output(
+            z.object({
+                ok: z.boolean(),
+                message: z.string().nullable(),
+                itemId: z.string().nullable(),
+                url: z.string().nullable(),
+                draft: z.boolean(),
+                notes: z.array(z.string()),
+            }),
+        ),
     submitPullRequestReview: oc
         .route({ method: 'POST', path: '/operations/pull-request/review', summary: 'Approve, request changes on or comment on a pull request' })
         .input(
@@ -676,6 +780,26 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
                 ),
             }),
         ),
+    permissionMatrix: oc
+        .route({ method: 'GET', path: '/permissions/matrix', summary: 'Effective App permission per repository, with what each missing grant blocks' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(1).max(300).optional() }))
+        .output(
+            z
+                .object({
+                    repositories: z.array(
+                        z.object({
+                            repository: z.string(),
+                            installationId: z.number(),
+                            private: z.boolean(),
+                            permissions: z.record(z.string(), z.string().nullable()),
+                            missing: z.array(z.object({ permission: z.string(), effect: z.string() })),
+                            notes: z.array(z.string()),
+                        }),
+                    ),
+                    notes: z.array(z.string()),
+                })
+                .nullable(),
+        ),
     setItemMilestone: oc
         .route({ method: 'POST', path: '/operations/milestone', summary: 'Set or clear the milestone of an issue or pull request' })
         .input(itemInput.extend({ milestone: z.number().int().positive().nullable() }))
@@ -694,7 +818,16 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
         .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
     investigateRun: oc
         .route({ method: 'POST', path: '/operations/investigate-run', summary: 'Start an investigator job for one Actions workflow run' })
-        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), runId: z.number().int().positive(), name: z.string().max(200).optional(), url: z.string().url().optional() }))
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                runId: z.number().int().positive(),
+                name: z.string().max(200).optional(),
+                url: z.string().url().optional(),
+                /** Bounded log excerpt of the failed job, handed to the investigator as evidence. */
+                logExcerpt: z.string().max(12_000).optional(),
+            }),
+        )
         .output(z.object({ jobId: z.string(), created: z.boolean() })),
     discussions: oc
         .route({ method: 'GET', path: '/discussions', summary: 'Recent discussions of one repository' })
@@ -951,6 +1084,20 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
                     }),
                 ),
             }),
+        ),
+    relationshipGraph: oc
+        .route({ method: 'GET', path: '/work-items/relationships', summary: 'Read-only linked issues, cross-references and parent/sub-issues of one item' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.coerce.number().int().positive() }))
+        .output(
+            z
+                .object({
+                    repository: z.string(),
+                    item: graphNodeSchema,
+                    nodes: z.array(graphNodeSchema),
+                    edges: z.array(z.object({ from: z.string(), to: z.string(), relation: z.enum(['parent', 'sub-issue', 'cross-reference', 'linked']), label: z.string().optional() })),
+                    notes: z.array(z.string()),
+                })
+                .nullable(),
         ),
     replayDelivery: oc
         .route({ method: 'POST', path: '/deliveries/replay', summary: 'Re-parse one webhook delivery through the plugin (no job is started)' })

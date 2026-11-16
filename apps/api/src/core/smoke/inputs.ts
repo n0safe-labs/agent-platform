@@ -93,6 +93,29 @@ export const SAMPLES: Record<string, SampleRule> = {
             return all({ platform: 'github', repositoryFullName: str(operations?.repository), runId: typeof run?.id === 'number' ? run.id : undefined });
         },
     },
+    'codeHost.runLogs': {
+        from: ['codeHost.operations'],
+        build: (b) => {
+            const operations = b['codeHost.operations'] as Json | undefined;
+            const actions = Array.isArray(operations?.actions) ? (operations.actions as Json[]) : [];
+            const run = actions.find((entry) => entry.conclusion === 'failure' || entry.conclusion === 'timed_out') ?? actions[0];
+            return all({ platform: 'github', repositoryFullName: str(operations?.repository), runId: typeof run?.id === 'number' ? run.id : undefined, maxChars: 4000 });
+        },
+    },
+    'codeHost.checkAnnotations': {
+        from: ['codeHost.checks'],
+        build: (b) => {
+            const check = first(b['codeHost.checks'], 'checks');
+            return all({ platform: 'github', repositoryFullName: str(first(b['codeHost.repositories'], 'repositories')?.fullName), checkRunId: typeof check?.id === 'number' ? check.id : undefined });
+        },
+    },
+    'codeHost.relationshipGraph': {
+        from: ['codeHost.repositories', 'codeHost.triageWorkItems'],
+        build: (b) => {
+            const item = first(b['codeHost.triageWorkItems'], 'items');
+            return all({ platform: 'github', repositoryFullName: firstRepository(b), number: typeof item?.number === 'number' ? item.number : undefined });
+        },
+    },
     'codeHost.discussions': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'codeHost.discussionCategories': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'codeHost.assignableUsers': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },

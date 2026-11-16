@@ -440,12 +440,48 @@ export interface PlatformWorkflowJob {
 
 /** One check run on a ref (a commit, a branch, or a pull request's head). */
 export interface PlatformCheckRun {
+    /** Host id of the run, needed to read its annotations. */
+    id: number;
     name: string;
     /** `queued`, `in_progress` or `completed`. */
     state: string;
     conclusion: string | null;
     url: string | null;
     summary: string | null;
+}
+
+/** One inline annotation a check run attached to a file. */
+export interface PlatformCheckAnnotation {
+    file: string;
+    /** First line the annotation covers. */
+    line: number;
+    /** Last line it covers (`line` for a single-line annotation). */
+    endLine: number;
+    /** The host's own level: `notice`, `warning` or `failure`. */
+    level: string;
+    title: string | null;
+    message: string;
+}
+
+/** Annotations of one check run, first page only. */
+export interface PlatformCheckAnnotations {
+    checkRunId: number;
+    /** How many annotations this page holds; hosts cap a page at 100. */
+    total: number;
+    annotations: PlatformCheckAnnotation[];
+    notes: string[];
+}
+
+/** A bounded excerpt of the log of the job that failed in a workflow run. */
+export interface PlatformFailedJobLogs {
+    /** Null when the run has no failed job (everything passed or is still running). */
+    jobId: number | null;
+    jobName: string | null;
+    jobUrl: string | null;
+    /** The tail of the log, at most `maxChars` characters. */
+    excerpt: string;
+    truncated: boolean;
+    notes: string[];
 }
 
 /** One review submitted on a pull request. */
@@ -607,6 +643,58 @@ export interface PlatformRelease {
     url: string;
 }
 
+/** The permission keys the dashboard shows per repository. `projects` maps to the host's Projects (v2) grant. */
+export const CODE_PERMISSION_KEYS = ['contents', 'issues', 'pull_requests', 'actions', 'projects'] as const;
+export type CodePermissionKey = (typeof CODE_PERMISSION_KEYS)[number];
+
+/** Effective App permission for one repository, and what is missing for the features this platform offers. */
+export interface PlatformRepositoryPermissions {
+    repository: string;
+    installationId: number;
+    private: boolean;
+    /** Effective level per key (`read`, `write`, `admin`) or null when the App has none. */
+    permissions: Record<CodePermissionKey, string | null>;
+    /** What the App cannot do on this repository, with the feature it blocks. */
+    missing: Array<{ permission: string; effect: string }>;
+    notes: string[];
+}
+
+export interface PlatformPermissionMatrix {
+    repositories: PlatformRepositoryPermissions[];
+    /** What applies to every row: the App was not read, a grant is account-wide, ... */
+    notes: string[];
+}
+
+export type PlatformItemRelation = 'parent' | 'sub-issue' | 'cross-reference' | 'linked';
+
+/** One issue or pull request in a relationship graph. */
+export interface PlatformItemGraphNode {
+    /** Unambiguous reference: `owner/name#7`. */
+    ref: string;
+    number: number | null;
+    title: string;
+    url: string;
+    kind: TargetType;
+    state: string | null;
+}
+
+export interface PlatformItemGraphEdge {
+    from: string;
+    to: string;
+    relation: PlatformItemRelation;
+    /** What the host calls the relation when it is more specific ("blocked by", "link"). */
+    label?: string;
+}
+
+/** Read-only relationships of one issue or pull request: parent, sub-issues, cross-references and links. */
+export interface PlatformItemGraph {
+    repository: string;
+    item: PlatformItemGraphNode;
+    nodes: PlatformItemGraphNode[];
+    edges: PlatformItemGraphEdge[];
+    notes: string[];
+}
+
 /** One deployment of a repository, with the state of its latest status. */
 export interface PlatformDeployment {
     id: number;
@@ -700,6 +788,15 @@ export interface PlatformOperations {
     runJobs?(ctx: PluginContext, repositoryFullName: string, runId: number): Promise<PlatformWorkflowJob[]>;
     /** Check runs on a ref (a branch, tag, commit SHA or `refs/pull/<n>/head`). */
     listCheckRuns?(ctx: PluginContext, repositoryFullName: string, ref: string): Promise<PlatformCheckRun[]>;
+    /** Inline annotations of one check run (first page only), so a failure points at the file and line. */
+    listCheckAnnotations?(ctx: PluginContext, repositoryFullName: string, checkRunId: number): Promise<PlatformCheckAnnotations>;
+    /** The tail of the log of the job that failed in a workflow run, bounded so it can go into a prompt. */
+    failedJobLogs?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        runId: number,
+        options?: { jobId?: number; maxChars?: number },
+    ): Promise<PlatformFailedJobLogs>;
     /** Reviews of the most recently updated pull requests, newest pull request first. */
     listPullRequestReviews?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformPullRequestReview[]>;
     /** Add or remove one label on an issue or pull request. Needs the host's issues-write permission. */
@@ -709,6 +806,10 @@ export interface PlatformOperations {
      * (like issue auto-triage) reads this to deduplicate by revision instead of starting twice. Null when it is gone.
      */
     issueRevision?(ctx: PluginContext, repositoryFullName: string, number: number): Promise<{ updatedAt: string; author: string | null; isPullRequest: boolean } | null>;
+    /** Read-only relationships of one issue or pull request: parent, sub-issues, cross-references and linked items. */
+    relationshipGraph?(ctx: PluginContext, repositoryFullName: string, number: number): Promise<PlatformItemGraph>;
+    /** Effective App permissions for the repositories the bot can see, with what each missing grant blocks. */
+    repositoryPermissions?(ctx: PluginContext, repositoryFullName?: string | null): Promise<PlatformPermissionMatrix>;
     /** Merge a pull request. Throws with the host's own reason (conflicts, failing checks) when it refuses. */
     mergePullRequest?(ctx: PluginContext, repositoryFullName: string, number: number, input: { method: 'merge' | 'squash' | 'rebase'; title?: string | null; message?: string | null }): Promise<void>;
     /** Close or reopen an issue or pull request. */
@@ -762,6 +863,22 @@ export interface PlatformOperations {
         repositoryFullName: string,
         input: { items: Array<{ number: number; kind: TargetType }>; projectId: string; fieldId: string; value: PlatformProjectFieldValue },
     ): Promise<Array<{ number: number; ok: boolean; message: string | null }>>;
+    /**
+     * Put an item on a Projects (v2) board: link an existing issue or pull request, or create a draft issue on the board.
+     * `fieldDefaults` are written right after the item exists; a refused value is reported in `notes`, never silently dropped.
+     */
+    addProjectItem?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        input: {
+            projectId: string;
+            number?: number | null;
+            kind?: TargetType;
+            title?: string | null;
+            body?: string | null;
+            fieldDefaults?: Array<{ fieldId: string; value: PlatformProjectFieldValue }>;
+        },
+    ): Promise<{ itemId: string; url: string | null; draft: boolean; notes: string[] }>;
     /** Inline review threads of a pull request, with their comments. */
     listReviewThreads?(ctx: PluginContext, repositoryFullName: string, number: number): Promise<PlatformReviewThread[]>;
     /** Reply in one review thread as the bot. */
@@ -801,6 +918,12 @@ export interface PlatformOperations {
     listWorkflows?(ctx: PluginContext, repositoryFullName: string): Promise<PlatformWorkflow[]>;
     /** Releases of a repository, newest first, with draft and pre-release state. */
     listReleases?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformRelease[]>;
+    /** Publish a release (or a draft) on a tag. Needs the host's contents-write permission. */
+    createRelease?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        input: { tag: string; name?: string | null; body?: string | null; draft: boolean; prerelease: boolean },
+    ): Promise<PlatformRelease>;
     /** Deployments of a repository with the state of their latest status. */
     listDeployments?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformDeployment[]>;
     /** Dispatch one workflow on a ref with its inputs. Returns the run the host created, when it says. */
