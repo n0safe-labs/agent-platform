@@ -134,6 +134,7 @@ export function buildAgentPrompt(context: PromptContext): string {
     lines.push('You have no code host credentials and no network access to the code host; do not try to push or open pull requests.');
     lines.push('Leave your changes uncommitted or committed in the working tree: the platform collects the diff and publishes it.');
     lines.push('Do not modify CI configuration (.github/workflows, .gitlab-ci.yml), symlinks, submodules or anything under .git.');
+    lines.push('The checkout is source-only: no node_modules and no package manager (bun/npm/yarn/pip are absent or unusable). Do not install dependencies or toolchains; make the change, keep it reviewable, and let CI run builds and tests. If a check cannot run, say so in your answer.');
     if (context.repositories?.length) {
         lines.push(
             '',

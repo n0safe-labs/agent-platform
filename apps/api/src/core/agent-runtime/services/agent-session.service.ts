@@ -5,6 +5,7 @@ import { AgentHostClient } from '../ahp/ahp-client';
 import type { AhpActionEnvelope, AhpInitializeResult, AhpSessionState } from '../ahp/ahp.types';
 import { formLabels, parseAgentComment, parseAgentMessage, parseEnvironmentNote, parseEnvironmentRequest, parseMemoryNote, parseParentMessage, parsePresentCard, parseQuestionForm, parseWorkClaim, type QuestionForm } from '@agent-platform/api-contracts';
 import { redactSecrets } from '../utils/redaction';
+import { ProgressTimer } from '../utils/progress-timer';
 import { CircuitBreaker, type BreakerState } from '@/modules/agent-jobs/reliability/circuit-breaker';
 import { RetryPolicy } from '@/modules/agent-jobs/reliability/retry-policy';
 import { callGuarded, type RetryRecord } from '@/modules/agent-jobs/reliability/guarded-call';
@@ -425,7 +426,8 @@ export class AgentSessionService {
         telemetry: SessionTelemetry,
     ): Promise<AgentSessionResult> {
         let summary = '';
-        const timeoutMs = input.timeoutMs ?? 900000;
+        const idleTimeoutMs = input.timeoutMs ?? 900000;
+        const maxTurnMs = Math.max(idleTimeoutMs * 2, 30 * 60_000);
         // Questions asked by the agent during this turn, in arrival order before `chat/turnComplete`.
         const pendingQuestions: { value: string[]; form?: QuestionForm } = { value: [] };
 
@@ -433,10 +435,23 @@ export class AgentSessionService {
         // without a queue a late delta could be recorded after `turn.completed` or after the job has
         // moved on to VALIDATING, breaking the append-only event order.
         let queue: Promise<void> = Promise.resolve();
+        let progressTimer: ProgressTimer | undefined;
         // Token deltas are coalesced (one persisted event per ~300ms / ~1.5KB) instead of one row per token.
         const deltas = { text: '', lastFlush: Date.now() };
+        // Any action from the host counts as progress: a turn that keeps using tools is not killed by the idle clock.
+        const progress = new Promise<never>((_, reject) => {
+            const timer = new ProgressTimer(idleTimeoutMs, maxTurnMs, (timeout) => {
+                reject(new Error(timeout.kind === 'idle'
+                    ? `Agent turn timed out: no progress for ${Math.round(timeout.idleMs / 60_000)} min (last activity: ${timeout.last})`
+                    : `Agent turn exceeded the maximum runtime of ${Math.round(timeout.maxMs / 60_000)} min`));
+            });
+            timer.start();
+            progressTimer = timer;
+        });
+        progress.catch(() => undefined);
         const completion = new Promise<{ status: 'completed' | 'failed' | 'needs_input'; error?: string }>((resolve) => {
             const off = client.onAction((envelope: AhpActionEnvelope) => {
+                progressTimer?.touch(String((envelope.action as { type?: unknown })?.type ?? 'activity'));
                 if (envelope.channel !== input.chatUri) return;
                 const action = envelope.action as { type: string; [key: string]: unknown };
                 queue = queue
@@ -453,11 +468,6 @@ export class AgentSessionService {
             client.onLost((reason) => reject(new Error(reason)));
         });
         lost.catch(() => undefined);
-        let turnTimer: ReturnType<typeof setTimeout> | undefined;
-        const timer = new Promise<never>((_, reject) => {
-            turnTimer = setTimeout(() => reject(new Error('Agent turn timed out')), timeoutMs);
-        });
-        timer.catch(() => undefined);
         const aborted = new Promise<never>((_, reject) => {
             if (!input.signal) return;
             input.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
@@ -477,7 +487,7 @@ export class AgentSessionService {
         client.sendTurn(input.chatUri, input.prompt);
 
         try {
-            const outcome = await Promise.race([completion, timer, aborted, lost]);
+            const outcome = await Promise.race([completion, progress, aborted, lost]);
             // Every queued action (and its persisted event) is flushed before we report a result.
             await queue;
             if (outcome.status === 'failed') {
@@ -517,7 +527,7 @@ export class AgentSessionService {
             };
         } finally {
             await telemetry.finish().catch(() => undefined);
-            clearTimeout(turnTimer); // otherwise every finished turn keeps its 15 min timer alive
+            progressTimer?.stop(); // otherwise every finished turn keeps its timers alive
         }
     }
 
