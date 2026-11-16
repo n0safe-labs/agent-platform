@@ -394,6 +394,13 @@ wss.on('connection', (socket) => {
                                 environment: (environment) => emit('chat/environment', { environment }),
                                 environmentRequest: (request) => emit('chat/environment-request', { request }),
                                 questions: (questions, form) => emit('chat/questions', { questions, ...(form ? { form } : {}) }),
+                                // Escalation: `chat/needsHelp` is the dedicated action (a session that maps it reports
+                                // `agent.needs_help`); `chat/questions` is what parks the job and shows the question in the
+                                // transcript on today's protocol. The card (emit.present) carries the detail either way.
+                                needsHelp: (payload) => {
+                                    emit('chat/needsHelp', { needsHelp: JSON.parse(redact(JSON.stringify(payload))) });
+                                    emit('chat/questions', { questions: [String(payload?.question ?? '').slice(0, 500)] });
+                                },
                                 // Context compacted, stuck-loop and budget nudges, self-check reminder: small facts for the dashboard.
                                 notice: (notice) => emit('chat/notice', { notice: JSON.parse(redact(JSON.stringify(notice))) }),
                                 usage: meter.report,

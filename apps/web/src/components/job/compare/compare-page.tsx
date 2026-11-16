@@ -16,6 +16,7 @@ import { jobSettings, settingsDifferences, settingsHarnessLabel, settingsProvide
 import { formatUsd } from '@/lib/observability';
 import { buildSession, type JobEvent } from '@/lib/session';
 import { changedFiles, checkOutcomes, differences, differencesAcross, roleNotes, type CompareJob } from './model';
+import { PhaseComparison } from './phase-compare';
 
 export type CompareSelection = { left?: string; right?: string };
 
@@ -203,6 +204,13 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
     const leftJob = leftQuery.data?.job;
     const rightJob = rightQuery.data?.job;
     const thirdJob = thirdQuery.data?.job;
+    const phaseRuns = useMemo(() => {
+        const runs: Array<{ job: CompareJob; events: JobEvent[] }> = [];
+        if (leftJob) runs.push({ job: leftJob, events: (leftEvents.data?.events ?? []) as JobEvent[] });
+        if (rightJob) runs.push({ job: rightJob, events: (rightEvents.data?.events ?? []) as JobEvent[] });
+        if (thirdJob) runs.push({ job: thirdJob, events: (thirdEvents.data?.events ?? []) as JobEvent[] });
+        return runs;
+    }, [leftJob, rightJob, thirdJob, leftEvents.data, rightEvents.data, thirdEvents.data]);
     const picked = [leftJob, rightJob, thirdJob].filter((job): job is CompareJob => Boolean(job));
     const pickedSettings = useMemo(
         () =>
@@ -379,6 +387,8 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
                             </Table>
                         </CardContent>
                     </Card>
+
+                    <PhaseComparison runs={phaseRuns} />
                 </>
             ) : (
                 <EmptyState icon={<InboxIcon />} title="One of these jobs could not be found">

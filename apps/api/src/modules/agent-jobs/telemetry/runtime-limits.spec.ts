@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LIMIT_KEYS, runtimeLimitEnv, summarizeRuntimeLimits } from './runtime-limits';
+import { LIMIT_ENV_KEYS, LIMIT_KEYS, runtimeLimitEnv, summarizeRuntimeLimits } from './runtime-limits';
 
 const card = (key: string, tag: string, payload: unknown) => ({ type: 'agent.present', payload: { card: { key, title: key, body: `x\n\n\`\`\`${tag}\n${JSON.stringify(payload)}\n\`\`\`` } } });
 
@@ -8,6 +8,21 @@ describe('runtimeLimitEnv', () => {
         const env = runtimeLimitEnv({ AGENT_RETRIEVAL_TOKENS: ' 900 ', AGENT_EDIT_SNAPSHOTS: '', AGENT_MODEL_FALLBACKS: '["cheap"]' });
         expect(env).toEqual({ AGENT_RETRIEVAL_TOKENS: '900', AGENT_MODEL_FALLBACKS: '["cheap"]' });
         expect(runtimeLimitEnv({})).toEqual({});
+        expect(runtimeLimitEnv({ AGENT_TOOL_BUDGETS: '   ', AGENT_HELP_LIMIT: '' })).toEqual({});
+    });
+
+    it('passes every guard the native worker reads and injects no default', () => {
+        const configured = {
+            AGENT_TOOL_BUDGETS: 'default',
+            AGENT_TOOL_BUDGET_WARN: '0.5',
+            AGENT_RETRIEVAL_TOKENS: '600',
+            AGENT_HELP_LIMIT: '2',
+            AGENT_EDIT_SNAPSHOTS: '1',
+            AGENT_MODEL_FALLBACKS: '["backup"]',
+            AGENT_MODEL_SWITCHES: '1',
+        };
+        expect(LIMIT_ENV_KEYS).toEqual(expect.arrayContaining(Object.keys(configured)));
+        expect(runtimeLimitEnv(configured)).toEqual(configured);
     });
 });
 

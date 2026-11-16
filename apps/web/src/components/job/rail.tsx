@@ -28,6 +28,8 @@ import { MemoryCitations } from './memory-citations';
 import { JobDock } from './job-dock';
 import { PlanPanel } from './plan-panel';
 import { AgentContextBudget, contextBudgetOf } from './agent-context-budget';
+import { AgentNeedsHelp, needsHelpOf } from './agent-needs-help';
+import { AgentRuntimeLimits, runtimeLimitsOf } from './agent-runtime-limits';
 import { AgentPlanGraph, planGraphOf } from './agent-plan-graph';
 import { AgentDryRun, AgentSelfCritique, hasDryRun, hasSelfCritique } from './agent-runtime-evidence';
 import { BranchPanel, CostBreakerPanel, CrossAgentTracePanel, FailureAutopsyPanel, JobDependenciesPanel } from './observability-panels';
@@ -107,6 +109,8 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
     const anyLive = live || children.some((child) => !TERMINAL_STATES.includes(child.state));
     const hasPlanGraph = planGraphOf(session) !== null;
     const hasContextBudget = contextBudgetOf(session) !== null;
+    const hasEscalation = needsHelpOf(session) !== null;
+    const hasRuntimeLimits = runtimeLimitsOf(session) !== null;
     const hasCritique = hasSelfCritique(session);
     const hasDryRunPanel = hasDryRun(session);
     const now = useNow(anyLive);
@@ -142,9 +146,11 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 scrollbar-thin">
                     <TabsContent value="overview" className="grid gap-5">
                         <CommandCenter job={job} data={data} onOpenSession={onOpenSession} />
+                        {hasEscalation ? <AgentNeedsHelp session={session} /> : null}
                         <JobOutcome job={job} session={session} live={sessionLive} onOpenSession={onOpenSession} onTell={onTell} />
                         {hasPlanGraph ? <AgentPlanGraph job={job} session={session} controller={controller} /> : null}
                         {hasContextBudget ? <AgentContextBudget session={session} /> : null}
+                        {hasRuntimeLimits ? <AgentRuntimeLimits session={session} /> : null}
                         {hasCritique || hasDryRunPanel ? (
                             <section className="grid gap-4" aria-label="Runtime evidence">
                                 {hasCritique ? <AgentSelfCritique session={session} /> : null}

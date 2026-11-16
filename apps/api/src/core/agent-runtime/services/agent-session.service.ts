@@ -692,6 +692,13 @@ export class AgentSessionService {
                 if (message) await emit({ type: 'parent_message', payload: { message } });
                 break;
             }
+            case 'chat/needsHelp': {
+                // An escalation is durable: the card is shown and the job parks on the same question flow.
+                const question = typeof action.question === 'string' ? action.question.trim().slice(0, 500) : '';
+                const context = typeof action.context === 'string' ? action.context.trim().slice(0, 1000) : '';
+                if (question) await emit({ type: 'needs_help', payload: { question, ...(context ? { context } : {}) } });
+                break;
+            }
             case 'chat/questions': {
                 // A guided form (choices, steps, widgets...) is validated here; one that cannot be shown falls back to its labels.
                 const parsed = action.form !== undefined ? parseQuestionForm(action.form) : null;

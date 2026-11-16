@@ -909,7 +909,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     const canRestore = Boolean(snapshotStore && (tools.names ?? []).some((name) => WRITE_TOOLS.includes(canonicalToolName(name))));
     const helpLimit = escalation === false ? 0 : readHelpLimit();
     let helpsUsed = 0;
-    const canEscalate = !autonomous && helpLimit > 0 && typeof emit.questions === 'function' && typeof emit.present === 'function';
+    const canEscalate = !autonomous && helpLimit > 0 && typeof emit.present === 'function' && (typeof emit.needsHelp === 'function' || typeof emit.questions === 'function');
     const present = (card) => { if (card && typeof emit.present === 'function') emit.present(card); };
     let latestPlan = null;
     let critiqueDone = false;
@@ -1654,10 +1654,12 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                     continue;
                 }
                 helpsUsed += 1;
+                // The host owns the wire: `needsHelp` carries the dedicated escalation (and, on today's question
+                // channel, the question that parks the job). Only a host without it falls back to plain questions here.
                 if (typeof emit.needsHelp === 'function') emit.needsHelp(helpPayload(help, { step }));
                 present(helpCard(help, { step }));
                 emit.toolEnd(id, true, `Asked a person: ${help.question}`);
-                emit.questions([help.question]);
+                if (typeof emit.needsHelp !== 'function') emit.questions([help.question]);
                 return helpResult(help, { step });
             }
             // Edit snapshots: undo this run's changes from the backups taken before each write, all or a named few.

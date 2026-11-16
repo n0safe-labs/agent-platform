@@ -114,6 +114,38 @@ test('escalation asks one concise question and pauses the turn instead of guessi
     assert.equal(seen.length, 1, 'the turn ended on the question');
 });
 
+test('escalation prefers the host needsHelp hook and does not duplicate the question emit', async () => {
+    const root = await workspace();
+    const tools = createTools({ root, snapshots: false });
+    const cards = [];
+    const questions = [];
+    const payloads = [];
+    const seen = [];
+    const result = await runAgent({
+        prompt: 'choose a deploy order',
+        model: 'm',
+        baseUrl: 'http://r/v1',
+        tools,
+        emit: {
+            delta() {},
+            toolStart() {},
+            toolEnd() {},
+            present: (card) => cards.push(card),
+            notice() {},
+            needsHelp: (payload) => payloads.push(payload),
+            questions: (asked) => questions.push(...asked),
+        },
+        selfCheck: false,
+        fetchImpl: scripted([call('h1', 'request_help', { question: 'Which branch should ship?' })], seen),
+    });
+    assert.deepEqual(result.questions, ['Which branch should ship?']);
+    assert.equal(questions.length, 0, 'the host hook owns the question on the wire');
+    assert.equal(payloads.length, 1);
+    assert.equal(payloads[0].type, 'agent.needs_help');
+    assert.equal(payloads[0].question, 'Which branch should ship?');
+    assert.ok(cards.some((card) => card.key === 'needs-help'));
+});
+
 test('file writes are backed up and restore_files puts the previous content back', async () => {
     const root = await workspace();
     await writeFile(path.join(root, 'a.txt'), 'old');
