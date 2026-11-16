@@ -19,6 +19,7 @@ import { AgentTree } from './agent-tree';
 import { DiscussedInAssistant } from './discussed';
 import { ExtensionPanels, useJobPanels } from './extension-panels';
 import { FilesPanel } from './files-panel';
+import { MemoryCitations } from './memory-citations';
 import { FlowPanel } from './flow-panel';
 import { JobDock } from './job-dock';
 import { PlanPanel } from './plan-panel';
@@ -129,6 +130,7 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 scrollbar-thin">
                     <TabsContent value="overview" className="grid gap-5">
                         <JobOutcome job={job} session={session} live={sessionLive} onOpenSession={onOpenSession} onTell={onTell} />
+                        <MemoryCitations jobId={job.id} />
                         <FailureAutopsyPanel jobId={job.id} state={job.state} />
                         <CostBreakerPanel jobId={job.id} state={job.state} canWrite={canWrite} />
                         <details className="rounded-md border px-3 py-2 text-sm">

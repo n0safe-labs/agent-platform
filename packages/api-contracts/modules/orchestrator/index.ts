@@ -52,14 +52,56 @@ export const memorySchema = z.object({
     kind: z.string(),
     title: z.string(),
     body: z.string(),
+    /** The tags a person wrote; the reserved feedback/archive tags are not reported here. */
     tags: z.array(z.string()),
     author: z.string(),
     sourceJobId: z.string().nullable(),
     pinned: z.boolean(),
     uses: z.number(),
+    /** How many people voted the memory helpful / harmful. */
+    helpful: z.number(),
+    harmful: z.number(),
+    /** Archived memories are kept but no longer offered to runs. */
+    archived: z.boolean(),
     /** The Project note this memory was promoted into, or null. */
     promotedDocId: z.string().nullable(),
+    expiresAt: z.string().nullable(),
     updatedAt: z.string(),
+});
+
+/** The filters the memory list, the cleanup suggestions and the CSV export share. */
+const memoryFilter = z.object({
+    scope: z.string().max(200).optional(),
+    kind: memoryKindSchema.optional(),
+    used: z.enum(['used', 'unused']).optional(),
+    archived: z.enum(['include', 'only', 'exclude']).default('exclude'),
+});
+
+export const memoryConflictSchema = z.object({
+    aId: z.string(),
+    bId: z.string(),
+    aTitle: z.string(),
+    bTitle: z.string(),
+    scope: z.string(),
+    /** `duplicate` says the same thing; `contradiction` says the opposite. */
+    kind: z.enum(['duplicate', 'contradiction']),
+    score: z.number(),
+    reason: z.string(),
+    suggestedMerge: z.object({ scope: z.string(), kind: z.string(), title: z.string(), body: z.string(), tags: z.array(z.string()), pinned: z.boolean() }),
+});
+
+export const memoryCleanupSchema = z.object({
+    candidates: z.array(
+        z.object({
+            id: z.string(),
+            title: z.string(),
+            scope: z.string(),
+            uses: z.number(),
+            reasons: z.array(z.enum(['duplicate', 'stale', 'low-value'])),
+            detail: z.array(z.string()),
+        }),
+    ),
+    counts: z.object({ duplicate: z.number(), stale: z.number(), 'low-value': z.number(), total: z.number() }),
 });
 
 const memoryInput = z.object({
@@ -86,7 +128,7 @@ export const orchestratorContract = oc.tag('Orchestrator').prefix('/orchestrator
         .output(z.object({ sent: z.boolean() })),
     memories: oc
         .route({ method: 'GET', path: '/memories', summary: 'What the platform remembers between runs' })
-        .input(z.object({ scope: z.string().max(200).optional() }))
+        .input(memoryFilter)
         .output(z.object({ memories: z.array(memorySchema) })),
     createMemory: oc
         .route({ method: 'POST', path: '/memories/create', summary: 'Add a memory' })
@@ -100,4 +142,28 @@ export const orchestratorContract = oc.tag('Orchestrator').prefix('/orchestrator
         .route({ method: 'POST', path: '/memories/remove', summary: 'Forget a memory' })
         .input(z.object({ id: z.string() }))
         .output(z.object({ removed: z.boolean() })),
+    memoryFeedback: oc
+        .route({ method: 'POST', path: '/memories/feedback', summary: 'Vote a memory helpful or harmful' })
+        .input(z.object({ id: z.string(), vote: z.enum(['helpful', 'harmful']) }))
+        .output(z.object({ memory: memorySchema })),
+    archiveMemories: oc
+        .route({ method: 'POST', path: '/memories/archive', summary: 'Archive memories so runs are no longer offered them' })
+        .input(z.object({ ids: z.array(z.string()).min(1).max(200) }))
+        .output(z.object({ archived: z.number() })),
+    restoreMemories: oc
+        .route({ method: 'POST', path: '/memories/restore', summary: 'Restore archived memories' })
+        .input(z.object({ ids: z.array(z.string()).min(1).max(200) }))
+        .output(z.object({ restored: z.number() })),
+    memoryConflicts: oc
+        .route({ method: 'GET', path: '/memories/conflicts', summary: 'Duplicates and contradictions, with a suggested merge' })
+        .input(z.object({ scope: z.string().max(200).optional() }))
+        .output(z.object({ pairs: z.array(memoryConflictSchema) })),
+    memoryCleanup: oc
+        .route({ method: 'GET', path: '/memories/cleanup', summary: 'Memories worth archiving: duplicates, stale and low-value' })
+        .input(z.object({}))
+        .output(memoryCleanupSchema),
+    exportMemories: oc
+        .route({ method: 'GET', path: '/memories/export', summary: 'Every memory matching the filters, as CSV' })
+        .input(memoryFilter)
+        .output(z.object({ filename: z.string(), csv: z.string() })),
 });

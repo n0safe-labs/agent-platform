@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { BrainIcon, CheckIcon, FileTextIcon, MergeIcon, PencilIcon, PinIcon, PinOffIcon, PlusIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
+import { ArchiveIcon, ArchiveRestoreIcon, BrainIcon, CheckIcon, DownloadIcon, FileTextIcon, MergeIcon, PencilIcon, PinIcon, PinOffIcon, PlusIcon, SearchIcon, ThumbsDownIcon, ThumbsUpIcon, Trash2Icon, XIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
@@ -10,6 +10,7 @@ import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { ConfirmDialog, EmptyState, ListSkeleton, Notice, SelectField, StatusBadge, toast } from '@/components/app/kit';
 import { useKnowledgeProjects } from '@/components/knowledge/source-dialog';
 import { MemoryDialog } from '@/components/memory/memory-dialog';
+import { CleanupPanel, ConflictPanel } from '@/components/memory/curation-panels';
 import { client, invalidateRouters, orpc } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
 import {
@@ -30,7 +31,9 @@ import {
 export function MemoryPanel({ ready, isAdmin }: { ready: boolean; isAdmin: boolean }) {
     const queryClient = useQueryClient();
     const projects = useKnowledgeProjects();
-    const memoriesQuery = useQuery({ ...orpc.orchestrator.memories.queryOptions({ input: {} }), enabled: ready });
+    const [archived, setArchived] = useState<'include' | 'only' | 'exclude'>('exclude');
+    const [used, setUsed] = useState<'' | 'used' | 'unused'>('');
+    const memoriesQuery = useQuery({ ...orpc.orchestrator.memories.queryOptions({ input: { archived, ...(used ? { used } : {}) } }), enabled: ready });
     const memories = useMemo(() => (memoriesQuery.data?.memories ?? []) as MemoryRecord[], [memoriesQuery.data]);
 
     const [scope, setScope] = useState('');
@@ -41,11 +44,33 @@ export function MemoryPanel({ ready, isAdmin }: { ready: boolean; isAdmin: boole
     const [selected, setSelected] = useState<string[]>([]);
     const [merging, setMerging] = useState(false);
     const [promoting, setPromoting] = useState<MemoryRecord | null>(null);
+    const [exporting, setExporting] = useState(false);
 
     const refresh = () => void invalidateRouters(queryClient, 'orchestrator');
     const fail = (error: Error) => toast.error(error.message);
     const update = useMutation(orpc.orchestrator.updateMemory.mutationOptions({ onSuccess: refresh, onError: fail }));
     const remove = useMutation(orpc.orchestrator.removeMemory.mutationOptions({ onSuccess: () => { toast.success('Memory deleted'); refresh(); }, onError: fail }));
+    const vote = useMutation(orpc.orchestrator.memoryFeedback.mutationOptions({ onSuccess: refresh, onError: fail }));
+    const archive = useMutation(orpc.orchestrator.archiveMemories.mutationOptions({ onSuccess: () => { toast.success('Memory archived'); refresh(); }, onError: fail }));
+    const restore = useMutation(orpc.orchestrator.restoreMemories.mutationOptions({ onSuccess: () => { toast.success('Memory restored'); refresh(); }, onError: fail }));
+
+    /** Build the CSV the API returns into a file the browser saves. No server route or media type to add. */
+    const exportCsv = async () => {
+        setExporting(true);
+        try {
+            const { filename, csv } = await client.orchestrator.exportMemories({ archived, ...(used ? { used } : {}), ...(scope ? { scope } : {}), ...(kind ? { kind: kind as MemoryKind } : {}) });
+            const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            link.click();
+            URL.revokeObjectURL(url);
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Could not export the memories');
+        } finally {
+            setExporting(false);
+        }
+    };
 
     const scopeOptions = useMemo(() => {
         const values = new Set<string>(['global', ...projects.map((project) => project.value)]);
@@ -64,7 +89,7 @@ export function MemoryPanel({ ready, isAdmin }: { ready: boolean; isAdmin: boole
         return memory ? [memory] : [];
     });
     const mergeCheck = selectedMemories.length === 2 ? canMerge(selectedMemories[0]!, selectedMemories[1]!) : null;
-    const filtered = Boolean(scope || kind || query.trim() || expiry);
+    const filtered = Boolean(scope || kind || query.trim() || expiry || used);
 
     const toggleSelected = (id: string) => {
         setSelected((current) => current.includes(id) ? current.filter((entry) => entry !== id) : current.length >= 2 ? [current[1]!, id] : [...current, id]);
@@ -74,6 +99,7 @@ export function MemoryPanel({ ready, isAdmin }: { ready: boolean; isAdmin: boole
         setKind('');
         setQuery('');
         setExpiry('');
+        setUsed('');
     };
     const copyWithoutExpiry = async (memory: MemoryRecord) => {
         try {
@@ -102,10 +128,12 @@ export function MemoryPanel({ ready, isAdmin }: { ready: boolean; isAdmin: boole
                         <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title, text and tags" aria-label="Search memories" className="flex-1" maxLength={200} />
                         {query ? <Button type="button" variant="ghost" onClick={() => setQuery('')}><XIcon />Clear</Button> : null}
                     </form>
-                    <div className="grid gap-3 sm:grid-cols-3">
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                         <SelectField small label="Scope" value={scope} clearLabel="Every scope" options={scopeOptions} onChange={(next) => setScope(next === '' ? '' : String(next))} />
                         <SelectField small label="Kind" value={kind} clearLabel="Every kind" options={Object.entries({ fact: 'Fact', decision: 'Decision', convention: 'Convention', pitfall: 'Pitfall', howto: 'How-to' }).map(([value, label]) => ({ value, label }))} onChange={(next) => setKind(next === '' ? '' : String(next))} />
                         <SelectField small label="Expiry" value={expiry} clearLabel="Any expiry" options={[{ value: 'near', label: 'Near expiry or expired' }, { value: 'expired', label: 'Already expired' }]} onChange={(next) => setExpiry(next === '' ? '' : (next as ExpiryFilter))} />
+                        <SelectField small label="Used" value={used} clearLabel="Any use" options={[{ value: 'used', label: 'Offered to a run' }, { value: 'unused', label: 'Never offered' }]} onChange={(next) => setUsed(next === '' ? '' : (next as 'used' | 'unused'))} />
+                        <SelectField small label="Archived" value={archived} options={[{ value: 'exclude', label: 'Hidden' }, { value: 'only', label: 'Only archived' }, { value: 'include', label: 'Show together' }]} onChange={(next) => next && setArchived(next as 'include' | 'only' | 'exclude')} />
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="text-xs text-muted-foreground" role="status">
@@ -113,6 +141,7 @@ export function MemoryPanel({ ready, isAdmin }: { ready: boolean; isAdmin: boole
                         </p>
                         <div className="flex flex-wrap items-center gap-2">
                             {filtered ? <Button size="sm" variant="ghost" onClick={clearFilters}>Clear filters</Button> : null}
+                            <Button size="sm" variant="outline" onClick={() => void exportCsv()} disabled={exporting}><DownloadIcon />{exporting ? 'Exporting…' : 'Export CSV'}</Button>
                             {isAdmin ? <Button size="sm" onClick={() => setDialog('new')}><PlusIcon />Add memory</Button> : null}
                         </div>
                     </div>
@@ -174,13 +203,20 @@ export function MemoryPanel({ ready, isAdmin }: { ready: boolean; isAdmin: boole
                             onEdit={() => setDialog(memory)}
                             onPin={() => update.mutate({ id: memory.id, pinned: !memory.pinned })}
                             onDelete={() => remove.mutate({ id: memory.id })}
+                            onHelpful={() => vote.mutate({ id: memory.id, vote: 'helpful' })}
+                            onHarmful={() => vote.mutate({ id: memory.id, vote: 'harmful' })}
+                            onArchive={() => archive.mutate({ ids: [memory.id] })}
+                            onRestore={() => restore.mutate({ ids: [memory.id] })}
                             onClearExpiry={() => void copyWithoutExpiry(memory)}
                             onPromote={() => setPromoting(memory)}
-                            busy={update.isPending || remove.isPending}
+                            busy={update.isPending || remove.isPending || vote.isPending || archive.isPending || restore.isPending}
                         />
                     ))}
                 </ul>
             )}
+
+            <ConflictPanel ready={ready} isAdmin={isAdmin} />
+            <CleanupPanel ready={ready} isAdmin={isAdmin} />
 
             {dialog ? <MemoryDialog memory={dialog === 'new' ? null : dialog} onClose={() => setDialog(null)} /> : null}
             {promoting ? <PromoteDialog memory={promoting} projects={projects} onClose={() => setPromoting(null)} /> : null}
@@ -212,7 +248,7 @@ async function memoryCopy(memory: MemoryRecord): Promise<void> {
     await client.orchestrator.removeMemory({ id: memory.id });
 }
 
-function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDelete, onClearExpiry, onPromote, busy }: {
+function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDelete, onHelpful, onHarmful, onArchive, onRestore, onClearExpiry, onPromote, busy }: {
     memory: MemoryRecord;
     isAdmin: boolean;
     selected: boolean;
@@ -220,6 +256,10 @@ function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDele
     onEdit: () => void;
     onPin: () => void;
     onDelete: () => void;
+    onHelpful: () => void;
+    onHarmful: () => void;
+    onArchive: () => void;
+    onRestore: () => void;
     onClearExpiry: () => void;
     onPromote: () => void;
     busy: boolean;
@@ -245,6 +285,7 @@ function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDele
                         <Badge variant="secondary">{memoryKindLabel(memory.kind)}</Badge>
                         <h3 className="min-w-0 break-words font-medium">{memory.title}</h3>
                         {memory.pinned ? <StatusBadge tone="info"><PinIcon className="size-3" />Pinned</StatusBadge> : null}
+                        {memory.archived ? <StatusBadge tone="warn"><ArchiveIcon className="size-3" />Archived</StatusBadge> : null}
                         {memory.promotedDocId ? <StatusBadge tone="ok"><FileTextIcon className="size-3" />In project notes</StatusBadge> : null}
                         {expiry.state === 'expired' ? <StatusBadge tone="err">{expiryLabel(memory)}</StatusBadge> : null}
                         {expiry.state === 'near' ? <StatusBadge tone="warn">{expiryLabel(memory)}</StatusBadge> : null}
@@ -254,6 +295,14 @@ function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDele
                         <code className="break-all">{memory.scope}</code>
                         <span>by {authorLabel(memory.author)}</span>
                         <span>{memory.uses} use{memory.uses === 1 ? '' : 's'}</span>
+                        <span className="inline-flex items-center gap-1">
+                            <button type="button" className="inline-flex items-center gap-1 rounded px-1 hover:bg-muted disabled:opacity-50" onClick={onHelpful} disabled={busy} aria-label={`Vote “${memory.title}” helpful`} title="Helpful">
+                                <ThumbsUpIcon className="size-3" aria-hidden="true" />{memory.helpful ?? 0}
+                            </button>
+                            <button type="button" className="inline-flex items-center gap-1 rounded px-1 hover:bg-muted disabled:opacity-50" onClick={onHarmful} disabled={busy} aria-label={`Vote “${memory.title}” harmful`} title="Harmful">
+                                <ThumbsDownIcon className="size-3" aria-hidden="true" />{memory.harmful ?? 0}
+                            </button>
+                        </span>
                         <span>updated {relativeTime(memory.updatedAt)}</span>
                         {memory.sourceJobId ? (
                             <Link to="/jobs/$jobId" params={{ jobId: memory.sourceJobId }} className="underline underline-offset-4">
@@ -270,6 +319,11 @@ function MemoryCard({ memory, isAdmin, selected, onSelect, onEdit, onPin, onDele
                                 {memory.pinned ? <PinOffIcon /> : <PinIcon />}{memory.pinned ? 'Unpin' : 'Pin'}
                             </Button>
                             <Button size="sm" variant="ghost" onClick={onEdit} disabled={busy}><PencilIcon />Edit</Button>
+                            {memory.archived ? (
+                                <Button size="sm" variant="ghost" onClick={onRestore} disabled={busy}><ArchiveRestoreIcon />Restore</Button>
+                            ) : (
+                                <Button size="sm" variant="ghost" onClick={onArchive} disabled={busy}><ArchiveIcon />Archive</Button>
+                            )}
                             {!memory.promotedDocId ? (
                                 <Button size="sm" variant="ghost" onClick={onPromote} disabled={busy}><FileTextIcon />Promote to notes</Button>
                             ) : null}

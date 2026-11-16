@@ -28,6 +28,11 @@ export interface MemoryRecord {
     sourceJobId: string | null;
     pinned: boolean;
     uses: number;
+    /** How many people voted the memory helpful / harmful. */
+    helpful?: number;
+    harmful?: number;
+    /** Archived memories are kept but no longer offered to runs. */
+    archived?: boolean;
     /** The Project note this memory was promoted into, if it was. */
     promotedDocId?: string | null;
     updatedAt: string;

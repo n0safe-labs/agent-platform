@@ -5,24 +5,32 @@ import { RequireRole } from '@/core/auth/decorators';
 import { actorLabel } from '@/core/auth/principal';
 import type { AgentMemoryRow } from '@/config/drizzle/schema';
 import { AgentCoordinationRepository } from '../repositories/agent-coordination.repository';
+import { memoryMeta, userTags } from '../repositories/agent-memories.repository';
 import { ActivityService } from '../services/activity.service';
 import { OrchestratorService } from '../services/orchestrator.service';
 import { SharedMemoryService } from '../services/shared-memory.service';
 
-const memoryView = (row: AgentMemoryRow) => ({
-    id: row.id,
-    scope: row.scope,
-    kind: row.kind,
-    title: row.title,
-    body: row.body,
-    tags: row.tags,
-    author: row.author,
-    sourceJobId: row.sourceJobId,
-    pinned: row.pinned,
-    uses: row.uses,
-    promotedDocId: row.promotedDocId ?? null,
-    updatedAt: row.updatedAt.toISOString(),
-});
+const memoryView = (row: AgentMemoryRow) => {
+    const meta = memoryMeta(row.tags);
+    return {
+        id: row.id,
+        scope: row.scope,
+        kind: row.kind,
+        title: row.title,
+        body: row.body,
+        tags: userTags(row.tags),
+        author: row.author,
+        sourceJobId: row.sourceJobId,
+        pinned: row.pinned,
+        uses: row.uses,
+        helpful: meta.helpful,
+        harmful: meta.harmful,
+        archived: meta.archived,
+        promotedDocId: row.promotedDocId ?? null,
+        expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
+        updatedAt: row.updatedAt.toISOString(),
+    };
+};
 
 /** The orchestrator and the shared memory. Members can look; only administrators change anything. */
 @Controller()
@@ -78,7 +86,7 @@ export class OrchestratorController {
 
     @Implement(orchestratorContract.memories)
     memories() {
-        return implement(orchestratorContract.memories).handler(async ({ input }) => ({ memories: (await this.memory.list(input.scope)).map(memoryView) }));
+        return implement(orchestratorContract.memories).handler(async ({ input }) => ({ memories: (await this.memory.list(input)).map(memoryView) }));
     }
 
     @RequireRole('admin')
@@ -102,5 +110,41 @@ export class OrchestratorController {
     @Implement(orchestratorContract.removeMemory)
     removeMemory() {
         return implement(orchestratorContract.removeMemory).handler(async ({ input }) => ({ removed: await this.memory.remove(input.id) }));
+    }
+
+    @Implement(orchestratorContract.memoryFeedback)
+    memoryFeedback() {
+        return implement(orchestratorContract.memoryFeedback).handler(async ({ input }) => {
+            const row = await this.memory.vote(input.id, input.vote);
+            if (!row) throw new NotFoundException('Memory not found');
+            return { memory: memoryView(row) };
+        });
+    }
+
+    @RequireRole('admin')
+    @Implement(orchestratorContract.archiveMemories)
+    archiveMemories() {
+        return implement(orchestratorContract.archiveMemories).handler(async ({ input }) => ({ archived: await this.memory.setArchived(input.ids, true) }));
+    }
+
+    @RequireRole('admin')
+    @Implement(orchestratorContract.restoreMemories)
+    restoreMemories() {
+        return implement(orchestratorContract.restoreMemories).handler(async ({ input }) => ({ restored: await this.memory.setArchived(input.ids, false) }));
+    }
+
+    @Implement(orchestratorContract.memoryConflicts)
+    memoryConflicts() {
+        return implement(orchestratorContract.memoryConflicts).handler(async ({ input }) => ({ pairs: await this.memory.conflicts(input.scope) }));
+    }
+
+    @Implement(orchestratorContract.memoryCleanup)
+    memoryCleanup() {
+        return implement(orchestratorContract.memoryCleanup).handler(async () => await this.memory.cleanup());
+    }
+
+    @Implement(orchestratorContract.exportMemories)
+    exportMemories() {
+        return implement(orchestratorContract.exportMemories).handler(async ({ input }) => await this.memory.exportCsv(input));
     }
 }
