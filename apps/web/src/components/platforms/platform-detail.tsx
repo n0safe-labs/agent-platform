@@ -10,6 +10,10 @@ import { BotSetup } from './create-bot';
 import { GithubCapabilities } from './github-capabilities';
 import { GithubOperations } from './github-operations';
 import { GithubOrganizations } from './github-organizations';
+import { GitlabReviews } from './gitlab-reviews';
+import { JiraActions } from './jira-actions';
+import { PlatformHealth } from './platform-health';
+import { PlatformMirror } from './platform-mirror';
 import { AssigneeCard, SpeakerCard } from './identity-cards';
 import { CAPABILITY_LABEL } from './platform-grid';
 import type { Platform } from './plugin-card';
@@ -78,6 +82,7 @@ export function PlatformDetail({ platform, canWrite, banner }: { platform: Platf
                 </Notice>
             ) : null}
             {banner}
+            {status ? <PlatformHealth platform={id} name={platform.name} /> : null}
 
             {!status || !bot ? (
                 <BotSetup key={id} status={status} disabled={!canWrite} onConnected={setConnectWarnings} />
@@ -87,7 +92,10 @@ export function PlatformDetail({ platform, canWrite, banner }: { platform: Platf
                     <InstallNotices status={status} />
                     <GithubCapabilities status={status} />
                     <GithubOperations status={status} />
+                    {id === 'jira' ? <JiraActions status={status} /> : null}
+                    {id === 'gitlab' ? <GitlabReviews status={status} /> : null}
                     <GithubOrganizations status={status} />
+                    <PlatformMirror status={status} platform={id} />
                     {status.scopes.length === 0 ? (
                         <Notice tone="info" title="Next">
                             Enable projects under <Link to="/repositories" className="underline underline-offset-4">Projects</Link>, and link platforms to each other under <Link to="/links" className="underline underline-offset-4">Links</Link>.

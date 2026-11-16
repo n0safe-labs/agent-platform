@@ -84,6 +84,24 @@ export const pluginSchema = z.object({
     secrets: z.record(z.string(), z.object({ set: z.boolean(), source: z.enum(['dashboard', 'env']).nullable() })),
 });
 
+/** One tool an extension descriptor says it gives agents, shown before installing. */
+export const extensionToolSchema = z.object({ name: z.string(), description: z.string(), readOnly: z.boolean() });
+
+/** What a descriptor says before it is installed: the manifest's promises, and the tools it previews. */
+export const extensionPreviewSchema = z.object({
+    id: z.string(),
+    name: z.string(),
+    description: z.string(),
+    version: z.string(),
+    permissions: z.array(z.enum(['tools', 'ui', 'events', 'prompt', 'network'])),
+    /** Hosts the `network` permission would allow. */
+    network: z.array(z.string()),
+    configFields: z.array(z.object({ key: z.string(), label: z.string(), secret: z.boolean() })),
+    tools: z.array(extensionToolSchema),
+    module: z.string(),
+    sha256: z.string(),
+});
+
 export const pluginsContract = oc.tag('Plugins').prefix('/plugins-admin').router({
     list: oc
         .route({ method: 'GET', path: '/list', summary: 'Installed plugins with their settings' })
@@ -118,6 +136,14 @@ export const pluginsContract = oc.tag('Plugins').prefix('/plugins-admin').router
         .route({ method: 'POST', path: '/install', summary: 'Install a plugin from an https URL, verified against a SHA-256 checksum. It starts disabled.' })
         .input(z.object({ url: z.string().url().max(500), sha256: z.string().regex(/^[0-9a-fA-F]{64}$/, 'Expected 64 hexadecimal characters') }))
         .output(z.object({ plugin: pluginSchema })),
+    previewExtension: oc
+        .route({ method: 'POST', path: '/extension/preview', summary: 'Fetch an extension descriptor over https and show its permissions and tools; nothing is installed yet' })
+        .input(z.object({ url: z.string().url().max(500) }))
+        .output(extensionPreviewSchema.extend({ token: z.string() })),
+    installExtension: oc
+        .route({ method: 'POST', path: '/extension/install', summary: 'Install the extension that was previewed under this token (it starts disabled)' })
+        .input(z.object({ token: z.string().min(16).max(200) }))
+        .output(z.object({ extension: extensionPreviewSchema })),
     uninstall: oc
         .route({ method: 'POST', path: '/uninstall', summary: 'Remove an installed (external) plugin' })
         .input(z.object({ pluginId: z.string() }))
