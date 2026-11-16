@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
     DEFAULT_BOARD_PREFS,
     BOARD_COLUMNS,
+    DEFAULT_WIP_LIMITS,
+    addBoardView,
     columnCounts,
     columnOf,
+    describeBoardView,
     filterJobs,
     groupByColumn,
     groupByPriority,
@@ -12,8 +15,13 @@ import {
     priorityForLane,
     priorityLane,
     readBoardPrefs,
+    readBoardViews,
+    removeBoardView,
     swimlanes,
+    wipLabel,
+    wipLevel,
     writeBoardPrefs,
+    writeBoardViews,
     type BoardJob,
 } from './board';
 
@@ -114,6 +122,53 @@ describe('priority lanes', () => {
             normal: [],
             low: [job({ id: 'b', priority: -10 })],
         });
+    });
+});
+
+describe('WIP limits', () => {
+    it('warns near the ceiling and marks an overflow', () => {
+        expect(wipLevel(2, 6)).toBe('ok');
+        expect(wipLevel(5, 6)).toBe('near');
+        expect(wipLevel(6, 6)).toBe('near');
+        expect(wipLevel(7, 6)).toBe('over');
+        expect(wipLevel(40, null)).toBe('ok');
+    });
+
+    it('labels only the columns that have a ceiling', () => {
+        expect(wipLabel(3, 4)).toBe('3 / 4');
+        expect(wipLabel(3, null)).toBeNull();
+        expect(DEFAULT_WIP_LIMITS.running).toBe(6);
+        expect(DEFAULT_WIP_LIMITS.done).toBeNull();
+    });
+});
+
+describe('saved board views', () => {
+    it('adds, replaces by name and caps the list', () => {
+        const prefs = { ...DEFAULT_BOARD_PREFS, project: 'acme/shop' };
+        const once = addBoardView([], 'Shop', prefs, 'one');
+        expect(once).toEqual([{ id: 'one', name: 'Shop', prefs }]);
+        const replaced = addBoardView(once, 'Shop', { ...prefs, state: 'FAILED' }, 'two');
+        expect(replaced).toEqual([{ id: 'two', name: 'Shop', prefs: { ...prefs, state: 'FAILED' } }]);
+        expect(addBoardView([], '   ', prefs)).toEqual([]);
+        let list: ReturnType<typeof addBoardView> = [];
+        for (let index = 0; index < 15; index += 1) list = addBoardView(list, `View ${index}`, prefs, String(index));
+        expect(list).toHaveLength(12);
+        expect(removeBoardView(list, '14').map((view) => view.id)).not.toContain('14');
+    });
+
+    it('round-trips through storage and drops junk', () => {
+        expect(readBoardViews()).toEqual([]);
+        const prefs = { ...DEFAULT_BOARD_PREFS, project: 'acme/shop', query: 'crash' };
+        writeBoardViews(addBoardView([], 'Shop crashes', prefs, 'v1'));
+        expect(readBoardViews()).toEqual([{ id: 'v1', name: 'Shop crashes', prefs }]);
+        stored.set('ap-job-board-views', '{not json');
+        expect(readBoardViews()).toEqual([]);
+        stored.set('ap-job-board-views', JSON.stringify([{ id: '', name: 'x' }, 42, { id: 'ok', name: 'Kept', prefs: { density: 'huge' } }]));
+        expect(readBoardViews()).toEqual([{ id: 'ok', name: 'Kept', prefs: DEFAULT_BOARD_PREFS }]);
+    });
+
+    it('describes the filters that shaped a view', () => {
+        expect(describeBoardView({ id: 'v', name: 'Failed', prefs: { ...DEFAULT_BOARD_PREFS, state: 'FAILED' } })).toBe('All projects · Failed');
     });
 });
 

@@ -4,6 +4,7 @@
  */
 
 import { projectOf } from './capacity';
+import { ROLE_LABEL, STATE_META } from './format';
 import type { Tone } from './format';
 
 export type BoardColumnId = 'backlog' | 'running' | 'waiting' | 'review' | 'done' | 'failed';
@@ -110,6 +111,30 @@ export function groupByPriority<T extends Pick<BoardJob, 'state' | 'priority'>>(
     return grouped;
 }
 
+/** Work-in-progress ceilings for the columns where work can pile up; terminal columns have no ceiling. */
+export const DEFAULT_WIP_LIMITS: Record<BoardColumnId, number | null> = {
+    backlog: null,
+    running: 6,
+    waiting: 4,
+    review: 4,
+    done: null,
+    failed: null,
+};
+
+export type WipLevel = 'ok' | 'near' | 'over';
+
+/** `near` starts at 80% of the limit so a full column warns before it overflows. */
+export function wipLevel(count: number, limit: number | null): WipLevel {
+    if (limit === null || limit <= 0) return 'ok';
+    if (count > limit) return 'over';
+    return count >= Math.ceil(limit * 0.8) ? 'near' : 'ok';
+}
+
+/** `3 / 4` while a ceiling exists, nothing for the terminal columns. */
+export function wipLabel(count: number, limit: number | null): string | null {
+    return limit === null || limit <= 0 ? null : `${count} / ${limit}`;
+}
+
 export type BoardDensity = 'compact' | 'comfortable';
 
 export interface BoardPrefs {
@@ -168,4 +193,62 @@ export function filterJobs<T extends BoardJob>(rows: T[], prefs: Pick<BoardPrefs
         if (!query) return true;
         return (row.issueTitle ?? '').toLowerCase().includes(query) || row.sourceRef.toLowerCase().includes(query) || row.repositoryFullName.toLowerCase().includes(query);
     });
+}
+
+export interface BoardView {
+    id: string;
+    name: string;
+    prefs: BoardPrefs;
+}
+
+const VIEWS_KEY = 'ap-job-board-views';
+const MAX_VIEWS = 12;
+
+function normalizeBoardView(value: unknown): BoardView | null {
+    if (!value || typeof value !== 'object') return null;
+    const entry = value as Record<string, unknown>;
+    const id = clean(entry.id, 40);
+    const name = clean(entry.name, 60).trim();
+    if (!id || !name) return null;
+    return { id, name, prefs: normalizeBoardPrefs(entry.prefs) };
+}
+
+export function readBoardViews(): BoardView[] {
+    if (typeof window === 'undefined') return [];
+    try {
+        const raw = window.localStorage.getItem(VIEWS_KEY);
+        if (!raw) return [];
+        const parsed: unknown = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed.map(normalizeBoardView).filter((view): view is BoardView => Boolean(view)).slice(0, MAX_VIEWS) : [];
+    } catch {
+        return [];
+    }
+}
+
+export function writeBoardViews(list: BoardView[]): void {
+    if (typeof window === 'undefined') return;
+    try {
+        window.localStorage.setItem(VIEWS_KEY, JSON.stringify(list.slice(0, MAX_VIEWS)));
+    } catch {
+        /* storage blocked */
+    }
+}
+
+/** Adds a view, replacing one with the same name; the newest is first. */
+export function addBoardView(list: BoardView[], name: string, prefs: BoardPrefs, id = String(Date.now())): BoardView[] {
+    const label = name.trim().slice(0, 60);
+    if (!label) return list;
+    return [{ id, name: label, prefs: normalizeBoardPrefs(prefs) }, ...list.filter((view) => view.name !== label)].slice(0, MAX_VIEWS);
+}
+
+export function removeBoardView(list: BoardView[], id: string): BoardView[] {
+    return list.filter((view) => view.id !== id);
+}
+
+/** The line under a saved view's name: the project and the filters that shaped it. */
+export function describeBoardView(view: BoardView): string {
+    const { project, query, role, state } = view.prefs;
+    return [project || 'All projects', query && `“${query}”`, role && (ROLE_LABEL[role] ?? role), state && (STATE_META[state]?.label ?? state)]
+        .filter(Boolean)
+        .join(' · ');
 }

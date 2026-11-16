@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, createFileRoute } from '@tanstack/react-router';
-import type { InferContractRouterOutputs } from '@orpc/contract';
-import type { AppContract } from '@agent-platform/api-contracts';
-import { InboxIcon, RotateCcwIcon, SearchIcon, SquareIcon, XIcon } from 'lucide-react';
+import { BookmarkIcon, ChevronDownIcon, InboxIcon, RefreshCwIcon, RotateCcwIcon, SaveIcon, SearchIcon, SquareIcon, Trash2Icon, XIcon } from 'lucide-react';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@n0safe-labs/ui/components/shadcn/alert-dialog';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@n0safe-labs/ui/components/shadcn/dropdown-menu';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { ToggleGroup, ToggleGroupItem } from '@n0safe-labs/ui/components/shadcn/toggle-group';
@@ -18,16 +18,23 @@ import { useAuth } from '@/lib/auth';
 import {
     BOARD_COLUMNS,
     DEFAULT_BOARD_PREFS,
+    DEFAULT_WIP_LIMITS,
     PRIORITY_LANES,
+    addBoardView,
+    describeBoardView,
     filterJobs,
     groupByColumn,
     groupByPriority,
     priorityChange,
     readBoardPrefs,
+    readBoardViews,
+    removeBoardView,
     swimlanes,
     writeBoardPrefs,
+    writeBoardViews,
     type BoardColumnId,
     type BoardPrefs,
+    type BoardView,
     type PriorityLaneId,
 } from '@/lib/board';
 import { ROLE_LABEL, STATE_META } from '@/lib/format';
@@ -44,6 +51,15 @@ const ROLE_OPTIONS = Object.entries(ROLE_LABEL).map(([value, label]) => ({ value
 /** One page of jobs: enough to see projects move, without paging a board. */
 const LIMIT = 100;
 
+const COLUMN_EMPTY: Record<BoardColumnId, string> = {
+    backlog: 'No queued jobs',
+    running: 'Nothing running',
+    waiting: 'No one is blocked',
+    review: 'Nothing to review',
+    done: 'No finished jobs',
+    failed: 'No failures',
+};
+
 function BoardPage() {
     const [mounted, setMounted] = useState(false);
     useEffect(() => setMounted(true), []);
@@ -53,7 +69,12 @@ function BoardPage() {
 
     const [prefs, setPrefs] = useState<BoardPrefs>(DEFAULT_BOARD_PREFS);
     useEffect(() => setPrefs(readBoardPrefs()), []);
+    const [views, setViews] = useState<BoardView[]>([]);
+    useEffect(() => setViews(readBoardViews()), []);
+    const [viewName, setViewName] = useState('');
+    const [saveViewOpen, setSaveViewOpen] = useState(false);
     const [collapsed, setCollapsed] = useState<BoardColumnId[]>([]);
+    const [collapsedLanes, setCollapsedLanes] = useState<string[]>([]);
     const [draggedId, setDraggedId] = useState('');
     const [pending, setPending] = useState<{ kind: 'retry' | 'cancel'; job: BoardJobRow } | null>(null);
 
@@ -91,7 +112,6 @@ function BoardPage() {
     const lanes = useMemo(() => swimlanes(visible), [visible]);
     const projectOptions = useMemo(() => swimlanes(allRows).map((lane) => ({ value: lane.id, label: lane.id })), [allRows]);
     const byColumn = useMemo(() => groupByColumn(visible), [visible]);
-    const counts = useMemo(() => Object.fromEntries(BOARD_COLUMNS.map((column) => [column.id, byColumn[column.id].length])) as Record<BoardColumnId, number>, [byColumn]);
     const childCounts = useMemo(() => {
         const counts = new Map<string, number>();
         for (const row of allRows) if (row.parentJobId) counts.set(row.parentJobId, (counts.get(row.parentJobId) ?? 0) + 1);
@@ -100,6 +120,7 @@ function BoardPage() {
     const byId = useMemo(() => new Map(allRows.map((job) => [job.id, job] as const)), [allRows]);
     const dragged = draggedId ? (byId.get(draggedId) ?? null) : null;
     const total = jobsQuery.data?.total ?? 0;
+    const showLaneChrome = lanes.length > 1;
 
     const updatePrefs = (patch: Partial<BoardPrefs>) => {
         setPrefs((previous) => {
@@ -108,7 +129,25 @@ function BoardPage() {
             return next;
         });
     };
+    const applyView = (view: BoardView) => {
+        setPrefs(view.prefs);
+        writeBoardPrefs(view.prefs);
+    };
+    const saveView = () => {
+        const next = addBoardView(views, viewName, prefs);
+        setViews(next);
+        writeBoardViews(next);
+        setSaveViewOpen(false);
+        setViewName('');
+        toast.success('View saved');
+    };
+    const deleteView = (id: string) => {
+        const next = removeBoardView(views, id);
+        setViews(next);
+        writeBoardViews(next);
+    };
     const toggleColumn = (id: BoardColumnId) => setCollapsed((previous) => (previous.includes(id) ? previous.filter((entry) => entry !== id) : [...previous, id]));
+    const toggleLane = (id: string) => setCollapsedLanes((previous) => (previous.includes(id) ? previous.filter((entry) => entry !== id) : [...previous, id]));
 
     const droppedJob = (event: DragEvent<HTMLDivElement>): BoardJobRow | undefined => byId.get(draggedId || event.dataTransfer.getData('text/plain'));
 
@@ -154,24 +193,44 @@ function BoardPage() {
             onDragStart={(event) => {
                 event.dataTransfer.setData('text/plain', job.id);
                 event.dataTransfer.effectAllowed = 'move';
+                // The handle is tiny; drag the whole card as the preview so the target is obvious.
+                const article = event.currentTarget.closest('article');
+                if (article) {
+                    const rect = article.getBoundingClientRect();
+                    event.dataTransfer.setDragImage(article, event.clientX - rect.left, event.clientY - rect.top);
+                }
                 setDraggedId(job.id);
             }}
             onDragEnd={() => setDraggedId('')}
         />
     );
 
+    const columnBody = (columnId: BoardColumnId, grouped: Record<BoardColumnId, BoardJobRow[]>) => {
+        if (columnId === 'backlog') {
+            return (
+                <BacklogLanes
+                    jobs={groupByPriority(grouped.backlog)}
+                    armed={Boolean(dragged && canWrite)}
+                    onDrop={dropPriority}
+                    card={card}
+                />
+            );
+        }
+        const rows = grouped[columnId];
+        if (!rows.length) return <ColumnEmpty label={COLUMN_EMPTY[columnId]} />;
+        return <div className={cn('flex flex-col', prefs.density === 'compact' ? 'gap-1.5' : 'gap-2')}>{rows.map(card)}</div>;
+    };
+
     const filtered = Boolean(prefs.project || prefs.query.trim() || prefs.role || prefs.state);
-    const columnWidth = (id: BoardColumnId) => (collapsed.includes(id) ? '2.75rem' : prefs.density === 'compact' ? '13rem' : '16rem');
-    const gridStyle = { gridTemplateColumns: `10rem ${BOARD_COLUMNS.map((column) => columnWidth(column.id)).join(' ')}` };
 
     return (
-        <div className="grid gap-6">
+        <div className="grid gap-5">
             <PageHeader
                 title="Board"
                 description={
                     total > allRows.length
-                        ? `${total} jobs in total; the newest ${allRows.length} are on the board. Drag a queued card between priority lanes, or a card onto Retry/Cancel.`
-                        : 'Every job by lifecycle and project. Drag a queued card between priority lanes, or a card onto Retry/Cancel.'
+                        ? `${total} jobs in total; the newest ${allRows.length} are on the board. Drag a card by its handle, or use its menu.`
+                        : 'Every job by lifecycle and project. Drag a card by its handle, or use its menu.'
                 }
                 actions={
                     <Button variant="outline" asChild>
@@ -180,7 +239,7 @@ function BoardPage() {
                 }
             />
 
-            <div className="flex flex-wrap items-end gap-2">
+            <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Board filters">
                 <div className="relative">
                     <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
                     <Input
@@ -212,30 +271,52 @@ function BoardPage() {
                     <ToggleGroupItem value="compact">Compact</ToggleGroupItem>
                     <ToggleGroupItem value="comfortable">Comfortable</ToggleGroupItem>
                 </ToggleGroup>
+                <Button size="sm" variant="outline" onClick={() => void jobsQuery.refetch()} disabled={jobsQuery.isFetching} aria-label="Refresh jobs">
+                    <RefreshCwIcon className={cn(jobsQuery.isFetching && 'animate-spin')} />
+                    <span className="hidden sm:inline">Refresh</span>
+                </Button>
+                <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                        <Button size="sm" variant="outline" aria-label="Saved board views">
+                            <BookmarkIcon />Views{views.length ? ` (${views.length})` : ''}
+                        </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-64">
+                        {views.length ? (
+                            views.map((view) => (
+                                <DropdownMenuItem key={view.id} onSelect={() => applyView(view)}>
+                                    <BookmarkIcon />
+                                    <span className="min-w-0 flex-1">
+                                        <span className="block truncate font-medium">{view.name}</span>
+                                        <span className="block truncate text-xs text-muted-foreground">{describeBoardView(view)}</span>
+                                    </span>
+                                </DropdownMenuItem>
+                            ))
+                        ) : (
+                            <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">No saved views yet</DropdownMenuLabel>
+                        )}
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem onSelect={() => { setViewName(prefs.project || 'My view'); setSaveViewOpen(true); }}>
+                            <SaveIcon />Save current view…
+                        </DropdownMenuItem>
+                        {views.length ? (
+                            <>
+                                <DropdownMenuSeparator />
+                                {views.map((view) => (
+                                    <DropdownMenuItem key={`delete-${view.id}`} variant="destructive" onSelect={() => deleteView(view.id)}>
+                                        <Trash2Icon />Delete “{view.name}”
+                                    </DropdownMenuItem>
+                                ))}
+                            </>
+                        ) : null}
+                    </DropdownMenuContent>
+                </DropdownMenu>
+                <span className="ml-auto text-xs text-muted-foreground tabular-nums" title={`${allRows.length} loaded, ${total} in total`}>
+                    {filtered ? `${visible.length} shown · ` : ''}{allRows.length}{total > allRows.length ? `/${total}` : ''} jobs
+                </span>
                 {filtered ? (
                     <Button size="sm" variant="ghost" onClick={() => updatePrefs({ project: '', query: '', role: '', state: '' })}>Clear filters</Button>
                 ) : null}
-            </div>
-
-            <div className="grid gap-2 sm:grid-cols-2">
-                <BoardDropZone
-                    label="Drop to retry"
-                    hint="Finished jobs start a new attempt, after you confirm."
-                    armed={Boolean(dragged && canWrite && retryable(dragged))}
-                    onDrop={dropAction('retry')}
-                    className={cn('min-h-16', !canWrite && 'opacity-50')}
-                >
-                    <div className="flex justify-end px-2 pb-1.5"><RotateCcwIcon className="size-4 text-muted-foreground" aria-hidden="true" /></div>
-                </BoardDropZone>
-                <BoardDropZone
-                    label="Drop to cancel"
-                    hint="Stops a job that has not finished, after you confirm."
-                    armed={Boolean(dragged && canWrite && cancellable(dragged))}
-                    onDrop={dropAction('cancel')}
-                    className={cn('min-h-16', !canWrite && 'opacity-50')}
-                >
-                    <div className="flex justify-end px-2 pb-1.5"><SquareIcon className="size-4 text-muted-foreground" aria-hidden="true" /></div>
-                </BoardDropZone>
             </div>
 
             {jobsQuery.isError ? (
@@ -243,9 +324,23 @@ function BoardPage() {
                     {jobsQuery.error.message} <Button size="xs" variant="outline" onClick={() => void jobsQuery.refetch()}>Retry</Button>
                 </Notice>
             ) : !mounted || jobsQuery.isLoading ? (
-                <div className="grid gap-2"><Skeleton className="h-10" /><Skeleton className="h-24" /><Skeleton className="h-24" /></div>
+                <div className="flex gap-3 overflow-hidden" aria-label="Loading the board">
+                    {BOARD_COLUMNS.slice(0, 4).map((column) => (
+                        <div key={column.id} className="w-[20rem] shrink-0">
+                            <Skeleton className="h-9 rounded-t-lg" />
+                            <div className="mt-2 grid gap-2 rounded-b-lg border border-t-0 bg-muted/20 p-2">
+                                <Skeleton className="h-24" />
+                                <Skeleton className="h-20" />
+                            </div>
+                        </div>
+                    ))}
+                </div>
             ) : !allRows.length ? (
-                <EmptyState icon={<InboxIcon />} title={filtered ? 'No jobs match these filters' : 'No jobs yet'}>
+                <EmptyState
+                    icon={<InboxIcon />}
+                    title={filtered ? 'No jobs match these filters' : 'No jobs yet'}
+                    action={<Button size="sm" variant="outline" asChild><Link to="/">Open the jobs list</Link></Button>}
+                >
                     {filtered ? 'Try clearing a filter.' : 'Jobs from your platforms show up here once the bot picks them up.'}
                 </EmptyState>
             ) : !visible.length ? (
@@ -253,35 +348,103 @@ function BoardPage() {
                     Try another project, role or state.
                 </EmptyState>
             ) : (
-                <div className="overflow-x-auto pb-2">
-                    <div className="grid min-w-full gap-1.5" style={gridStyle}>
-                        <div className="sticky left-0 z-20 bg-background" aria-hidden="true" />
-                        {BOARD_COLUMNS.map((column) => (
-                            <BoardColumnHeader key={column.id} column={column} count={counts[column.id]} collapsed={collapsed.includes(column.id)} onToggle={() => toggleColumn(column.id)} />
-                        ))}
+                <div className="max-h-[calc(100dvh-14rem)] min-h-96 snap-x overflow-auto rounded-xl border bg-muted/30">
+                    <div className="min-w-max p-3">
+                        <div className="sticky top-0 z-20 flex items-start gap-3 bg-muted/30">
+                            {BOARD_COLUMNS.map((column) => (
+                                <BoardColumnHeader
+                                    key={column.id}
+                                    column={column}
+                                    count={byColumn[column.id].length}
+                                    limit={DEFAULT_WIP_LIMITS[column.id]}
+                                    density={prefs.density}
+                                    collapsed={collapsed.includes(column.id)}
+                                    onToggle={() => toggleColumn(column.id)}
+                                />
+                            ))}
+                        </div>
 
-                        {lanes.map((lane) => (
-                            <div key={lane.id} className="contents">
-                                <div className="sticky left-0 z-10 flex flex-col justify-center gap-0.5 rounded-lg bg-background py-2 pr-2">
-                                    <p className="truncate text-sm font-medium" title={lane.label}>{lane.label}</p>
-                                    <p className="text-xs text-muted-foreground">{lane.jobs.length} job{lane.jobs.length === 1 ? '' : 's'}</p>
-                                </div>
-                                {BOARD_COLUMNS.map((column) => (
-                                    <BoardColumnCell key={column.id} column={column} density={prefs.density} collapsed={collapsed.includes(column.id)}>
-                                        {column.id === 'backlog' ? (
-                                            <BacklogLanes jobs={groupByPriority(byColumn.backlog)} armed={Boolean(dragged && canWrite)} onDrop={dropPriority} card={card} />
-                                        ) : byColumn[column.id].length ? (
-                                            byColumn[column.id].map(card)
-                                        ) : (
-                                            <p className="px-1 py-3 text-center text-xs text-muted-foreground">—</p>
-                                        )}
-                                    </BoardColumnCell>
-                                ))}
-                            </div>
-                        ))}
+                        {lanes.map((lane) => {
+                            const laneCollapsed = showLaneChrome && collapsedLanes.includes(lane.id);
+                            const laneByColumn = groupByColumn(lane.jobs);
+                            return (
+                                <section key={lane.id} className="mt-4 first-of-type:mt-0" aria-label={showLaneChrome ? lane.label : undefined}>
+                                    {showLaneChrome ? (
+                                        <div className="sticky left-0 z-10 mb-2 inline-flex max-w-full items-center gap-2 rounded-md border bg-background/95 px-2 py-1 shadow-xs backdrop-blur">
+                                            <button
+                                                type="button"
+                                                onClick={() => toggleLane(lane.id)}
+                                                aria-expanded={!laneCollapsed}
+                                                className="flex items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                                            >
+                                                <ChevronDownIcon className={cn('size-3.5 text-muted-foreground transition-transform', laneCollapsed && '-rotate-90')} aria-hidden="true" />
+                                                <span className="truncate text-sm font-semibold">{lane.label}</span>
+                                            </button>
+                                            <span className="text-xs text-muted-foreground tabular-nums">{lane.jobs.length} job{lane.jobs.length === 1 ? '' : 's'}</span>
+                                        </div>
+                                    ) : null}
+                                    {laneCollapsed ? null : (
+                                        <div className="flex items-start gap-3">
+                                            {BOARD_COLUMNS.map((column) => (
+                                                <BoardColumnCell key={column.id} column={column} density={prefs.density} collapsed={collapsed.includes(column.id)}>
+                                                    {columnBody(column.id, laneByColumn)}
+                                                </BoardColumnCell>
+                                            ))}
+                                        </div>
+                                    )}
+                                </section>
+                            );
+                        })}
                     </div>
                 </div>
             )}
+
+            {dragged ? (
+                <div className="fixed inset-x-0 bottom-5 z-40 mx-auto flex w-fit max-w-[calc(100vw-2rem)] flex-wrap items-center gap-2 rounded-xl border bg-background/95 p-1.5 shadow-xl backdrop-blur">
+                    <span className="max-w-56 truncate px-2 text-xs font-medium" title={dragged.issueTitle ?? dragged.sourceRef}>
+                        {dragged.issueTitle ?? dragged.sourceRef}
+                    </span>
+                    <BoardDropZone
+                        label="Retry"
+                        hint="Finished jobs only"
+                        armed={Boolean(canWrite && retryable(dragged))}
+                        onDrop={dropAction('retry')}
+                        className={cn('min-w-40 border-dashed bg-background px-1', !canWrite && 'opacity-50')}
+                    >
+                        <div className="flex justify-end px-2 pb-1.5"><RotateCcwIcon className="size-4 text-muted-foreground" aria-hidden="true" /></div>
+                    </BoardDropZone>
+                    <BoardDropZone
+                        label="Cancel"
+                        hint="Stops an unfinished job"
+                        armed={Boolean(canWrite && cancellable(dragged))}
+                        onDrop={dropAction('cancel')}
+                        className={cn('min-w-40 border-dashed bg-background px-1', !canWrite && 'opacity-50')}
+                    >
+                        <div className="flex justify-end px-2 pb-1.5"><SquareIcon className="size-4 text-muted-foreground" aria-hidden="true" /></div>
+                    </BoardDropZone>
+                    <Button size="icon-xs" variant="ghost" aria-label="Stop dragging" onClick={() => setDraggedId('')}><XIcon /></Button>
+                </div>
+            ) : null}
+
+            <Dialog open={saveViewOpen} onOpenChange={setSaveViewOpen}>
+                <DialogContent className="sm:max-w-sm">
+                    <DialogHeader>
+                        <DialogTitle>Save board view</DialogTitle>
+                        <DialogDescription>Keeps the current project, filters and density in this browser.</DialogDescription>
+                    </DialogHeader>
+                    <Input
+                        value={viewName}
+                        onChange={(event) => setViewName(event.target.value)}
+                        placeholder="e.g. Shop · failed"
+                        aria-label="View name"
+                        onKeyDown={(event) => { if (event.key === 'Enter' && viewName.trim()) saveView(); }}
+                    />
+                    <DialogFooter>
+                        <Button variant="outline" onClick={() => setSaveViewOpen(false)}>Cancel</Button>
+                        <Button onClick={saveView} disabled={!viewName.trim()}>Save view</Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
 
             <AlertDialog open={Boolean(pending)} onOpenChange={(open) => { if (!open) setPending(null); }}>
                 <AlertDialogContent>
@@ -313,30 +476,38 @@ function BoardPage() {
     );
 }
 
-/** Backlog keeps its three priority lanes so a drop has somewhere to land; the card buttons do the same from the keyboard. */
+function ColumnEmpty({ label }: { label: string }) {
+    return <p className="rounded-md border border-dashed px-2 py-6 text-center text-xs text-muted-foreground">{label}</p>;
+}
+
+/** Backlog is one list until a card is lifted; then its three priority zones appear as drop targets. */
 function BacklogLanes({ jobs, armed, onDrop, card }: {
     jobs: Record<PriorityLaneId, BoardJobRow[]>;
     armed: boolean;
     onDrop: (lane: PriorityLaneId) => (event: DragEvent<HTMLDivElement>) => void;
     card: (job: BoardJobRow) => ReactNode;
 }) {
-    const total = jobs.high.length + jobs.normal.length + jobs.low.length;
-    if (!armed && !total) return <p className="px-1 py-3 text-center text-xs text-muted-foreground">—</p>;
+    const flat = PRIORITY_LANES.flatMap((lane) => jobs[lane.id]);
+    if (!armed) {
+        return flat.length
+            ? <div className="flex flex-col gap-2">{flat.map(card)}</div>
+            : <ColumnEmpty label={COLUMN_EMPTY.backlog} />;
+    }
     return (
-        <>
+        <div className="flex flex-col gap-1.5">
             {PRIORITY_LANES.map((lane) => (
                 <BoardDropZone
                     key={lane.id}
                     label={`${lane.label} · ${jobs[lane.id].length}`}
-                    armed={armed}
+                    armed
                     onDrop={onDrop(lane.id)}
-                    className="min-h-10 bg-background/50"
+                    className="min-h-16 border-primary/40 bg-primary/5"
                 >
                     <div className="grid gap-1 p-1">
-                        {jobs[lane.id].length ? jobs[lane.id].map(card) : <p className="rounded border border-dashed px-1 py-1.5 text-center text-xs text-muted-foreground">Drop here</p>}
+                        {jobs[lane.id].length ? jobs[lane.id].map(card) : <p className="rounded border border-dashed border-primary/30 px-1 py-2 text-center text-xs text-muted-foreground">Drop here</p>}
                     </div>
                 </BoardDropZone>
             ))}
-        </>
+        </div>
     );
 }
