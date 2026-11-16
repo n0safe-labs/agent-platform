@@ -3,7 +3,7 @@ import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { Implement, implement } from '@orpc/nest';
 import { isPlatform } from '@agent-platform/plugin-sdk';
-import { agentJobsContract, parseModelPrices } from '@agent-platform/api-contracts';
+import { agentJobsContract, handoffIdempotencyKey, parseModelPrices } from '@agent-platform/api-contracts';
 import { EnvService } from '@/config/env/env.module';
 import { actorLabel } from '@/core/auth/principal';
 import { AgentJobsService } from '../services/agent-jobs.service';
@@ -386,6 +386,63 @@ export class AgentJobsController {
                 spawned: result.spawned,
                 reason: result.reason,
             };
+        });
+    }
+
+    @Implement(agentJobsContract.handoff)
+    handoff() {
+        return implement(agentJobsContract.handoff).handler(async ({ input }) => {
+            const job = await this.jobsService.getJobOrThrow(input.jobId);
+            const failed = job.state === 'FAILED' || job.state === 'TIMED_OUT';
+            const investigated = job.state === 'SUCCEEDED' && job.role === 'investigator';
+            if (!failed && !investigated) throw new BadRequestException('Only a failed job or a finished investigation can be handed to a fixer');
+            const summary = job.resultSummary?.trim();
+            if (investigated && !summary) throw new BadRequestException('This investigation has no summary to hand off');
+
+            const web = this.env.get('WEB_URL').replace(/\/+$/, '');
+            const url = web ? `${web}/jobs/${job.id}` : null;
+            const actor = actorLabel();
+            const prompt = [
+                'Fix the issue this job identified, in this repository, and publish a pull/merge request.',
+                '',
+                `Source job: ${url ?? job.id}`,
+                `Repository: ${job.repositoryFullName}`,
+                job.issueTitle ? `Task: ${job.issueTitle}` : null,
+                `Role: ${job.role}`,
+                `State: ${job.state}`,
+                job.failureKind || job.failureMessage ? `Failure: ${[job.failureKind, job.failureMessage?.slice(0, 2000)].filter(Boolean).join(' — ')}` : null,
+                job.branchName ? `Branch on the source job: ${job.branchName}` : null,
+                job.pullRequestUrl ? `Pull request from the source job: ${job.pullRequestUrl}` : null,
+                summary ? `\nWhat the source job found:\n${summary.slice(0, 4000)}` : null,
+                '',
+                'Read the source job and its evidence, implement the smallest correct fix, add or update tests, and run the relevant checks.',
+                'Do not repeat the diagnosis: act on it. If the evidence is wrong or incomplete, say so instead of guessing.',
+            ]
+                .filter((line): line is string => line !== null)
+                .join('\n');
+
+            const { job: created, created: isNew } = await this.jobsService.createJob({
+                repositoryFullName: job.repositoryFullName,
+                sourcePlugin: job.sourcePlugin,
+                sourceScope: job.sourceScope,
+                codePlugin: job.codePlugin,
+                issueNumber: 0,
+                issueTitle: `Fix: ${job.issueTitle ?? `${job.repositoryFullName}#${job.issueNumber}`}`.slice(0, 300),
+                prompt,
+                ownerId: actor,
+                agentProvider: job.agentProvider,
+                agentModel: job.agentModel,
+                policySnapshot: job.policySnapshot,
+                timeoutSeconds: job.timeoutSeconds,
+                trigger: 'manual',
+                triggerActor: actor,
+                role: 'issue_solver',
+                targetType: 'task',
+                target: { type: 'task', handoffFromJobId: job.id },
+                parentJobId: job.id,
+                idempotencyKey: handoffIdempotencyKey(job.id),
+            });
+            return { jobId: created.id, created: isNew };
         });
     }
 

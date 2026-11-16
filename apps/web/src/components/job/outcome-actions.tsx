@@ -8,6 +8,9 @@ import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Field, LoadingButton, toast } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
+import { canExplainFailure, canHandOff } from '@/lib/job-actions';
+import type { Session } from '@/lib/session';
+import { ExplainFailureButton, HandOffButton } from './failure-actions';
 
 /** What the report download needs; the rest of the job is not its business. */
 export interface ReportJob {
@@ -20,6 +23,7 @@ export interface ReportJob {
     resultSummary: string | null;
     failureMessage: string | null;
     failureKind?: string | null;
+    role?: string | null;
 }
 
 const titleOf = (job: ReportJob): string => job.issueTitle?.trim() || `${job.repositoryFullName ?? 'Job'} report`;
@@ -112,14 +116,19 @@ function InvestigateFailure({ jobId }: { jobId: string }) {
 }
 
 /** The actions that outlive the run: keep the report as a project note, download it, or hand the failure to an investigator. */
-export function OutcomeActions({ job, live }: { job: ReportJob; live: boolean }) {
+export function OutcomeActions({ job, live, session }: { job: ReportJob; live: boolean; session?: Pick<Session, 'items'> }) {
+    const { canWrite } = useAuth();
     const hasReport = Boolean(job.resultSummary?.trim());
+    const explainable = canExplainFailure(job);
+    const fixable = canHandOff(job);
     const download = !live && (hasReport || Boolean(job.failureMessage));
-    if (!download && !(job.state === 'SUCCEEDED' && hasReport) && job.state !== 'FAILED') return null;
+    if (!download && !explainable && !fixable) return null;
     return (
         <div className="flex flex-wrap gap-2">
             {job.state === 'SUCCEEDED' && hasReport ? <SaveReport job={job} /> : null}
             {download ? <Button size="xs" variant="outline" onClick={() => downloadMarkdown(job)}><DownloadIcon />Download Markdown</Button> : null}
+            {explainable ? <ExplainFailureButton job={job} session={session} /> : null}
+            {fixable ? <HandOffButton job={job} canWrite={canWrite} /> : null}
             {job.state === 'FAILED' ? <InvestigateFailure jobId={job.id} /> : null}
         </div>
     );

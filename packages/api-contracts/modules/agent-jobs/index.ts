@@ -13,6 +13,7 @@ import {
     agentJobSteerContract,
 } from './control';
 import { agentJobSpawnContract } from './subagents';
+import { agentJobHandoffContract } from './handoff';
 import { agentSimilarIssuesContract } from './similar';
 import { assignItemsContract, assignOptionsContract } from './assign';
 import {
@@ -47,6 +48,7 @@ export const agentJobsContract = oc.tag('Agent Jobs').prefix('/agent-jobs').rout
     checkpoints: agentJobCheckpointsContract,
     events: agentJobEventsContract,
     spawn: agentJobSpawnContract,
+    handoff: agentJobHandoffContract,
     similar: agentSimilarIssuesContract,
     assignOptions: assignOptionsContract,
     assignItems: assignItemsContract,
@@ -67,6 +69,7 @@ export * from './actions';
 export * from './control';
 export * from './events';
 export * from './subagents';
+export * from './handoff';
 export * from './similar';
 export * from './assign';
 export * from './platform';

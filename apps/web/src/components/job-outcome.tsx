@@ -179,7 +179,7 @@ export function JobOutcome({ job, session, live, onOpenSession, onTell }: { job:
                 )}
             </Section>
 
-            <OutcomeActions job={job} live={live} />
+            <OutcomeActions job={job} live={live} session={session} />
 
             {!live ? <ArtifactDiff jobId={job.id} /> : null}
             <ArtifactPanel jobId={job.id} />

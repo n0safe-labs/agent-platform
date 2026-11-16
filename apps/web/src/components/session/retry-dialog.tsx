@@ -13,11 +13,13 @@ import { composeRetryFeedback } from '@/lib/hitl';
  * Retry a finished job with structured feedback (what failed, a constraint, what to do differently) and for this
  * run only as fully autonomous. The feedback becomes part of what the new run is told; the new run opens straight away.
  */
-export function RetryDialog({ jobId, children, size = 'default', defaultNote = '', defaultFailed = '', defaultConstraint = '', variant = 'outline', className }: { jobId: string; children?: ReactNode; size?: 'default' | 'sm' | 'xs'; /** Starts the "do differently" box (a suggestion the person can edit). */ defaultNote?: string; /** Starts the "what failed" box, usually the run's failure message. */ defaultFailed?: string; defaultConstraint?: string; variant?: 'outline' | 'default' | 'secondary'; className?: string }) {
+export function RetryDialog({ jobId, children, size = 'default', defaultNote = '', defaultFailed = '', defaultConstraint = '', variant = 'outline', className, open: openProp, onOpenChange, trigger = true }: { jobId: string; children?: ReactNode; size?: 'default' | 'sm' | 'xs'; /** Starts the "do differently" box (a suggestion the person can edit). */ defaultNote?: string; /** Starts the "what failed" box, usually the run's failure message. */ defaultFailed?: string; defaultConstraint?: string; variant?: 'outline' | 'default' | 'secondary'; className?: string; /** Controlled open, for a menu or palette entry that already has its own trigger. */ open?: boolean; onOpenChange?: (open: boolean) => void; /** False hides the built-in trigger. */ trigger?: boolean }) {
     const { canWrite } = useAuth();
     const queryClient = useQueryClient();
     const navigate = useNavigate();
-    const [open, setOpen] = useState(false);
+    const [innerOpen, setInnerOpen] = useState(false);
+    const open = openProp ?? innerOpen;
+    const setOpen = onOpenChange ?? setInnerOpen;
     const [failed, setFailed] = useState(defaultFailed);
     const [constraint, setConstraint] = useState(defaultConstraint);
     const [differently, setDifferently] = useState(defaultNote);
@@ -43,9 +45,11 @@ export function RetryDialog({ jobId, children, size = 'default', defaultNote = '
     const note = composeRetryFeedback({ failed, constraint, differently });
     return (
         <Dialog open={open} onOpenChange={setOpen}>
-            <DialogTrigger asChild>
-                <Button variant={variant} size={size} className={className} disabled={!canWrite}>{children ?? 'Retry'}</Button>
-            </DialogTrigger>
+            {trigger ? (
+                <DialogTrigger asChild>
+                    <Button variant={variant} size={size} className={className} disabled={!canWrite}>{children ?? 'Retry'}</Button>
+                </DialogTrigger>
+            ) : null}
             <DialogContent className="sm:max-w-lg">
                 <DialogHeader>
                     <DialogTitle>Retry this job</DialogTitle>

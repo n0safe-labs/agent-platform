@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useRouter } from '@tanstack/react-router';
+import { useLocation, useNavigate, useRouter } from '@tanstack/react-router';
 import type { InferContractRouterOutputs } from '@orpc/contract';
 import { harnessSpecSchema, workflowSpecSchema } from '@agent-platform/api-contracts';
 import type { AppContract } from '@agent-platform/api-contracts';
@@ -23,6 +23,7 @@ import {
     SearchIcon,
     SparklesIcon,
     SunIcon,
+    WrenchIcon,
 } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator, CommandShortcut } from '@n0safe-labs/ui/components/shadcn/command';
@@ -32,9 +33,11 @@ import { toast } from '@/components/app/kit';
 import { readRecentSearches, rememberSearch } from '@/components/app/recent-searches';
 import { QUEUE_TYPE_LABEL, buildQueue, sortQueue } from '@/components/approvals/queue';
 import { DigestDialog } from '@/components/digest/digest-dialog';
+import { HandoffDialog } from '@/components/job/failure-actions';
 import { LAB_CONSOLES, isInstalled } from '@/components/labs/consoles';
 import { invalidateRouters, orpc } from '@/lib/api';
-import { openAssistant } from '@/lib/assistant';
+import { jobIdFromPath, openAssistant } from '@/lib/assistant';
+import { canExplainFailure, canHandOff, failureExplanationPrompt } from '@/lib/job-actions';
 import { useAuth } from '@/lib/auth';
 import { relativeTime, stateMeta, TERMINAL_STATES } from '@/lib/format';
 import type { DigestPeriod } from '@/lib/digest';
@@ -51,6 +54,7 @@ export function openCommandPalette(): void {
 
 type Outputs = InferContractRouterOutputs<AppContract>;
 type RecentJob = Outputs['agentJobs']['list']['jobs'][number];
+type CurrentJob = Outputs['agentJobs']['get']['job'];
 
 /** Pages with the words people use for them, so the palette finds "diff" and "workflows" as well as the label. */
 export const PALETTE_PAGES = [
@@ -105,6 +109,8 @@ const PRIORITIES = [
 export function CommandPalette() {
     const navigate = useNavigate();
     const router = useRouter();
+    const location = useLocation();
+    const currentJobId = jobIdFromPath(location.pathname);
     const { choice, setChoice } = useTheme();
     const { canWrite, isAdmin, isMember } = useAuth();
     const queryClient = useQueryClient();
@@ -114,11 +120,13 @@ export function CommandPalette() {
     const [selectedJob, setSelectedJob] = useState<RecentJob | null>(null);
     const [steerTarget, setSteerTarget] = useState<RecentJob | null>(null);
     const [steerText, setSteerText] = useState('');
+    const [handoffTarget, setHandoffTarget] = useState<CurrentJob | null>(null);
     const [digestOpen, setDigestOpen] = useState(false);
     const [digestPeriod, setDigestPeriod] = useState<DigestPeriod>('day');
     const [recent, setRecent] = useState<string[]>([]);
 
     const conversations = useQuery({ ...orpc.assistant.conversations.queryOptions({ input: {} }), enabled: open });
+    const currentJob = useQuery({ ...orpc.agentJobs.get.queryOptions({ input: { jobId: currentJobId ?? '' } }), enabled: open && Boolean(currentJobId), retry: false });
     const jobs = useQuery({ ...orpc.agentJobs.list.queryOptions({ input: { limit: 20, ...(debounced.length >= 2 ? { query: debounced } : {}) } }), enabled: open });
     const messages = useQuery({
         ...orpc.assistant.search.queryOptions({ input: { query: debounced, limit: 12 } }),
@@ -195,6 +203,7 @@ export function CommandPalette() {
         setTerm('');
         setDebounced('');
         setSelectedJob(null);
+        setHandoffTarget(null);
     }, [open]);
 
     useEffect(() => {
@@ -351,6 +360,34 @@ export function CommandPalette() {
                                         <ListOrderedIcon />Priority: {entry.label}{currentPriority === entry.value ? ' (current)' : ''}
                                     </CommandItem>
                                 ))}
+                            </CommandGroup>
+                        </>
+                    ) : null}
+
+                    {currentJob.data?.job ? (
+                        <>
+                            <CommandSeparator />
+                            <CommandGroup heading={`This job: ${currentJob.data.job.sourceRef}`}>
+                                {canExplainFailure(currentJob.data.job) ? (
+                                    <CommandItem
+                                        value={`job-explain-failure ${currentJob.data.job.id}`}
+                                        onSelect={() => {
+                                            const job = currentJob.data?.job;
+                                            if (!job) return;
+                                            setOpen(false);
+                                            openAssistant({ prompt: failureExplanationPrompt(job, { jobUrl: `${window.location.origin}/jobs/${job.id}` }) });
+                                        }}
+                                    >
+                                        <SparklesIcon />Explain job failure
+                                        <CommandShortcut>E</CommandShortcut>
+                                    </CommandItem>
+                                ) : null}
+                                {canHandOff(currentJob.data.job) ? (
+                                    <CommandItem value={`job-handoff ${currentJob.data.job.id}`} disabled={!canWrite} onSelect={() => { setOpen(false); setHandoffTarget(currentJob.data?.job ?? null); }}>
+                                        <WrenchIcon />Hand off to a fixer
+                                        <CommandShortcut>H</CommandShortcut>
+                                    </CommandItem>
+                                ) : null}
                             </CommandGroup>
                         </>
                     ) : null}
@@ -516,6 +553,7 @@ export function CommandPalette() {
                 </DialogContent>
             </Dialog>
 
+            {handoffTarget ? <HandoffDialog job={handoffTarget} open onOpenChange={(value) => { if (!value) setHandoffTarget(null); }} /> : null}
             <DigestDialog open={digestOpen} onOpenChange={setDigestOpen} initialPeriod={digestPeriod} />
         </>
     );

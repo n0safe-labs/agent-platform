@@ -9,6 +9,8 @@ export const SHORTCUTS: Array<{ keys: string; what: string }> = [
     { keys: 'j', what: 'Next error' },
     { keys: 'k', what: 'Previous error' },
     { keys: 'a', what: 'Ask the assistant about this job' },
+    { keys: 'e', what: 'Explain a failed job' },
+    { keys: 'h', what: 'Hand a failure or investigation to a fixer' },
     { keys: 'y', what: 'Approve the first pending request (Inbox)' },
     { keys: 'n', what: 'Deny the first pending request (Inbox)' },
     { keys: ']', what: 'Next debugger step' },
@@ -39,6 +41,24 @@ export function useJobShortcuts(handlers: ShortcutHandlers) {
             else if (event.key === ']') h.step(1);
             else if (event.key === '[') h.step(-1);
             else if (event.key === '?') h.help();
+            else return;
+            event.preventDefault();
+        };
+        document.addEventListener('keydown', onKey);
+        return () => document.removeEventListener('keydown', onKey);
+    }, []);
+}
+
+/** The two failure actions have their own keys: 'e' explains, 'h' hands off. Same guard as the page shortcuts. */
+export function useActionShortcuts(handlers: { explain?: (() => void) | undefined; handoff?: (() => void) | undefined }) {
+    const ref = useRef(handlers);
+    ref.current = handlers;
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented || typing(event.target)) return;
+            const h = ref.current;
+            if (event.key === 'e' && h.explain) h.explain();
+            else if (event.key === 'h' && h.handoff) h.handoff();
             else return;
             event.preventDefault();
         };
