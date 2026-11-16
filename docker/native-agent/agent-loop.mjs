@@ -3,6 +3,10 @@
 import { createHash } from 'node:crypto';
 import { changedFilesSection } from './changes.mjs';
 import { DEFAULT_CONTEXT_BUDGET_TOKENS, PROGRESS_SYSTEM, applySummary, estimateTokens, mechanicalDigest, oldestSpan, progressNote, renderTranscript, spanSources, stubOldToolResults, structuredSpan, mergeStructure } from './context.mjs';
+import { accountContext, budgetCard, chooseCompaction, pruningPreview } from './budget.mjs';
+import { CRITIC_SYSTEM, buildCritiquePrompt, collectDiff, critiqueCard, critiqueRepair, parseCritique, readCritiqueMode, shouldCritique } from './critique.mjs';
+import { confirmationNote, previewCard, previewToolCall, readDryRunMode } from './dry-run.mjs';
+import { PLAN_WRITE, normalizePlanGraph, planAck, planCard } from './plan-graph.mjs';
 import { StuckDetector, budgetNote } from './guards.mjs';
 import { CheckpointStore, buildCheckpoint, prepareResume } from './checkpoints.mjs';
 import { PhaseBudget, StopController } from './lifecycle.mjs';
@@ -849,7 +853,7 @@ async function mapLimit(items, limit, worker) {
  * @param {{definitions: object[], call: (name: string, args: string) => Promise<{ok: boolean, output: string}>}} options.tools
  * @param {{usage?: (usage: {prompt: number, completion: number, total: number, requests: number}) => void, delta: (text: string) => void, reasoning?: (text: string) => void, toolStart: (id: string, name: string, input: string) => void, toolEnd: (id: string, ok: boolean, output: string) => void, questions?: (questions: string[]) => void}} options.emit
  */
-export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 60, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true, targetedChecks = true, perTurnSummary = true, harness = null }) {
+export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 60, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true, targetedChecks = true, perTurnSummary = true, harness = null, critique = null, dryRun = null, recordPlan = true }) {
     // The task contract is optional. When supplied (explicitly or as an agent-contract fence in the prompt) an empty or
     // unusable one rejects the run; a valid one is rendered into the user prompt and its structured checks become the
     // success contract the loop evaluates at safe boundaries.
@@ -872,10 +876,16 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         return mode;
     };
     const assumptions = new AssumptionLedger();
+    // Opt-in platform passes. Defaults come from the environment the worker was started with; explicit options win.
+    const critiqueMode = critique ?? readCritiqueMode();
+    const dryRunMode = dryRun ?? readDryRunMode();
+    const present = (card) => { if (card && typeof emit.present === 'function') emit.present(card); };
+    let latestPlan = null;
+    let critiqueDone = false;
     const questionConfig = questionBudget && typeof questionBudget === 'object' ? questionBudget : { limit: Number(questionBudget) };
     const questionAllowance = new QuestionBudget({ limit: Number.isFinite(Number(questionConfig.limit)) ? Number(questionConfig.limit) : 3, used: questionConfig.used });
     // Fully autonomous: nobody answers, so the agent is not offered the question tool at all.
-    const definitions = stableDefinitions([...tools.definitions, ...(recordAssumptions ? [RECORD_ASSUMPTION] : []), ...(autonomous ? [] : [REQUEST_INFORMATION]), ...(canRequestAccess ? [REQUEST_ACCESS] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), ...(canRequestContext ? [REQUEST_CONTEXT] : []), ...(typeof emit.present === 'function' ? [PRESENT] : []), ...sharingDefinitions({ canComment, canShare, canReportParent, emit }), ...environmentDefinitions({ canTestEnvironments, emit }), ...(explore?.tools ? [EXPLORE] : [])]);
+    const definitions = stableDefinitions([...tools.definitions, ...(recordPlan ? [PLAN_WRITE] : []), ...(recordAssumptions ? [RECORD_ASSUMPTION] : []), ...(autonomous ? [] : [REQUEST_INFORMATION]), ...(canRequestAccess ? [REQUEST_ACCESS] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), ...(canRequestContext ? [REQUEST_CONTEXT] : []), ...(typeof emit.present === 'function' ? [PRESENT] : []), ...sharingDefinitions({ canComment, canShare, canReportParent, emit }), ...environmentDefinitions({ canTestEnvironments, emit }), ...(explore?.tools ? [EXPLORE] : [])]);
     const environmentSent = {};
     let messages = [
         { role: 'system', content: system },
@@ -1010,19 +1020,31 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         const summary = `${heading}\n\n${last?.content?.trim() ?? ''}`.trim() + (await platformSections());
         emit.delta(summary);
         await snapshot(step, currentPhase);
-        return { summary, steps: step, stopped: { reason: reason.reason, detail: reason.detail, atStep: step }, ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}) };
+        return { summary, steps: step, ...(latestPlan ? { plan: latestPlan } : {}), stopped: { reason: reason.reason, detail: reason.detail, atStep: step }, ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}) };
     };
 
     // Model/tool replay goes through the cassette; a live tool call is retried only under the read/search policy and a
     // bounded fallback. Every fallback is visible in the policy audit.
     const liveTool = async (name, rawArguments, step = null) => {
+        // Dry-run gate: a mutating call is described first. `confirm` mode holds it until the model repeats it with
+        // confirm:true (the toggle is stripped before the dispatcher sees the arguments).
+        let effectiveArguments = rawArguments;
+        if (dryRunMode !== 'off') {
+            const parsed = parseArguments(rawArguments);
+            const preview = previewToolCall(name, parsed);
+            if (preview) {
+                present(previewCard(preview, { step }));
+                if (dryRunMode === 'confirm' && parsed.confirm !== true) return { ok: false, output: confirmationNote(preview, name), needsConfirmation: true };
+                if (parsed.confirm === true) effectiveArguments = JSON.stringify(preview.args);
+            }
+        }
         const before = hooksFor(hookConfig, 'before_tool', name);
         if (before.length) {
             const results = await runHooks(before, 'before_tool', name, { cwd: workspaceRoot });
             const report = renderHookReport(results);
             if (results.some((result) => !result.ok)) return { ok: false, output: `BLOCKED BY HARNESS HOOK:${report}` };
         }
-        const result = await callToolWithPolicy(tools, name, rawArguments, { config: retryConfig, sleepImpl });
+        const result = await callToolWithPolicy(tools, name, effectiveArguments, { config: retryConfig, sleepImpl });
         if (result.fallbackUsed) policy?.noteFallback(name, result.fallbackName, step, `after ${result.attempts} attempt${result.attempts === 1 ? '' : 's'}`);
         const after = hooksFor(hookConfig, 'after_tool', name);
         if (after.length) {
@@ -1089,7 +1111,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         const changedBefore = changed.size;
         if (canonical === 'run_command' || canonical === 'run_tests') ranCommand = true;
         if (outcome.ok && canonical === 'todo_write') lastTodos = checked.args.todos ?? checked.args.todoList ?? lastTodos;
-        if (outcome.ok && WRITE_TOOLS.includes(canonical)) {
+        if (outcome.ok && !outcome.needsConfirmation && WRITE_TOOLS.includes(canonical)) {
             changeCalls += 1;
             const paths = ['path', 'file_path', 'filePath', 'to', 'from'].map((key) => checked.args[key]).filter((value) => typeof value === 'string' && value);
             for (const path of paths.length ? paths : [`${canonical}#${changeCalls}`]) changed.add(path);
@@ -1100,10 +1122,10 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         if (approvalFor(name) === 'after') {
             output = `${output}\n\n[approval required after execution: ${name} must be reviewed by a person]`;
         }
-        emit.toolEnd(id, outcome.ok, clip(redact(output, apiKey), 4000));
-        messages.push({ role: 'tool', tool_call_id: id, content: outcome.ok ? output : `ERROR: ${output}` });
+        emit.toolEnd(id, outcome.ok || outcome.needsConfirmation === true, clip(redact(output, apiKey), 4000));
+        messages.push({ role: 'tool', tool_call_id: id, content: outcome.ok || outcome.needsConfirmation ? output : `ERROR: ${output}` });
         return {
-            productive: changed.size > changedBefore || (outcome.ok && !READ_TOOLS.has(canonical)),
+            productive: changed.size > changedBefore || (outcome.ok && !outcome.needsConfirmation && !READ_TOOLS.has(canonical)),
             needsApproval: outcome.needsApproval === true || /needs[_-]?approval/i.test(String(output)),
         };
     };
@@ -1119,15 +1141,26 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         pending.push({ kind: 'loop_recovery', text: 'Stop repeating that. Before the next tool call, write a short plan (no tool call) saying what you will do differently and how you will verify it; then take one concrete verification step.' });
     };
 
-    // Context management: stub the oldest tool results first, then summarise the oldest third. Emits one notice per compaction.
+    // Context management: account for where the tokens are, stub the oldest tool results first, then summarise the oldest
+    // third when that is the cheaper move. The same report feeds the job's budget card and the pruning preview.
+    let lastBudgetEmit = 0;
     const manageContext = async () => {
-        const before = estimateTokens(messages);
-        if (before <= contextBudgetTokens) return;
-        const ids = stubOldToolResults(messages, { budgetTokens: contextBudgetTokens });
+        const report = accountContext({ messages, definitions, budgetTokens: contextBudgetTokens });
+        const before = report.total;
+        const preview = pruningPreview({ messages, budgetTokens: contextBudgetTokens });
+        const shouldShow = report.overBudget || before >= lastBudgetEmit + Math.max(4_000, Math.round(contextBudgetTokens * 0.15));
+        if (shouldShow) {
+            lastBudgetEmit = before;
+            present(budgetCard(report, preview));
+        }
+        if (!report.overBudget) return;
+        const choice = chooseCompaction(report, preview);
+        if (choice === 'none') return;
+        const ids = choice === 'stub' || preview.stubs ? stubOldToolResults(messages, { budgetTokens: contextBudgetTokens }) : [];
         for (const [key, entry] of readCache) if (ids.includes(entry.id)) readCache.delete(key);
         let summarised = false;
         let summary = '';
-        if (estimateTokens(messages) > contextBudgetTokens && messages.length >= summarisedAt + 6) {
+        if (choice === 'summarise' && estimateTokens(messages) > contextBudgetTokens && messages.length >= summarisedAt + 6) {
             const span = oldestSpan(messages);
             if (span) {
                 const slice = messages.slice(span.start, span.end);
@@ -1155,7 +1188,11 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 summarisedAt = messages.length;
             }
         }
-        if (ids.length || summarised) notice({ kind: 'context_compacted', stubbed: ids.length, summarised, tokensBefore: before, tokensAfter: estimateTokens(messages), ...(summarised ? { summary: clip(summary, 1500) } : {}) });
+        if (ids.length || summarised) {
+            notice({ kind: 'context_compacted', stubbed: ids.length, summarised, tokensBefore: before, tokensAfter: estimateTokens(messages), ...(summarised ? { summary: clip(summary, 1500) } : {}) });
+            const after = accountContext({ messages, definitions, budgetTokens: contextBudgetTokens });
+            if (after.overBudget !== report.overBudget || summarised) present(budgetCard(after, pruningPreview({ messages, budgetTokens: contextBudgetTokens })));
+        }
     };
 
     for (let step = startStep; step <= maxSteps; step++) {
@@ -1254,7 +1291,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                         checksNote = renderTargetedChecks(outcome);
                         if (outcome.results.length) {
                             ranCommand = true;
-                            notice({ kind: 'targeted_checks', files, ran: outcome.results.length, failed: outcome.results.filter((result) => result.code !== 0).length, commands: outcome.results.map((result) => result.command), step });
+                            notice({ kind: 'targeted_checks', files, ran: outcome.results.length, failed: outcome.results.filter((result) => result.code !== 0).length, confidence: outcome.confidence, skipped: outcome.skipped.length, commands: outcome.results.map((result) => result.command), step });
                         }
                     } catch { /* discovery or a check failed: fall back to the normal reminder */ }
                 }
@@ -1285,11 +1322,34 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 await snapshot(step, currentPhase);
                 continue;
             }
+            // Self-critique: one critic pass compares the diff with the task; a blocking finding buys one fix loop, never two.
+            if (critiqueMode !== 'off' && !critiqueDone && !lastStep) {
+                let diff = '';
+                try { diff = await collectDiff(workspaceRoot); } catch { diff = ''; }
+                const trigger = shouldCritique(critiqueMode, { changedCount: changed.size, hasDiff: Boolean(diff.trim()), lastStep, alreadyCritiqued: critiqueDone });
+                if (trigger) {
+                    critiqueDone = true;
+                    let critique = null;
+                    try {
+                        const result = await ask({ model, stream: false, messages: [{ role: 'system', content: CRITIC_SYSTEM }, { role: 'user', content: buildCritiquePrompt({ task: prompt, diff, summary: text, changed: [...changed] }) }], ...generationBody({ temperature: 0, maxTokens: 800 }) });
+                        countUsage(result);
+                        critique = parseCritique(result?.choices?.[0]?.message?.content);
+                    } catch (error) {
+                        if (signal?.aborted) throw error;
+                    }
+                    present(critiqueCard(critique, { mode: critiqueMode, diffChars: diff.length, changed: changed.size }));
+                    if (critique?.blocking) {
+                        messages.push({ role: 'assistant', content: text }, { role: 'user', content: critiqueRepair(critique) });
+                        await snapshot(step, currentPhase);
+                        continue;
+                    }
+                }
+            }
             const outputRemaining = outputValidation.ok ? '' : remainingProblem(outputValidation.problems);
             const remaining = contractRemaining();
             const summary = (lastStep ? `> Ran out of its step budget (${maxSteps} steps): this is the state it stopped in.\n\n${text}` : text) + (remaining ? `\n\n${remaining}` : '') + outputRemaining + (await platformSections());
             emit.delta(summary);
-            return { summary, steps: step, ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}), ...(lastStep ? { budgetExhausted: true, ...(stopController ? { stopped: { reason: 'budget', detail: `the ${maxSteps}-step budget is exhausted`, atStep: step } } : {}) } : {}) };
+            return { summary, steps: step, ...(latestPlan ? { plan: latestPlan } : {}), ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}), ...(lastStep ? { budgetExhausted: true, ...(stopController ? { stopped: { reason: 'budget', detail: `the ${maxSteps}-step budget is exhausted`, atStep: step } } : {}) } : {}) };
         }
         // Asked for tools on the wrap-up turn: they are not run, and the run ends as it always did.
         if (lastStep) break;
@@ -1358,6 +1418,21 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             }
             // Policy enforcement happens before any special loop tool or dispatcher sees the call.
             if (refusedByPolicy(id, name, checked.args, step)) continue;
+            // The plan graph is a loop-owned tool: it is stored as a living card and never reaches the dispatcher.
+            if (name === 'plan_write') {
+                const normalized = normalizePlanGraph(parseArguments(call.function?.arguments));
+                if (normalized.error) {
+                    const problem = `ERROR: ${normalized.error}`;
+                    emit.toolEnd(id, false, problem);
+                    messages.push({ role: 'tool', tool_call_id: id, content: problem });
+                    continue;
+                }
+                latestPlan = normalized.plan;
+                present(planCard(latestPlan));
+                emit.toolEnd(id, true, 'Plan saved and shown in the session.');
+                messages.push({ role: 'tool', tool_call_id: id, content: planAck(latestPlan) });
+                continue;
+            }
             if (name === 'record_assumption') {
                 const { assumption, error } = buildAssumption(parseArguments(call.function?.arguments));
                 if (error) {
@@ -1508,6 +1583,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                         reflection: 'off',
                         autonomous: true,
                         recordAssumptions: false,
+                        recordPlan: false,
                         // No `explore` here: the explorer cannot start explorers.
                         maxSteps: Math.max(3, explore.steps ?? DEFAULT_EXPLORE_STEPS),
                         emit: {

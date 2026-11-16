@@ -34,6 +34,34 @@ export interface TaskSignals {
     underEpic?: boolean;
     /** Other agents are working on something nearby right now. */
     relatedActive?: number;
+    /** How many files the ticket or an earlier run suggests the change touches. */
+    filesTouched?: number;
+    /** 0..1: how much the ticket leaves open; estimated from its wording when absent. */
+    uncertainty?: number;
+}
+
+/** What a tier costs: the model temperature, and the step budget it is worth. */
+export const EFFORT_PROFILES: Record<EffortTier, { temperature: number; stepBudget: number }> = {
+    quick: { temperature: 0.2, stepBudget: 20 },
+    standard: { temperature: 0.3, stepBudget: 60 },
+    thorough: { temperature: 0.2, stepBudget: 110 },
+};
+
+export interface TaskComplexity {
+    /** The raw assessment score, before it became a tier. */
+    score: number;
+    files: number;
+    uncertainty: number;
+}
+
+export interface EffortPlan {
+    tier: EffortTier;
+    phases: Phase[];
+    reasons: string[];
+    pinned: boolean;
+    temperature: number;
+    stepBudget: number;
+    complexity: TaskComplexity;
 }
 
 const HARD: readonly RegExp[] = [
@@ -42,14 +70,18 @@ const HARD: readonly RegExp[] = [
     /\bdatabase\b/, /\bdata loss/, /\bperformance\b/, /\bscalab/, /\bbackward[s]? compat/, /\btransaction/,
 ];
 const EASY: readonly RegExp[] = [/\btypo/, /\brename\b/, /\bcomment(?:s)?\b/, /\breadme\b/, /\bdocs?\b/, /\bdocumentation\b/, /\bbump\b/, /\bversion\b/, /\blint/, /\bformatting\b/, /\bwording\b/, /\btranslation/, /\bcopy\b/];
+const UNCERTAIN: readonly RegExp[] = [/\btbd\b/, /\bunclear\b/, /\bunknown\b/, /\bnot sure\b/, /\binvestigat/, /\bexplore\b/, /\bfigure out\b/, /\bmaybe\b/, /\bpossibly\b/, /\bdecide\b/, /\boptions?\b/, /\?{2,}/];
 const HEAVY_LABELS = new Set(['security', 'breaking', 'breaking-change', 'epic', 'architecture', 'migration', 'incident', 'p0', 'critical']);
 const LIGHT_LABELS = new Set(['good first issue', 'good-first-issue', 'chore', 'docs', 'documentation', 'typo', 'trivial']);
 
 const count = (patterns: readonly RegExp[], text: string) => patterns.filter((pattern) => pattern.test(text)).length;
+const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 
-export function assessTask(signals: TaskSignals): { tier: EffortTier; score: number; reasons: string[] } {
+export function assessTask(signals: TaskSignals): { tier: EffortTier; score: number; reasons: string[]; complexity: TaskComplexity } {
     // Looking and reporting never changes anything: no phase adds anything to it.
-    if (signals.role === 'code_reviewer' || signals.role === 'issue_triage') return { tier: 'quick', score: 0, reasons: ['It only reads and reports'] };
+    if (signals.role === 'code_reviewer' || signals.role === 'issue_triage') {
+        return { tier: 'quick', score: 0, reasons: ['It only reads and reports'], complexity: { score: 0, files: 0, uncertainty: 0 } };
+    }
 
     const reasons: string[] = [];
     const text = [signals.title, signals.body, signals.request].filter(Boolean).join('\n').toLowerCase();
@@ -83,8 +115,19 @@ export function assessTask(signals: TaskSignals): { tier: EffortTier; score: num
     if (signals.underEpic) add(1, 'it belongs to an epic');
     if ((signals.relatedActive ?? 0) > 0) add(1, 'other agents are working nearby');
 
+    // How wide the change is: a ticket that names (or earlier runs show) many files is not a one-file edit.
+    const files = Math.max(0, signals.filesTouched ?? 0);
+    if (files > 20) add(3, `${files} files to touch`);
+    else if (files > 5) add(2, `${files} files to touch`);
+    else if (files > 1) add(1, `${files} files to touch`);
+
+    // How much the ticket leaves open: explicit signal wins; otherwise the wording is the evidence.
+    const uncertainty = signals.uncertainty === undefined ? clamp01(count(UNCERTAIN, text) / 3) : clamp01(signals.uncertainty);
+    if (uncertainty >= 0.66) add(2, 'the description leaves real uncertainty');
+    else if (uncertainty >= 0.33) add(1, 'the description leaves some uncertainty');
+
     const tier: EffortTier = score <= 0 ? 'quick' : score >= 5 ? 'thorough' : 'standard';
-    return { tier, score, reasons };
+    return { tier, score, reasons, complexity: { score, files, uncertainty } };
 }
 
 /** The phases a tier adds around the agent's own run. */
@@ -100,4 +143,26 @@ export function resolveEffort(setting: EffortSetting, signals: TaskSignals): { t
     if (setting !== 'auto') return { tier: setting, phases: phasesFor(setting, signals.role), reasons: [`Set to ${setting} for this project`], pinned: true };
     const assessed = assessTask(signals);
     return { tier: assessed.tier, phases: phasesFor(assessed.tier, signals.role), reasons: assessed.reasons, pinned: false };
+}
+
+/**
+ * The full decision: the tier and phases, plus the generation settings it earns (temperature) and a step budget, capped
+ * by the platform's own maximum. `complexity` keeps the signals that moved the score so the decision can be recorded.
+ */
+export function planEffort(setting: EffortSetting, signals: TaskSignals, { maxSteps = 60 }: { maxSteps?: number } = {}): EffortPlan {
+    const resolved = resolveEffort(setting, signals);
+    const assessed = assessTask(signals);
+    const profile = EFFORT_PROFILES[resolved.tier];
+    const cap = Number.isFinite(maxSteps) && maxSteps > 0 ? Math.max(5, Math.floor(maxSteps)) : profile.stepBudget;
+    return {
+        ...resolved,
+        temperature: profile.temperature,
+        stepBudget: Math.max(5, Math.min(cap, profile.stepBudget)),
+        complexity: assessed.complexity,
+    };
+}
+
+/** One line for the session, the prompt and the effort.assessed event. */
+export function renderEffortPlan(plan: EffortPlan): string {
+    return `Care: ${plan.tier}${plan.phases.length ? ` (${plan.phases.join(' + ')})` : ''}; about ${plan.stepBudget} steps at temperature ${plan.temperature}${plan.pinned ? ', set for the project' : ''}.`;
 }

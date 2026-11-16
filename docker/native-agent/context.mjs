@@ -7,8 +7,7 @@
 export const DEFAULT_CONTEXT_BUDGET_TOKENS = 60_000;
 export const KEEP_RECENT_TOOL_RESULTS = 8;
 const STUB_PREFIX = '[earlier output of ';
-const MIN_STUB_WORTHY_CHARS = 160;
-
+export const MIN_STUB_WORTHY_CHARS = 160;
 /** AGENT_CONTEXT_BUDGET_TOKENS: tokens (chars/4) the message list may reach before it is compacted. */
 export function readContextBudget(env = process.env) {
     const value = Number.parseInt(env.AGENT_CONTEXT_BUDGET_TOKENS ?? '', 10);

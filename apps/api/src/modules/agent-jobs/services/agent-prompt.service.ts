@@ -32,6 +32,8 @@ export interface PromptContext {
     accessRequests?: boolean;
     /** How much care the run gets; above quick, a read-only verifier checks the change before it is published. */
     effort?: 'quick' | 'standard' | 'thorough';
+    /** The adaptive-effort decision: the tier, the step budget it earned and why (see task-effort.ts). */
+    effortPlan?: { tier: string; temperature: number; stepBudget: number; reasons: readonly string[] } | null;
     /** What the platform knows that the ticket does not say: earlier runs' lessons, other agents at work, messages (already rendered, capped). */
     shared?: string;
     /** Which of the agent's sharing tools are on this run. */
@@ -297,6 +299,16 @@ export function buildAgentPrompt(context: PromptContext): string {
             '',
             'A read-only verifier will check your change against the ticket before it is published. Make sure the change does what the ticket says, keep it free of unrelated edits, and say plainly in your answer anything you did not do.',
             ...(context.effort === 'thorough' ? ['A read-only advisor read the code before you and may have left notes above; use what helps and ignore what does not.'] : []),
+        );
+    }
+
+    if (context.effortPlan) {
+        lines.push(
+            '',
+            '## Effort budget',
+            '',
+            `This task was assessed as ${context.effortPlan.tier}: about ${context.effortPlan.stepBudget} steps, at temperature ${context.effortPlan.temperature}. Spend the budget on the work the task actually needs.`,
+            ...(context.effortPlan.reasons.length ? [`Why: ${context.effortPlan.reasons.slice(0, 6).join('; ')}.`] : []),
         );
     }
 
