@@ -26,6 +26,7 @@ import {
 } from '../scheduling/scheduler-policy';
 import { AgentJobsService } from './agent-jobs.service';
 import { AgentRuntimeCapabilitiesService } from './agent-runtime-capabilities.service';
+import { AgentCheckpointsService } from './agent-checkpoints.service';
 import { AgentWorkerService } from './agent-worker.service';
 
 /**
@@ -58,6 +59,7 @@ export class AgentSchedulerService implements OnModuleInit, OnModuleDestroy {
         private readonly deliveries: AgentWebhookDeliveriesRepository,
         @Inject(WORKER_RUNTIME) private readonly runtime: WorkerRuntime,
         private readonly runtimeCapabilities: AgentRuntimeCapabilitiesService,
+        private readonly checkpoints: AgentCheckpointsService,
     ) {}
 
     onModuleInit(): void {
@@ -240,45 +242,65 @@ export class AgentSchedulerService implements OnModuleInit, OnModuleDestroy {
     }
 
     /**
-     * Reconcile persisted jobs against runtime state on startup: jobs that were
-     * active when the controller died cannot be re-attached safely, so they are
-     * failed with a clear reason and their workers reclaimed. Orphaned managed
-     * workers are removed.
+     * Reconcile persisted jobs against runtime state on startup. A run whose worker is gone cannot be re-attached,
+     * but it can continue: the latest checkpoint resumes the conversation, otherwise the task is queued again from
+     * the start. Publication stages are the exception — repeating them could duplicate a pull request — so those
+     * fail with a clear reason. Orphaned managed workers are removed.
      */
     async recover(): Promise<void> {
         try {
             const liveWorkers = await this.runtime.listManagedWorkers();
-            const liveJobIds = new Set(liveWorkers.map((worker) => worker.jobId).filter(Boolean) as string[]);
             const active = await this.jobsRepository.listActive();
             const activeJobIds = new Set(active.map((job) => job.id));
 
             for (const job of active) {
-                const workerAlive = job.workerId ? liveJobIds.has(job.id) : false;
-                await this.jobs
-                    .transition(
-                        job.id,
-                        [
-                            'SCHEDULING',
-                            'PROVISIONING',
-                            'STARTING',
-                            'RUNNING',
-                            'WAITING_FOR_INPUT',
-                            'VALIDATING',
-                            'PUBLISHING',
-                            'CLEANING_UP',
-                        ],
-                        'FAILED',
-                        {
+                // Validation and publication are side-effect stages: re-running them is not idempotent.
+                if (job.state === 'VALIDATING' || job.state === 'PUBLISHING' || job.state === 'CLEANING_UP') {
+                    await this.jobs
+                        .transition(job.id, [job.state], 'FAILED', {
                             failureKind: 'controller_restart',
-                            failureMessage: workerAlive
-                                ? 'Controller restarted while the job was active; worker reclaimed'
-                                : 'Controller restarted while the job was active',
+                            failureMessage: 'Controller restarted during validation or publication; the result was not repeated',
                             finishedAt: new Date(),
+                        }, { level: 'warn', message: 'Recovered after controller restart (publication stage)' })
+                        .catch((error) => this.logger.debug(`Recovery transition skipped: ${sanitizeError(error)}`));
+                    await this.worker.cleanup(job.id);
+                    continue;
+                }
+                if (job.attempts >= job.maxAttempts) {
+                    await this.jobs
+                        .transition(job.id, [job.state], 'FAILED', {
+                            failureKind: 'controller_restart',
+                            failureMessage: 'Controller restarted after the last allowed attempt',
+                            finishedAt: new Date(),
+                        }, { level: 'warn', message: 'Recovered after controller restart (attempts exhausted)' })
+                        .catch((error) => this.logger.debug(`Recovery transition skipped: ${sanitizeError(error)}`));
+                    await this.worker.cleanup(job.id);
+                    continue;
+                }
+
+                const checkpoint = await this.checkpoints.latest(job.id).catch(() => null);
+                if (checkpoint) {
+                    await this.jobsRepository.patch(job.id, {
+                        policySnapshot: {
+                            ...(job.policySnapshot ?? {}),
+                            resumeFromCheckpoint: { jobId: job.id, checkpointId: checkpoint.id, step: checkpoint.step },
                         },
-                        { level: 'warn', message: 'Recovered after controller restart' },
-                    )
-                    .catch((error) => this.logger.debug(`Recovery transition skipped: ${sanitizeError(error)}`));
+                    });
+                }
                 await this.worker.cleanup(job.id);
+                const note = checkpoint
+                    ? 'The controller restarted. Continue from the latest checkpoint; files changed after it are not restored. Do not repeat work that is already done.'
+                    : 'The controller restarted. Continue the task from what the repository and the ticket say; do not repeat work that is already done.';
+                const requeued = await this.jobs.requeueWithNote(job, [job.state], note, 'Recovered after controller restart; the run continues');
+                if (!requeued) {
+                    await this.jobs
+                        .transition(job.id, [job.state], 'FAILED', {
+                            failureKind: 'controller_restart',
+                            failureMessage: 'Controller restarted and the job could not be requeued',
+                            finishedAt: new Date(),
+                        }, { level: 'warn', message: 'Recovered after controller restart (requeue failed)' })
+                        .catch((error) => this.logger.debug(`Recovery transition skipped: ${sanitizeError(error)}`));
+                }
             }
 
             for (const worker of liveWorkers) {
