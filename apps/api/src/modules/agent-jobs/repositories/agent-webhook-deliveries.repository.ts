@@ -54,12 +54,17 @@ export class AgentWebhookDeliveriesRepository {
     }
 
     /** Latest deliveries, newest first: the "why did nothing happen?" view. */
-    async recent(options: { sourcePlugin?: string; limit?: number } = {}) {
+    async recent(options: { sourcePlugin?: string; limit?: number; outcome?: DeliveryOutcomeKind } = {}) {
         const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
         return await this.db
             .select()
             .from(agentWebhookDeliveries)
-            .where(options.sourcePlugin ? eq(agentWebhookDeliveries.sourcePlugin, options.sourcePlugin) : undefined)
+            .where(
+                and(
+                    options.sourcePlugin ? eq(agentWebhookDeliveries.sourcePlugin, options.sourcePlugin) : undefined,
+                    options.outcome ? eq(agentWebhookDeliveries.outcome, options.outcome) : undefined,
+                ),
+            )
             .orderBy(desc(agentWebhookDeliveries.receivedAt))
             .limit(limit);
     }

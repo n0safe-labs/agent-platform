@@ -353,6 +353,32 @@ export class GitHubAppService {
         return url;
     }
 
+    /**
+     * One of the App's own webhook deliveries, by its GUID. GitHub keeps them for 30 days; null when it no longer has it.
+     * Used to re-parse a delivery the trigger policy ignored, without replaying it as a new event.
+     */
+    async webhookDelivery(guid: string): Promise<{ event: string; action: string | null; payload: Record<string, unknown>; deliveredAt: string } | null> {
+        const client = await this.appClient();
+        const wanted = guid.toLowerCase();
+        for (let page = 1; page <= 5; page++) {
+            const list = await client.octokit.request('GET /app/hook/deliveries', { per_page: 100, page });
+            const rows = list.data as unknown as Array<{ id: number; guid: string }>;
+            const found = rows.find((row) => row.guid?.toLowerCase() === wanted);
+            if (found) {
+                const detail = await client.octokit.request('GET /app/hook/deliveries/{delivery_id}', { delivery_id: found.id });
+                const data = detail.data as unknown as {
+                    event: string;
+                    action?: string | null;
+                    delivered_at: string;
+                    request?: { payload?: Record<string, unknown> | null } | null;
+                };
+                return { event: data.event, action: data.action ?? null, payload: data.request?.payload ?? {}, deliveredAt: data.delivered_at };
+            }
+            if (rows.length < 100) break;
+        }
+        return null;
+    }
+
     private async appClient(): Promise<App> {
         const app = await this.requireApp();
         // Honour GITHUB_API_BASE (GitHub Enterprise, or a test double) for every call the App makes.
