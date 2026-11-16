@@ -1,6 +1,7 @@
-import { Controller, NotFoundException } from '@nestjs/common';
+import { Controller, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Implement, implement } from '@orpc/nest';
-import { policiesContract } from '@agent-platform/api-contracts';
+import { CAPABILITY_KINDS, policiesContract, policyConflicts } from '@agent-platform/api-contracts';
+import { NATIVE_TOOLS } from '@agent-platform/plugin-sdk';
 import { RequireRole } from '@/core/auth/decorators';
 import { actorLabel } from '@/core/auth/principal';
 import { PlatformEventsService } from '@/core/events/platform-events.service';
@@ -61,6 +62,9 @@ export class PoliciesController {
     @Implement(policiesContract.saveProject)
     saveProject() {
         return implement(policiesContract.saveProject).handler(async ({ input }) => {
+            // An overlay that contradicts itself or names things this platform does not have is refused before it is stored.
+            const conflicts = policyConflicts(input.overrides, { tools: NATIVE_TOOLS, capabilities: CAPABILITY_KINDS });
+            if (conflicts.length) throw new UnprocessableEntityException(conflicts.map((conflict) => conflict.message).join('; '));
             // Titles come from the host, never from the browser.
             let project: { id: string; title: string; owner: string; url: string } | undefined;
             for (const { plugin, ctx } of await this.registry.enabledWith('work-source')) {
