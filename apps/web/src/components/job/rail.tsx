@@ -19,11 +19,14 @@ import { AgentTree } from './agent-tree';
 import { DiscussedInAssistant } from './discussed';
 import { DiffAnnotationsPanel } from './diff-review';
 import { ExtensionPanels, useJobPanels } from './extension-panels';
-import { FilesPanel } from './files-panel';
-import { MemoryCitations } from './memory-citations';
+import { ReviewFilesPanel } from './review-files-panel';
 import { FlowPanel } from './flow-panel';
+import { MemoryCitations } from './memory-citations';
 import { JobDock } from './job-dock';
 import { PlanPanel } from './plan-panel';
+import { AgentContextBudget, contextBudgetOf } from './agent-context-budget';
+import { AgentPlanGraph, planGraphOf } from './agent-plan-graph';
+import { AgentDryRun, AgentSelfCritique, hasDryRun, hasSelfCritique } from './agent-runtime-evidence';
 import { BranchPanel, CostBreakerPanel, CrossAgentTracePanel, FailureAutopsyPanel, JobDependenciesPanel } from './observability-panels';
 import { Tip } from './tip';
 
@@ -98,6 +101,10 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
     const { canWrite } = useAuth();
     const { panels, counts } = useRailCounts(job, data);
     const anyLive = live || children.some((child) => !TERMINAL_STATES.includes(child.state));
+    const hasPlanGraph = planGraphOf(session) !== null;
+    const hasContextBudget = contextBudgetOf(session) !== null;
+    const hasCritique = hasSelfCritique(session);
+    const hasDryRunPanel = hasDryRun(session);
     const now = useNow(anyLive);
     const tabs = RAIL_TABS.filter((entry) => entry.id !== 'panels' || panels.length);
 
@@ -131,6 +138,14 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 scrollbar-thin">
                     <TabsContent value="overview" className="grid gap-5">
                         <JobOutcome job={job} session={session} live={sessionLive} onOpenSession={onOpenSession} onTell={onTell} />
+                        {hasPlanGraph ? <AgentPlanGraph job={job} session={session} controller={controller} /> : null}
+                        {hasContextBudget ? <AgentContextBudget session={session} /> : null}
+                        {hasCritique || hasDryRunPanel ? (
+                            <section className="grid gap-4" aria-label="Runtime evidence">
+                                {hasCritique ? <AgentSelfCritique session={session} /> : null}
+                                {hasDryRunPanel ? <AgentDryRun session={session} /> : null}
+                            </section>
+                        ) : null}
                         <DiffAnnotationsPanel jobId={job.id} />
                         <MemoryCitations jobId={job.id} />
                         <FailureAutopsyPanel jobId={job.id} state={job.state} />
@@ -156,7 +171,7 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                         </div>
                     </TabsContent>
                     <TabsContent value="plan"><PlanPanel job={job} session={session} controller={controller} /></TabsContent>
-                    <TabsContent value="files"><FilesPanel session={session} job={job} controller={controller} /></TabsContent>
+                    <TabsContent value="files"><ReviewFilesPanel session={session} job={job} controller={controller} /></TabsContent>
                     <TabsContent value="activity"><ActivityPanel job={job} session={session} events={events} requests={accessRequests} now={now} /></TabsContent>
                     <TabsContent value="agents">
                         <div className="grid gap-5">

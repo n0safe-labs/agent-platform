@@ -25,6 +25,11 @@ function latest<T>(session: Pick<Session, 'items'>, key: string, tag: string): T
     return null;
 }
 
+/** True when the run recorded a critic verdict or a dry-run preview: the Overview only mounts the evidence panel then. */
+export const hasSelfCritique = (session: Pick<Session, 'items'>): boolean => Boolean(latest<Critique>(session, 'self-critique', 'agent-critique'));
+export const hasDryRun = (session: Pick<Session, 'items'>): boolean => Boolean(latest<DryRun>(session, 'dry-run', 'agent-dry-run'));
+export const hasRuntimeEvidence = (session: Pick<Session, 'items'>): boolean => hasSelfCritique(session) || hasDryRun(session);
+
 /** The critic's verdict on the diff: what it checked, what it found and whether the agent got a fix turn. */
 export function AgentSelfCritique({ session }: { session: Session }) {
     const critique = useMemo(() => latest<Critique>(session, 'self-critique', 'agent-critique'), [session]);

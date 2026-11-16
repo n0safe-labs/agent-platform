@@ -20,6 +20,9 @@ import { readTaskContract } from './task-contract.mjs';
 import { SteeringQueue } from './steering.mjs';
 import { CheckpointStore, checkpointReport, validateCheckpoint } from './checkpoints.mjs';
 import { readHarnessConfig } from './harness-policy.mjs';
+import { readCritiqueMode } from './critique.mjs';
+import { readDryRunMode } from './dry-run.mjs';
+import { effectiveGeneration, effectiveMaxSteps, effortPlanSummary, readEffortPlan } from './effort-plan.mjs';
 
 const MODEL_API_RESOURCE = 'urn:agent-platform:model-api';
 const WORKSPACE = process.env.AGENT_WORKSPACE || '/workspace';
@@ -45,14 +48,22 @@ const baseUrl = process.env.AGENT_MODEL_BASE_URL;
 const reflectionSetting = process.env.AGENT_REFLECTION || 'auto';
 // What the operator set on the provider: request timeout, retries, temperature, token cap, reasoning effort.
 const modelSettings = readModelSettings(process.env);
+// The adaptive-effort decision the controller computed: only a smaller step budget and a gap-filling temperature apply.
+const effortPlan = readEffortPlan(process.env);
+const generation = effectiveGeneration(modelSettings.generation, effortPlan);
+// Self-critique and dry-run are opt-in per run; off unless the controller enabled them.
+const critiqueMode = readCritiqueMode(process.env);
+const dryRunMode = readDryRunMode(process.env);
 // Context budget (tokens before the conversation is compacted) and the "you changed files and ran nothing" reminder.
 const contextBudgetTokens = readContextBudget(process.env);
 const selfCheck = readSelfCheck(process.env);
 // Extra phases around the run, chosen by the controller from how hard the task is (advisor, verifier).
 const phases = parsePhases(process.env.AGENT_PHASES);
 // Durable checkpoints, deterministic record/replay, steering, per-tool retries, stop/budget policy.
-const maxSteps = Math.min(500, Math.max(5, Number.parseInt(process.env.AGENT_MAX_STEPS ?? '', 10) || 60));
+const requestedMaxSteps = Math.min(500, Math.max(5, Number.parseInt(process.env.AGENT_MAX_STEPS ?? '', 10) || 60));
+const maxSteps = effectiveMaxSteps(requestedMaxSteps, effortPlan);
 const hardening = readHardeningConfig(process.env, maxSteps);
+console.log(`native agent: self-critique ${critiqueMode}, dry run ${dryRunMode}, ${effortPlanSummary(effortPlan, { maxSteps, temperature: generation.temperature })}`);
 const harnessConfig = readHarnessConfig(process.env);
 if (!harnessConfig.environments.ok) fatal(`Harness environment dependencies cannot be met: ${harnessConfig.environments.refusal}`);
 // The task contract is optional, but a supplied empty one is a hard startup error: it is not "anything goes".
@@ -311,7 +322,7 @@ wss.on('connection', (socket) => {
                     // The provider's own settings; absent ones keep the loop's defaults.
                     ...(modelSettings.requestTimeoutMs ? { requestTimeoutMs: modelSettings.requestTimeoutMs } : {}),
                     ...(modelSettings.maxRetries !== undefined ? { maxRetries: modelSettings.maxRetries } : {}),
-                    generation: modelSettings.generation,
+                    generation,
                 };
                 const runMain = async (text, { hold = false } = {}) => {
                     const meter = usageOf();
@@ -362,6 +373,9 @@ wss.on('connection', (socket) => {
                             parallelTools: hardening.parallelTools,
                             // Fully autonomous jobs are never offered the question tool.
                             autonomous: process.env.AGENT_AUTONOMY === 'autonomous',
+                            // Opt-in platform passes, read from the controller's environment.
+                            critique: critiqueMode,
+                            dryRun: dryRunMode,
                             emit: {
                                 // With phases the final text is shown once, after the verifier has had its say.
                                 delta: (content) => { if (!hold) emit('chat/delta', { content }); },

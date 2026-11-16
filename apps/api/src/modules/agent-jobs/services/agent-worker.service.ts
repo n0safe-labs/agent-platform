@@ -22,7 +22,7 @@ import { CodeGateways, WorkGateways } from './repository-gateway';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { applySnapshot, restrictionsOf } from '../policy/policy';
 import { applyToolRules, narrowTools, presetTools, toolPresetOf } from '../utils/tool-presets';
-import { effortSettingOf, resolveEffort } from '../utils/task-effort';
+import { effortSettingOf, planEffort } from '../utils/task-effort';
 import { renderSharedContext } from '../utils/shared-context';
 import { SharedMemoryService } from './shared-memory.service';
 import { PromptSectionsService } from '@/modules/prompt-preview/prompt-sections.service';
@@ -66,6 +66,7 @@ import { renderEnvironments, toolEnvironments } from '../utils/environments';
 import { READ_ONLY_ROLES, type AgentRole } from '../utils/roles';
 import { parseReviewTarget, reviewRequestOf, storedBody, targetInstruction } from '../utils/review-target';
 import { renderProjectSkills } from '../utils/project-skills';
+import { normalizeDryRun, normalizeSelfCritique, runtimeFeatureEnv } from '../telemetry/runtime-features';
 
 /** How many runs a job may have before link-approved access stops re-running it on its own. */
 const MAX_AUTO_ATTEMPTS = 4;
@@ -302,8 +303,9 @@ export class AgentWorkerService {
             .filter(Boolean)
             .join('\n');
         const sharing = { comments: true, memory: toggles.memory, coordination: true };
-        // How much care this task deserves: a pinned level, or an assessment of the ticket. It decides the advisor and verifier phases.
-        const effort = resolveEffort(effortSettingOf(config), {
+        // How much care this task deserves: a pinned level, or an assessment of the ticket. It decides the advisor and verifier
+        // phases, the generation temperature and the step budget (planEffort, once the harness cap is known).
+        const effortSignals = {
             title: job.issueTitle ?? context.issue?.title,
             body: context.issue?.body,
             request: job.triggerRequest,
@@ -312,7 +314,7 @@ export class AgentWorkerService {
             writeRepositories: 1 + (await this.access.grantsFor(job, config ?? null).catch(() => [])).filter((grant) => grant.access === 'write').length,
             underEpic: Boolean(context.issue?.epic ?? context.issue?.parent),
             relatedActive: others.filter((other) => other.sameRepository).length,
-        });
+        };
         // The installation hint belongs to the platform the config was made for: pass it only to that platform's code.
         const codeHint = job.codePlugin === job.sourcePlugin ? config?.useInstallationId : undefined;
         // A Studio harness may route this run to another provider/model. Read just that field before the plugin is chosen;
@@ -519,6 +521,8 @@ export class AgentWorkerService {
             // The web: off unless the operator turned it on, or a person granted hosts to this job.
             // Web, explore and search come from the central settings store (project overrides, then global, then the environment default).
             const projectKey = `${job.sourcePlugin}:${jobScope}`;
+            // The full effort decision, now that the harness step cap is known: tier, phases, temperature and step budget.
+            const effortPlan = planEffort(effortSettingOf(config), effortSignals, { maxSteps: (harnessMaxSteps ?? config?.maxSteps ?? 60) + granted.steps });
             // Studio skills the team registered for this project: prompt context, so the agent starts with the playbooks.
             if (native) {
                 const resolution = await this.skills.resolve(projectKey).catch((error) => {
@@ -595,6 +599,23 @@ export class AgentWorkerService {
                 if (webMode === 'allowlist' && webHosts.length) toolEnv.AGENT_WEB_HOSTS = webHosts.join(',');
                 if (webMode !== 'off' && searchUrl) toolEnv.AGENT_SEARCH_URL = searchUrl;
                 if ((await this.settings.getValue<boolean>('agents.explore', projectKey).catch(() => true)) === false) toolEnv.AGENT_EXPLORE = '0';
+                // Opt-in runtime passes. A project setting wins over the deployment env; both default to off.
+                const selfCritiqueSetting = await this.settings.getValue<string>('agents.selfCritique', projectKey).catch(() => '');
+                const dryRunSetting = await this.settings.getValue<string>('agents.dryRun', projectKey).catch(() => '');
+                const runtimeFeatures = runtimeFeatureEnv({
+                    selfCritique: selfCritiqueSetting || process.env.AGENT_SELF_CRITIQUE,
+                    dryRun: dryRunSetting || process.env.AGENT_DRY_RUN,
+                    effort: effortPlan,
+                });
+                Object.assign(toolEnv, runtimeFeatures);
+                await this.events.record(job.id, 'agent.runtime_features', {
+                    message: `Runtime features: self-critique ${normalizeSelfCritique(runtimeFeatures.AGENT_SELF_CRITIQUE)}, dry run ${normalizeDryRun(runtimeFeatures.AGENT_DRY_RUN)}; ${effortPlan.tier} effort, ${effortPlan.stepBudget} steps, temperature ${effortPlan.temperature}`,
+                    payload: {
+                        selfCritique: normalizeSelfCritique(runtimeFeatures.AGENT_SELF_CRITIQUE),
+                        dryRun: normalizeDryRun(runtimeFeatures.AGENT_DRY_RUN),
+                        effort: { tier: effortPlan.tier, phases: effortPlan.phases, temperature: effortPlan.temperature, stepBudget: effortPlan.stepBudget, reasons: effortPlan.reasons.slice(0, 8) },
+                    },
+                });
                 toolEnv.AGENT_CAPABILITY_REQUESTS = '1';
                 // Credentials the job was given: only names an operator made requestable, read from the controller's own environment.
                 for (const name of granted.secrets) {
@@ -707,7 +728,7 @@ export class AgentWorkerService {
                     ...toolEnv,
                     ...((config?.allowAccessRequests ?? true) ? { AGENT_ACCESS_REQUESTS: '1' } : {}),
                     AGENT_AUTONOMY: autonomy,
-                    ...(effort.phases.length ? { AGENT_PHASES: effort.phases.join(',') } : {}),
+                    ...(effortPlan.phases.length ? { AGENT_PHASES: effortPlan.phases.join(',') } : {}),
                     AGENT_MAX_STEPS: String(Math.min(500, Math.max(5, (harnessMaxSteps ?? config?.maxSteps ?? 60) + granted.steps))),
                     AGENT_CONTEXT_REQUESTS: '1',
                     ...(native ? { AGENT_CHECKPOINT_DIR: CHECKPOINT_DIR } : {}),
@@ -741,8 +762,8 @@ export class AgentWorkerService {
             const workGateway = this.work.for(job.sourcePlugin);
             const issue = context.issue;
             await this.events.record(job.id, 'effort.assessed', {
-                message: `Care: ${effort.tier}${effort.phases.length ? ` (${effort.phases.join(' + ')})` : ''}${effort.pinned ? ', set for the project' : ''}`,
-                payload: { tier: effort.tier, phases: effort.phases, pinned: effort.pinned, reasons: effort.reasons },
+                message: `Care: ${effortPlan.tier}${effortPlan.phases.length ? ` (${effortPlan.phases.join(' + ')})` : ''}${effortPlan.pinned ? ', set for the project' : ''}; ${effortPlan.stepBudget} steps, temperature ${effortPlan.temperature}`,
+                payload: { tier: effortPlan.tier, phases: effortPlan.phases, pinned: effortPlan.pinned, temperature: effortPlan.temperature, stepBudget: effortPlan.stepBudget, complexity: effortPlan.complexity, reasons: effortPlan.reasons },
             });
             if (context.applied.length || autonomous) {
                 await this.events.record(job.id, 'settings.resolved', {
@@ -866,7 +887,8 @@ export class AgentWorkerService {
                     })),
                     accessRequests: (config?.allowAccessRequests ?? true) && (!autonomous || requestable.length > 0),
                     autonomy,
-                    effort: effort.tier,
+                    effort: effortPlan.tier,
+                    effortPlan: { tier: effortPlan.tier, temperature: effortPlan.temperature, stepBudget: effortPlan.stepBudget, reasons: effortPlan.reasons },
                     shared,
                     sharing: { ...sharing, comments: sharing.comments && this.followUp.levelOf(job) !== 'off' },
                     toolPreset: toolPresetOf(config),
