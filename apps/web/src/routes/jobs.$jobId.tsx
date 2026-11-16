@@ -7,8 +7,11 @@ import { CostChip } from '@/components/costs/cost-chip';
 import { ArtifactPreviewPanel } from '@/components/job/artifact-preview';
 import { ChecksPanel } from '@/components/job/checks-panel';
 import { DependencyGraphPanel } from '@/components/job/dependency-graph';
+import { EventNotes } from '@/components/job/event-notes';
+import { ExportBundle } from '@/components/job/export-bundle';
 import { FlowPanel } from '@/components/job/flow-panel';
 import { JobHeader } from '@/components/job/job-header';
+import { JobSubscriptions } from '@/components/job/job-subscriptions';
 import { JobTabBar } from '@/components/job/job-tabs';
 import { JobTemplateAction } from '@/components/job/job-template-dialog';
 import { JobTimeline } from '@/components/job/job-timeline';
@@ -16,6 +19,7 @@ import { LiveConnection } from '@/components/job/live-connection';
 import { CrossAgentTracePanel } from '@/components/job/observability-panels';
 import { QuickActions } from '@/components/job/quick-actions';
 import { Rail, RAIL_TABS, useRailCounts, type RailTab } from '@/components/job/rail';
+import { RetrySchedule } from '@/components/job/retry-schedule';
 import { ReviewFilesPanel } from '@/components/job/review-files-panel';
 import { useJobShortcuts } from '@/components/job/use-shortcuts';
 import { useInbox } from '@/components/session/hitl';
@@ -25,6 +29,8 @@ import { useJobSession, useNow, type JobDetail } from '@/components/session/use-
 import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
 import { deriveFiles } from '@/lib/job-view';
+import { pinEvent, readEventPins, unpinEvent, type EventPin } from '@/lib/job-event-notes';
+import type { JobEvent } from '@/lib/session';
 import { anchorForEvent } from '@/lib/job-search';
 import { tabCount, tabForKey, tabFromSearch, tabSearch, type JobTab } from '@/lib/job-tabs';
 import { timelineFiltersFromSearch, timelineSearch, type TimelineSearch } from '@/lib/job-timeline';
@@ -93,6 +99,7 @@ function JobDetailPage() {
     const [mobileView, setMobileView] = useState<MobileView>('session');
     const [tellOpen, setTellOpen] = useState(false);
     const [helpOpen, setHelpOpen] = useState(false);
+    const [pins, setPins] = useState<EventPin[]>([]);
     const transcriptBox = useRef<HTMLDivElement>(null);
     const jobRef = useRef<JobDetail | null>(null);
     useEffect(() => {
@@ -100,6 +107,7 @@ function JobDetailPage() {
         setCollapsedState(readCollapsed());
         setRailTab(readRailTab());
     }, []);
+    useEffect(() => setPins(readEventPins(jobId)), [jobId]);
     const setCollapsed = (value: boolean) => {
         setCollapsedState(value);
         try {
@@ -148,6 +156,9 @@ function JobDetailPage() {
     const showSession = () => {
         setMobileView('session');
         transcriptBox.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    };
+    const toggleEventPin = (event: JobEvent) => {
+        setPins((current) => (current.some((pin) => pin.eventId === event.id) ? unpinEvent(jobId, event.id) : pinEvent(jobId, event)));
     };
     useJobShortcuts({
         follow: () => { if (sessionLive) controller.setFollow(!controller.follow); },
@@ -214,7 +225,7 @@ function JobDetailPage() {
                 subAgents={children}
                 onOpenSubAgents={() => onTab('agents')}
                 belowTitle={<div className="flex flex-wrap items-center gap-2"><CostChip jobId={job.id} /><LiveConnection jobId={job.id} live={data.live} onRefresh={refreshAll} /></div>}
-                actions={<><JobTemplateAction job={job} canWrite={canWrite} /><QuickActions job={job} session={session} canWrite={canWrite} controller={controller} tellOpen={tellOpen} onTellOpenChange={setTellOpen} helpOpen={helpOpen} onHelpOpenChange={setHelpOpen} /></>}
+                actions={<><JobTemplateAction job={job} canWrite={canWrite} /><ExportBundle job={job} session={session} /><JobSubscriptions job={job} /><QuickActions job={job} session={session} canWrite={canWrite} controller={controller} tellOpen={tellOpen} onTellOpenChange={setTellOpen} helpOpen={helpOpen} onHelpOpenChange={setHelpOpen} /></>}
             />
 
             <JobTabBar tab={tab} onTab={goTab} counts={tabCounts} />
@@ -224,6 +235,7 @@ function JobDetailPage() {
             ) : job.state === 'WAITING_FOR_INPUT' ? (
                 <Notice tone="warn" title="The agent needs more information">Answer in the session below and the job continues with a fresh worker.</Notice>
             ) : null}
+            <RetrySchedule job={job} canWrite={canWrite} />
             {eventsQuery.isError ? (
                 <Notice tone="err" title="Could not load the session">
                     {eventsQuery.error.message} <Button size="xs" variant="outline" onClick={() => void eventsQuery.refetch()}>Retry</Button>
@@ -255,7 +267,10 @@ function JobDetailPage() {
                     ) : tab === 'checks' ? (
                         <div className="pb-4"><ChecksPanel job={job} session={session} /></div>
                     ) : (
-                        <div className="pb-4"><JobTimeline events={events} filters={timelineFilters} onChange={changeTimeline} /></div>
+                        <div className="grid gap-4 pb-4">
+                            <EventNotes jobId={job.id} events={events} pins={pins} onChange={setPins} />
+                            <JobTimeline events={events} filters={timelineFilters} onChange={changeTimeline} pinnedIds={new Set(pins.map((pin) => pin.eventId))} onTogglePin={toggleEventPin} />
+                        </div>
                     )}
                 </div>
             )}

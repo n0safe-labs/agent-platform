@@ -19,6 +19,7 @@ import { BatchDashboard } from '@/components/job/batch-dashboard';
 import { TeamSavedViews } from '@/components/job/team-saved-views';
 import { useJobPins } from '@/components/job/job-pin';
 import { ListBulkActions } from '@/components/job/list-bulk-actions';
+import { QueueConsole } from '@/components/job/queue-console';
 import { SessionSearchDialog } from '@/components/job/session-search';
 import { orpc, invalidateRouters } from '@/lib/api';
 import { jobQuestion, openAssistant } from '@/lib/assistant';
@@ -271,6 +272,8 @@ function JobsPage() {
                 <Stat label="Succeeded (recent)" value={stats.succeeded} tone="ok" />
                 <Stat label="Failed (recent)" value={stats.failed} tone="err" />
             </div>
+
+            <QueueConsole />
 
             <Card>
                 <CardHeader>

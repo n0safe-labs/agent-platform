@@ -85,6 +85,8 @@ export const agentJobSummarySchema = z.object({
     priority: z.number().optional(),
     /** A person paused this job: queued jobs are not claimed, running ones stop between tool calls. */
     paused: z.boolean().optional(),
+    /** When the scheduler may claim a queued job again (a backoff after a transient failure). */
+    nextAttemptAt: z.string().nullable().optional(),
     attempts: z.number(),
     maxAttempts: z.number(),
     branchName: z.string().nullable(),
