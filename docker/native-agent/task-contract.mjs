@@ -210,6 +210,28 @@ export function createContractStop(contract, options = {}) {
     return evaluate;
 }
 
+/**
+ * The pre-final corrective note: the unmet acceptance checks, stated plainly, with one bounded turn to fix them.
+ * `status` is what createContractStop().status() returned.
+ */
+export function renderContractRepair(status) {
+    const unmet = (status?.results ?? []).filter((entry) => entry.status !== 'passed');
+    if (!unmet.length) return '';
+    const lines = unmet.slice(0, MAX_ITEMS).map((entry) => `- ${entry.status === 'manual' ? 'MANUAL (only a person can settle it; say so)' : 'FAIL'} ${checkLabel(entry.check)}${entry.detail ? ` (${entry.detail})` : ''}`);
+    return [
+        '[platform note] The task contract is not satisfied yet. You have one corrective turn before the final answer:',
+        ...lines,
+        'Fix what a tool can fix, re-run the relevant command, then answer. Say plainly which checks still need a person.',
+    ].join('\n');
+}
+
+/** The one-line statement of what remains, for a final answer that still leaves checks unmet. */
+export function renderContractRemaining(status) {
+    const unmet = (status?.results ?? []).filter((entry) => entry.status !== 'passed');
+    if (!unmet.length) return '';
+    return `> Unmet acceptance checks remain: ${unmet.slice(0, MAX_ITEMS).map((entry) => `${entry.status === 'manual' ? 'MANUAL' : 'FAIL'} ${checkLabel(entry.check)}`).join('; ')}.`;
+}
+
 const assumptionText = (value) => text(value).replace(/\s+/g, ' ').slice(0, MAX_ITEM);
 
 /** The arguments of record_assumption, or `{error}` for the model. */

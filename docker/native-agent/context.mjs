@@ -147,18 +147,6 @@ You get a transcript of the oldest part of the work. Write the "Progress so far"
 - Remaining: what is still open, as far as the transcript shows.
 Keep exact file paths, command lines and error messages that matter. Cite the tool and file each fact came from; never drop a path that was read or changed. Do not invent anything, do not give advice, do not repeat the task.`;
 
-/** The note that replaces the summarised span. A todo list, when there is one, is carried verbatim: it is never summarised away. */
-export function progressNote(summary, todos, sources) {
-    const lines = ['[platform note] Progress so far (the earliest part of this session was summarised to save context; your task above is unchanged):', String(summary ?? '').trim()];
-    if (todos) lines.push('', `Current todo list (latest todo_write): ${typeof todos === 'string' ? todos : JSON.stringify(todos)}`);
-    if (sources && (sources.tools?.length || sources.references?.length)) {
-        lines.push('', 'Sources carried over from the compacted part (cite these paths rather than re-reading blindly):');
-        if (sources.tools?.length) lines.push(`- tools: ${sources.tools.join(', ')}`);
-        if (sources.references?.length) lines.push(`- files/patterns: ${sources.references.join(', ')}`);
-    }
-    return lines.join('\n');
-}
-
 /** When the summariser model call fails: a mechanical digest of what the span did, so the context still shrinks. */
 export function mechanicalDigest(span) {
     const calls = [];
@@ -166,6 +154,80 @@ export function mechanicalDigest(span) {
     const unique = [...new Set(calls)].slice(0, 40);
     const { references } = spanSources(span);
     return `Tool calls made (details omitted, the summary model was unavailable): ${unique.join('; ') || 'none'}.${references.length ? ` Sources: ${references.join(', ')}.` : ''}`;
+}
+
+const WRITE_TOOL_NAMES = new Set(['write_file', 'replace_in_file', 'delete_file', 'move_file', 'apply_edits', 'synthesize_test']);
+const PATH_KEYS = ['path', 'file_path', 'filePath', 'to', 'from'];
+const ERROR_PREFIX = /^ERROR:|^The tool failed|^No such |^Not a /i;const STRUCTURE_LIMITS = { decisions: 6, files: 20, errors: 5, chars: 240 };
+
+const oneLine = (value, max = STRUCTURE_LIMITS.chars) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+/**
+ * The facts a summary must not lose, read mechanically from a span: what the assistant decided, which files it wrote,
+ * and the errors it saw. Errors are carried as-is (the note does not claim they were fixed). Bounded, so it always fits
+ * in a note. Pure.
+ */
+export function structuredSpan(span) {
+    const decisions = [];
+    const files = new Set();
+    const errors = [];
+    for (const message of span) {
+        if (message.role === 'assistant') {
+            const content = typeof message.content === 'string' ? message.content.trim() : '';
+            if (content) decisions.push(oneLine(content));
+            for (const call of message.tool_calls ?? []) {
+                if (!WRITE_TOOL_NAMES.has(String(call?.function?.name ?? ''))) continue;
+                let args = {};
+                try {
+                    const raw = call?.function?.arguments;
+                    args = typeof raw === 'string' && raw.trim() ? JSON.parse(raw) : (raw ?? {});
+                } catch { /* malformed arguments: nothing to add */ }
+                for (const key of PATH_KEYS) if (typeof args?.[key] === 'string' && args[key].trim()) files.add(oneLine(args[key], 160));
+            }
+        } else if (message.role === 'tool') {
+            const content = typeof message.content === 'string' ? message.content : '';
+            if (ERROR_PREFIX.test(content.trim())) errors.push(oneLine(content));
+        }
+    }
+    return { decisions: decisions.slice(-STRUCTURE_LIMITS.decisions), files: [...files].slice(0, STRUCTURE_LIMITS.files), errors: errors.slice(-STRUCTURE_LIMITS.errors) };
+}
+
+/** Adds a span's structured state to what earlier compactions already carried. Bounded. */
+export function mergeStructure(carried, next) {
+    const merge = (left = [], right = [], max) => [...new Set([...left, ...right])].slice(-max);
+    return {
+        decisions: merge(carried?.decisions, next?.decisions, STRUCTURE_LIMITS.decisions),
+        files: merge(carried?.files, next?.files, STRUCTURE_LIMITS.files),
+        errors: merge(carried?.errors, next?.errors, STRUCTURE_LIMITS.errors),
+    };
+}
+
+/** The structured block of a progress note; empty when nothing was extracted. */
+export function renderStructure(structure) {
+    if (!structure) return [];
+    const lines = [];
+    if (structure.decisions?.length) lines.push('Decisions carried over:', ...structure.decisions.map((entry) => `- ${entry}`));
+    if (structure.files?.length) lines.push('Files touched:', structure.files.map((entry) => `\`${entry}\``).join(', '));
+    if (structure.errors?.length) lines.push('Errors seen (check whether they were fixed):', ...structure.errors.map((entry) => `- ${entry}`));
+    if (!lines.length) return [];
+    const text = `Structured state (extracted mechanically; the summary above may omit it):\n${lines.join('\n')}`;
+    return [text.length > 2000 ? `${text.slice(0, 2000)}…` : text];
+}
+
+/**
+ * The note that replaces the summarised span. A todo list, when there is one, is carried verbatim: it is never
+ * summarised away. `structure` keeps decisions, touched files and unresolved errors even when the summariser forgets.
+ */
+export function progressNote(summary, todos, sources, structure = null) {
+    const lines = ['[platform note] Progress so far (the earliest part of this session was summarised to save context; your task above is unchanged):', String(summary ?? '').trim()];
+    if (todos) lines.push('', `Current todo list (latest todo_write): ${typeof todos === 'string' ? todos : JSON.stringify(todos)}`);
+    if (sources && (sources.tools?.length || sources.references?.length)) {
+        lines.push('', 'Sources carried over from the compacted part (cite these paths rather than re-reading blindly):');
+        if (sources.tools?.length) lines.push(`- tools: ${sources.tools.join(', ')}`);
+        if (sources.references?.length) lines.push(`- files/patterns: ${sources.references.join(', ')}`);
+    }
+    lines.push(...renderStructure(structure).flatMap((block) => ['', block]));
+    return lines.join('\n');
 }
 
 /** Replaces the span by the single note. Mutates and returns the messages. */

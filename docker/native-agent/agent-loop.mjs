@@ -2,16 +2,19 @@
 // model answers without asking for a tool. Provider-agnostic on purpose (9router, LiteLLM, vLLM, Ollama, OpenAI...).
 import { createHash } from 'node:crypto';
 import { changedFilesSection } from './changes.mjs';
-import { DEFAULT_CONTEXT_BUDGET_TOKENS, PROGRESS_SYSTEM, applySummary, estimateTokens, mechanicalDigest, oldestSpan, progressNote, renderTranscript, spanSources, stubOldToolResults } from './context.mjs';
+import { DEFAULT_CONTEXT_BUDGET_TOKENS, PROGRESS_SYSTEM, applySummary, estimateTokens, mechanicalDigest, oldestSpan, progressNote, renderTranscript, spanSources, stubOldToolResults, structuredSpan, mergeStructure } from './context.mjs';
 import { StuckDetector, budgetNote } from './guards.mjs';
 import { CheckpointStore, buildCheckpoint, prepareResume } from './checkpoints.mjs';
 import { PhaseBudget, StopController } from './lifecycle.mjs';
+import { createRepoMapCache, repoMapFingerprint } from './repo-map-cache.mjs';
 import { READ_TOOLS, callToolWithPolicy, readToolRetryConfig } from './retry-policy.mjs';
-import { AssumptionLedger, QuestionBudget, RECORD_ASSUMPTION, buildAssumption, createContractStop, renderTaskContract, resolveTaskContract } from './task-contract.mjs';
+import { AssumptionLedger, QuestionBudget, RECORD_ASSUMPTION, buildAssumption, createContractStop, renderContractRemaining, renderContractRepair, renderTaskContract, resolveTaskContract } from './task-contract.mjs';
+import { renderTargetedChecks, runTargetedChecks } from './test-checks.mjs';
 import { ToolPolicy } from './tool-policy.mjs';
 import { steeringNote } from './steering.mjs';
 import { canonicalToolName } from './tool-styles.mjs';
 import { WRITE_TOOLS } from './tools.mjs';
+import { gitDiffStat, renderChangeSummary } from './turn-summary.mjs';
 
 const DEFAULT_SYSTEM_PROMPT = `You are an autonomous software engineering agent working inside a git checkout at /workspace.
 Work like a careful engineer: read the code, make the smallest correct change, run the project's tests or linters when they exist, and fix what you break.
@@ -843,7 +846,7 @@ async function mapLimit(items, limit, worker) {
  * @param {{definitions: object[], call: (name: string, args: string) => Promise<{ok: boolean, output: string}>}} options.tools
  * @param {{usage?: (usage: {prompt: number, completion: number, total: number, requests: number}) => void, delta: (text: string) => void, reasoning?: (text: string) => void, toolStart: (id: string, name: string, input: string) => void, toolEnd: (id: string, ok: boolean, output: string) => void, questions?: (questions: string[]) => void}} options.emit
  */
-export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 60, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true }) {
+export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 60, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true, targetedChecks = true, perTurnSummary = true }) {
     // The task contract is optional. When supplied (explicitly or as an agent-contract fence in the prompt) an empty or
     // unusable one rejects the run; a valid one is rendered into the user prompt and its structured checks become the
     // success contract the loop evaluates at safe boundaries.
@@ -892,6 +895,13 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     const changed = new Set();
     const decisions = [];
     const carriedSources = { tools: new Set(), references: new Set() };
+    const carriedStructure = { decisions: [], files: [], errors: [] };
+    const repoMaps = createRepoMapCache();
+    let mapFingerprint = null;
+    let mapFingerprintWrites = -1;
+    let contractRepaired = false;
+    let changeSummaryMessage = null;
+    let lastSummaryChangeCalls = -1;
     const retryConfig = toolRetry ?? readToolRetryConfig();
     const success = (value) => value === true || value?.satisfied === true;
     const stopInput = contractStop
@@ -933,6 +943,26 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     const changedSection = async () => {
         if (typeof changedFiles !== 'function') return '';
         try { return changedFilesSection(await changedFiles()); } catch { return ''; }
+    };
+    // One working-tree note per turn, replaced in place instead of appended again: changed files plus `git diff --stat`,
+    // refreshed only when the agent wrote something (or at the first step, for a tree that was already dirty).
+    const refreshChangeSummary = async () => {
+        if (!perTurnSummary || typeof changedFiles !== 'function') return;
+        let entries = [];
+        try { entries = await changedFiles(); } catch { return; }
+        if (!Array.isArray(entries) || !entries.length) return;
+        const content = renderChangeSummary({ entries, stat: await gitDiffStat(workspaceRoot) });
+        if (!content) return;
+        if (changeSummaryMessage && messages.includes(changeSummaryMessage)) changeSummaryMessage.content = content;
+        else {
+            changeSummaryMessage = { role: 'user', content };
+            messages.push(changeSummaryMessage);
+        }
+    };
+    // The contract status after the pre-final evaluation, so the final answer states what a person still has to check.
+    const contractRemaining = () => {
+        const status = contractStop?.status?.();
+        return status && status.results.some((entry) => entry.status !== 'passed') ? renderContractRemaining(status) : '';
     };
     // Everything the platform appends to the model's answer, in a stable order. Empty sections are empty strings, so a
     // plain run's output is byte-for-byte what it always was.
@@ -976,6 +1006,19 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         if (cassette) {
             const replayed = cassette.replayTool(name, rawArguments);
             if (replayed) return replayed;
+        }
+        // A repo_map is expensive to rebuild and rarely changes: reuse it until the base commit, the file count or the
+        // agent's own writes move. Cassettes are left alone so replay order stays exact.
+        if (!cassette && canonicalToolName(name) === 'repo_map') {
+            const args = parseArguments(rawArguments);
+            const key = `${Number.isInteger(args.depth) ? args.depth : 3}:${Number.isInteger(args.max_entries) ? args.max_entries : 400}`;
+            if (!mapFingerprint || mapFingerprintWrites !== changeCalls) {
+                mapFingerprint = await repoMapFingerprint(workspaceRoot, { writes: changeCalls });
+                mapFingerprintWrites = changeCalls;
+            }
+            const { value, cached } = await repoMaps.lookup(key, mapFingerprint, () => liveTool(name, rawArguments, step));
+            if (cached) notice({ kind: 'repo_map_cached', key, step });
+            return value;
         }
         const outcome = await liveTool(name, rawArguments, step);
         if (cassette) await cassette.recordTool(name, rawArguments, outcome);
@@ -1053,6 +1096,9 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 for (const tool of fresh.tools) carriedSources.tools.add(tool);
                 for (const reference of fresh.references) carriedSources.references.add(reference);
                 const sources = { tools: [...carriedSources.tools].slice(-30), references: [...carriedSources.references].slice(-40) };
+                // Decisions, written files and unresolved errors survive even when the summariser model forgets them.
+                const structure = mergeStructure(carriedStructure, structuredSpan(slice));
+                Object.assign(carriedStructure, structure);
                 try {
                     const result = await ask({ model, stream: false, messages: [{ role: 'system', content: PROGRESS_SYSTEM }, { role: 'user', content: renderTranscript(slice) }], ...generationBody({ temperature: generation.temperature, maxTokens: 900 }) });
                     countUsage(result);
@@ -1063,7 +1109,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 if (!summary) summary = mechanicalDigest(slice);
                 summary = redact(summary, apiKey);
                 // The tool and file names survive even if the summariser forgot them: citations are not optional.
-                applySummary(messages, span, progressNote(summary, lastTodos, sources));
+                applySummary(messages, span, progressNote(summary, lastTodos, sources, structure));
                 readCache.clear();
                 summarised = true;
                 summarisedAt = messages.length;
@@ -1106,6 +1152,11 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             messages.push({ role: 'user', content: `[platform note] ${note.text}` });
             notice({ kind: note.kind, text: note.text, step });
         }
+        // The changed-files note the model sees is refreshed at the first step and after every write, never every step.
+        if (changeCalls !== lastSummaryChangeCalls || (step === startStep && lastSummaryChangeCalls < 0)) {
+            lastSummaryChangeCalls = changeCalls;
+            await refreshChangeSummary();
+        }
         // The last step is a wrap-up: no tools, and the model is told it is out of steps, so a long job ends with a summary of
         // what was done and what is left instead of an error that throws the work away.
         const lastStep = step === maxSteps && maxSteps > 1;
@@ -1146,16 +1197,46 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 await snapshot(step, currentPhase);
                 continue;
             }
-            // Changed some files and never ran anything: ask once for tests (or the reason there are none) before accepting the answer.
+            // Changed some files and never ran anything: run at most two inferred checks (or ask once for tests) before
+            // accepting the answer. The platform never installs anything.
             if (!lastStep && selfCheck && !selfChecked && changed.size && !ranCommand) {
                 selfChecked = true;
                 const files = changed.size;
-                const reminder = `You changed ${files} file${files === 1 ? '' : 's'} and ran nothing: run the project's tests (project_commands shows how, run_tests runs them) or say why you cannot, then give your final answer.`;
+                let checksNote = '';
+                // Checks run only for platform-driven runs (changedFiles is the platform's reporter): the loop has no
+                // other reliable way to know the checkout a bare tools object works in.
+                if (targetedChecks && typeof changedFiles === 'function') {
+                    try {
+                        const outcome = await runTargetedChecks({ root: workspaceRoot, changed: [...changed], env: process.env });
+                        checksNote = renderTargetedChecks(outcome);
+                        if (outcome.results.length) {
+                            ranCommand = true;
+                            notice({ kind: 'targeted_checks', files, ran: outcome.results.length, failed: outcome.results.filter((result) => result.code !== 0).length, commands: outcome.results.map((result) => result.command), step });
+                        }
+                    } catch { /* discovery or a check failed: fall back to the normal reminder */ }
+                }
+                const reminder = checksNote || `You changed ${files} file${files === 1 ? '' : 's'} and ran nothing: run the project's tests (project_commands shows how, run_tests runs them) or say why you cannot, then give your final answer.`;
                 messages.push({ role: 'assistant', content: text }, { role: 'user', content: `[platform note] ${reminder}` });
-                notice({ kind: 'self_check', files, text: reminder, step });
+                if (!checksNote) notice({ kind: 'self_check', files, text: reminder, step });
                 continue;
             }
-            const summary = (lastStep ? `> Ran out of its step budget (${maxSteps} steps): this is the state it stopped in.\n\n${text}` : text) + (await platformSections());
+            // Before the final answer: settle the declared acceptance checks once. Unmet, the agent gets one corrective
+            // turn; whatever still remains is stated in the final answer, never silently dropped.
+            if (!lastStep && contractStop) {
+                const verdict = await contractStop();
+                const status = contractStop.status?.();
+                const met = verdict === true || verdict?.satisfied === true;
+                if (!met && status && !contractRepaired) {
+                    contractRepaired = true;
+                    const unmet = status.results.filter((entry) => entry.status !== 'passed');
+                    messages.push({ role: 'assistant', content: text }, { role: 'user', content: renderContractRepair(status) });
+                    notice({ kind: 'contract_unmet', remaining: unmet.length, checks: unmet.slice(0, 6).map((entry) => entry.status), step });
+                    await snapshot(step, currentPhase);
+                    continue;
+                }
+            }
+            const remaining = contractRemaining();
+            const summary = (lastStep ? `> Ran out of its step budget (${maxSteps} steps): this is the state it stopped in.\n\n${text}` : text) + (remaining ? `\n\n${remaining}` : '') + (await platformSections());
             emit.delta(summary);
             return { summary, steps: step, ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}), ...(lastStep ? { budgetExhausted: true, ...(stopController ? { stopped: { reason: 'budget', detail: `the ${maxSteps}-step budget is exhausted`, atStep: step } } : {}) } : {}) };
         }
