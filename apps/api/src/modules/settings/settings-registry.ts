@@ -11,7 +11,7 @@ export type SettingType = 'select' | 'multiselect' | 'toggle' | 'number' | 'list
 export type SettingScope = 'global' | 'project';
 export type SettingSource = 'project' | 'global' | 'env' | 'default';
 
-export const SETTING_GROUPS = ['Web access', 'Agents', 'CI', 'Assistant', 'Approvals', 'Orchestrator', 'Limits', 'Budgets'] as const;
+export const SETTING_GROUPS = ['Web access', 'Agents', 'CI', 'Assistant', 'Approvals', 'Orchestrator', 'Limits', 'Budgets', 'Notifications'] as const;
 export type SettingGroup = (typeof SETTING_GROUPS)[number];
 
 export interface SettingOption {
@@ -429,8 +429,8 @@ export const SETTINGS: readonly SettingDefinition[] = [
     {
         key: 'budgets.monthlyUsd',
         group: 'Budgets',
-        label: 'Monthly budget',
-        help: 'What agent jobs may cost in a calendar month (UTC), in the cost currency. 0 means no limit. A project can set its own; the global value is the default for projects without one.',
+        label: 'Monthly hard budget',
+        help: 'What agent jobs may cost in a calendar month (UTC), in the cost currency. 0 means no limit. A project can set its own; the global value is the default for projects without one. New jobs are refused at 100% when the budget action blocks.',
         type: 'number',
         default: 0,
         scopes: ['global', 'project'],
@@ -440,14 +440,52 @@ export const SETTINGS: readonly SettingDefinition[] = [
         unit: 'USD',
     },
     {
+        key: 'budgets.softMonthlyUsd',
+        group: 'Budgets',
+        label: 'Monthly soft budget',
+        help: 'An early-warning amount in the cost currency. 0 means only the hard budget alerts (at 50%, 80% and 100%).',
+        type: 'number',
+        default: 0,
+        scopes: ['global', 'project'],
+        min: 0,
+        max: 10_000_000,
+        step: 1,
+        unit: 'USD',
+    },
+    {
+        key: 'budgets.perJobUsd',
+        group: 'Budgets',
+        label: 'Default limit per job',
+        help: 'A hard ceiling for a single job when the job has no cost limit of its own, in the cost currency. 0 means no default. The job soft limit is 80% of it.',
+        type: 'number',
+        default: 0,
+        scopes: ['global', 'project'],
+        min: 0,
+        max: 1_000_000,
+        step: 1,
+        unit: 'USD',
+    },
+    {
+        key: 'budgets.modelLimits',
+        group: 'Budgets',
+        label: 'Model limits',
+        help: 'A monthly ceiling per model as model=usd (for example claude-opus-4=200). provider/model and prefix* forms work; * applies to every model. A model at its ceiling stops the job running on it.',
+        type: 'list',
+        default: [],
+        scopes: ['global', 'project'],
+        itemPattern: '[^=\\s]+=[0-9]+(\\.[0-9]+)?',
+        itemHint: 'model=usd, such as gpt-4o=100',
+        maxItems: 100,
+    },
+    {
         key: 'budgets.action',
         group: 'Budgets',
         label: 'When the budget is reached',
-        help: 'Notify only posts an orchestrator message at 80% and 100%. Block also refuses new jobs for that project until next month.',
+        help: 'Notify only posts orchestrator messages at 50%, 80% and 100%. Block (pause) also refuses new jobs for that project until next month. Cancel also stops the running jobs that cross the limit.',
         type: 'select',
         default: 'notify',
         scopes: ['global', 'project'],
-        options: [opt('notify', 'Notify', 'Warn at 80% and 100%; jobs keep running'), opt('block', 'Block', 'Refuse new jobs once the budget is reached')],
+        options: [opt('notify', 'Notify', 'Warn at 50%, 80% and 100%; jobs keep running'), opt('block', 'Pause', 'Refuse new jobs once the budget is reached'), opt('cancel', 'Cancel', 'Refuse new jobs and stop running jobs once the budget is reached')],
     },
     {
         key: 'costs.prices',
@@ -470,6 +508,15 @@ export const SETTINGS: readonly SettingDefinition[] = [
         default: 'USD',
         scopes: ['global'],
         maxLength: 8,
+    },
+    {
+        key: 'notifications.webhookEnabled',
+        group: 'Notifications',
+        label: 'Deliver digests to the webhook',
+        help: 'Let daily and weekly digests go to the address in AGENT_TEAM_NOTIFICATIONS_WEBHOOK. A person still chooses webhook delivery in their own notification preferences. Off stops every digest POST, including the admin Send button.',
+        type: 'toggle',
+        default: true,
+        scopes: ['global'],
     },
 ];
 

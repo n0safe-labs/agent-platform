@@ -9,6 +9,7 @@ import { AuditPanel } from '@/components/settings/audit-panel';
 import { CiInvestigations } from '@/components/settings/ci-investigations';
 import { downloadSettings } from '@/components/settings/export';
 import { countSettings, filterSettingGroups } from '@/components/settings/filter';
+import { NotificationPreferences } from '@/components/settings/notification-preferences';
 import { SettingRow } from '@/components/settings/setting-row';
 import { orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
@@ -149,6 +150,7 @@ function SettingsPage() {
                         </ul>
                     </nav>
                     <div className="grid min-w-0 gap-8">
+                        <NotificationPreferences />
                         <div className="grid gap-1 rounded-lg border p-4">
                             <SelectField
                                 label="Applies to"
