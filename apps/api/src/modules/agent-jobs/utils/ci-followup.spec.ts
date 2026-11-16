@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CI_DEBOUNCE_MS, branchOwner, decideFollowUp, decideInvestigation, hasActiveJob, isAgentBranch, prNumberFromUrl, renderFollowUpPrompt, renderGaveUpComment, renderInvestigationPrompt, roundsUsed, type ChainJob, type GateInput, type InvestigationGateInput } from './ci-followup';
+import { CI_DEBOUNCE_MS, branchOwner, bulkTriageOrder, decideAutoTriage, decideFollowUp, decideInvestigation, hasActiveJob, isAgentBranch, prNumberFromUrl, renderFollowUpPrompt, renderGaveUpComment, renderInvestigationPrompt, renderTriagePrompt, roundsUsed, triageRevisionKey, type AutoTriageGateInput, type ChainJob, type GateInput, type InvestigationGateInput } from './ci-followup';
 
 const job = (over: Partial<ChainJob> = {}): ChainJob => ({ id: 'j', trigger: 'mention', state: 'SUCCEEDED', ...over });
 const NOW = 1_000_000_000;
@@ -127,5 +127,73 @@ describe('rendering', () => {
         expect(text).toContain('Atlas stopped after 2 follow-up rounds');
         expect(text).toContain('- lint: unused import');
         expect(renderGaveUpComment({ botName: 'Atlas', max: 1, failing: [] })).toContain('1 follow-up round:');
+    });
+});
+
+describe('decideAutoTriage', () => {
+    const base: AutoTriageGateInput = {
+        enabled: true,
+        action: 'opened',
+        isPullRequest: false,
+        botAuthor: false,
+        labels: [],
+        requiredLabels: [],
+        revision: '2026-01-01T00:00:00Z',
+        alreadyTriaged: false,
+        today: 0,
+        maxPerDay: 10,
+    };
+
+    it.each<[string, Partial<AutoTriageGateInput>, string]>([
+        ['a pull request', { isPullRequest: true }, 'not_issue'],
+        ['a closed issue', { action: 'closed' }, 'not_opened_or_edited'],
+        ['the setting off', { enabled: false }, 'disabled'],
+        ['a bot-authored issue', { botAuthor: true }, 'bot_author'],
+        ['no matching label', { labels: ['docs'], requiredLabels: ['bug'] }, 'labels'],
+        ['an unreadable revision', { revision: null }, 'no_revision'],
+        ['a revision already triaged', { alreadyTriaged: true }, 'already_triaged'],
+        ['the daily cap reached', { today: 10 }, 'daily_cap'],
+    ])('skips for %s', (_name, over, code) => {
+        expect(decideAutoTriage({ ...base, ...over })).toMatchObject({ action: 'skip', code });
+    });
+
+    it('starts on an opened issue and on an edited one', () => {
+        expect(decideAutoTriage(base)).toEqual({ action: 'start', revision: '2026-01-01T00:00:00Z' });
+        expect(decideAutoTriage({ ...base, action: 'edited' })).toMatchObject({ action: 'start' });
+    });
+
+    it('accepts any of the required labels', () => {
+        expect(decideAutoTriage({ ...base, labels: ['question', 'bug'], requiredLabels: ['bug', 'incident'] })).toMatchObject({ action: 'start' });
+    });
+
+    it('lets the last allowed triage start and checks the revision before the cap', () => {
+        expect(decideAutoTriage({ ...base, today: 9 })).toMatchObject({ action: 'start' });
+        expect(decideAutoTriage({ ...base, today: 10, alreadyTriaged: true })).toMatchObject({ code: 'already_triaged' });
+        expect(decideAutoTriage({ ...base, today: 10, enabled: false })).toMatchObject({ code: 'disabled' });
+    });
+});
+
+describe('bulkTriageOrder', () => {
+    it('keeps the selection order', () => {
+        expect(bulkTriageOrder([{ number: 5 }, { number: 2 }, { number: 9 }]).map((issue) => issue.number)).toEqual([5, 2, 9]);
+    });
+
+    it('drops a repeated issue, keeping the first', () => {
+        expect(bulkTriageOrder([{ number: 5 }, { number: 2 }, { number: 5 }]).map((issue) => issue.number)).toEqual([5, 2]);
+    });
+
+    it('builds one dedupe key per issue revision', () => {
+        expect(triageRevisionKey('github', 'acme/app', 7, '2026-01-01T00:00:00Z')).toBe('triage:github:acme/app:7:2026-01-01T00:00:00Z');
+        expect(triageRevisionKey('github', 'acme/app', 7, '2026-01-02T00:00:00Z')).not.toBe(triageRevisionKey('github', 'acme/app', 7, '2026-01-01T00:00:00Z'));
+    });
+});
+
+describe('renderTriagePrompt', () => {
+    it('asks for one strict block and no change to the repository', () => {
+        const text = renderTriagePrompt({ repositoryFullName: 'acme/app', number: 7, title: 'Crash', url: 'https://github.com/acme/app/issues/7' });
+        expect(text).toContain('Triage issue #7 "Crash" in acme/app');
+        expect(text).toContain('<triage>');
+        expect(text).toContain('priority: P0 | P1 | P2 | P3');
+        expect(text).toContain('Do not modify the repository.');
     });
 });

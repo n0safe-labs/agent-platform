@@ -11,6 +11,8 @@ import { AuthService } from '@/core/auth/auth.service';
 import { PlatformEventsService } from '@/core/events/platform-events.service';
 import { AgentWebhookDeliveriesRepository } from '../repositories/agent-webhook-deliveries.repository';
 import { AgentJobsService } from '../services/agent-jobs.service';
+import { bulkTriageOrder, renderTriagePrompt, triageRevisionKey } from '../utils/ci-followup';
+import { parseTriageBlock } from '@/plugins/github/triage-result';
 
 /**
  * Platforms (GitHub, Jira...) as the dashboard sees them. Every call names a platform plugin (`platform`), or means the
@@ -357,6 +359,8 @@ export class CodeHostController {
         return implement(codeHostContract.startIssueTriage).handler(async ({ input }) => {
             const platformId = input.platform ?? (await this.registry.defaultPlatformId());
             const title = input.title?.trim() || `issue #${input.number}`;
+            // Dedupe against the issue's current revision, so the same revision is only ever triaged once.
+            const revision = await this.issueRevision(platformId, input.repositoryFullName, input.number);
             const { job, created } = await this.jobs.createJob({
                 repositoryFullName: input.repositoryFullName,
                 sourcePlugin: platformId,
@@ -364,26 +368,130 @@ export class CodeHostController {
                 issueNumber: input.number,
                 issueTitle: title,
                 issueUrl: input.url ?? null,
-                prompt: [
-                    `Triage issue #${input.number} "${title}" in ${input.repositoryFullName}${input.url ? ` (${input.url})` : ''}.`,
-                    'Read the issue, its comments and the repository\'s labels and assignable people, then decide how it should be handled.',
-                    'Answer with exactly one block in this shape, and nothing else in it:',
-                    '<triage>',
-                    'priority: P0 | P1 | P2 | P3',
-                    'labels: comma, separated, labels',
-                    'assignee: one GitHub login, or none',
-                    'rationale: one or two sentences',
-                    '</triage>',
-                    'Do not modify the repository.',
-                ].join('\n'),
+                prompt: renderTriagePrompt({ repositoryFullName: input.repositoryFullName, number: input.number, title, url: input.url ?? null }),
                 trigger: 'manual',
                 triggerActor: actorLabel(),
                 role: 'issue_triage',
                 targetType: 'issue',
-                idempotencyKey: `triage:${platformId}:${input.repositoryFullName}:${input.number}:${Date.now()}`,
+                idempotencyKey: triageRevisionKey(platformId, input.repositoryFullName, input.number, revision ?? String(Date.now())),
             });
             return { jobId: job.id, created };
         });
+    }
+
+    /** The issue's revision on its platform, or null when the platform (or GitHub) cannot say right now. */
+    private async issueRevision(platformId: string, repositoryFullName: string, number: number): Promise<string | null> {
+        try {
+            const { plugin, ctx } = await this.platform(platformId);
+            return (await plugin.operations?.issueRevision?.(ctx, repositoryFullName, number))?.updatedAt ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    /** One triage job per selected issue, in the order they were selected; a revision already triaged is skipped. */
+    @Implement(codeHostContract.bulkTriageIssues)
+    bulkTriageIssues() {
+        return implement(codeHostContract.bulkTriageIssues).handler(async ({ input }) => {
+            const platformId = input.platform ?? (await this.registry.defaultPlatformId());
+            const results: Array<{ number: number; jobId: string | null; created: boolean; skipped: boolean; reason: string | null }> = [];
+            for (const item of bulkTriageOrder(input.issues)) {
+                try {
+                    const revision = item.updatedAt ?? (await this.issueRevision(platformId, input.repositoryFullName, item.number));
+                    if (!revision) {
+                        results.push({ number: item.number, jobId: null, created: false, skipped: true, reason: 'its current revision could not be read' });
+                        continue;
+                    }
+                    const title = item.title?.trim() || `issue #${item.number}`;
+                    const { job, created } = await this.jobs.createJob({
+                        repositoryFullName: input.repositoryFullName,
+                        sourcePlugin: platformId,
+                        codePlugin: platformId,
+                        issueNumber: item.number,
+                        issueTitle: title,
+                        issueUrl: item.url ?? null,
+                        prompt: renderTriagePrompt({ repositoryFullName: input.repositoryFullName, number: item.number, title, url: item.url ?? null }),
+                        trigger: 'manual',
+                        triggerActor: actorLabel(),
+                        role: 'issue_triage',
+                        targetType: 'issue',
+                        idempotencyKey: triageRevisionKey(platformId, input.repositoryFullName, item.number, revision),
+                    });
+                    results.push({
+                        number: item.number,
+                        jobId: job.id,
+                        created,
+                        skipped: !created,
+                        reason: created ? null : 'already triaged for this revision',
+                    });
+                } catch (error) {
+                    // Partial failure: the rest of the selection still runs, and this issue says why it did not.
+                    results.push({ number: item.number, jobId: null, created: false, skipped: false, reason: error instanceof Error ? error.message : String(error) });
+                }
+            }
+            return { results };
+        });
+    }
+
+    /** Parsed triage blocks of succeeded triage jobs: the newest per issue, ready to be applied in one click. */
+    @Implement(codeHostContract.triageSuggestions)
+    triageSuggestions() {
+        return implement(codeHostContract.triageSuggestions).handler(async ({ input }) => {
+            if (!input.repositoryFullName) return null;
+            const { jobs } = await this.jobs.list({ repositoryFullName: input.repositoryFullName, limit: Math.min(Math.max(1, input.limit), 200), sortBy: 'updatedAt', sortOrder: 'desc' });
+            const suggestions: Array<{ number: number; jobId: string; priority: 'P0' | 'P1' | 'P2' | 'P3'; labels: string[]; assignee: string | null; rationale: string; resultAt: string }> = [];
+            const seen = new Set<number>();
+            for (const job of jobs) {
+                if (job.role !== 'issue_triage' || job.state !== 'SUCCEEDED' || !job.issueNumber || seen.has(job.issueNumber)) continue;
+                const parsed = parseTriageBlock(job.resultSummary);
+                if (!parsed) continue;
+                seen.add(job.issueNumber);
+                suggestions.push({ number: job.issueNumber, jobId: job.id, ...parsed, resultAt: job.updatedAt.toISOString() });
+                if (suggestions.length >= input.limit) break;
+            }
+            return { suggestions };
+        });
+    }
+
+    /** One-click review: a code_reviewer job for this pull request, deduplicated per repository, PR and head commit. */
+    @Implement(codeHostContract.reviewPullRequestNow)
+    reviewPullRequestNow() {
+        return implement(codeHostContract.reviewPullRequestNow).handler(async ({ input }) => {
+            const platformId = input.platform ?? (await this.registry.defaultPlatformId());
+            const title = input.title?.trim() || `pull request #${input.number}`;
+            const headSha = await this.pullRequestHeadSha(platformId, input.repositoryFullName, input.number);
+            if (!headSha) throw new BadRequestException('Could not read the head commit of this pull request; check that the platform is connected and the pull request exists');
+            const { job, created } = await this.jobs.createJob({
+                repositoryFullName: input.repositoryFullName,
+                sourcePlugin: platformId,
+                codePlugin: platformId,
+                issueNumber: input.number,
+                issueTitle: `Review pull request #${input.number}${input.title?.trim() ? `: ${title}` : ''}`,
+                issueUrl: input.url ?? null,
+                trigger: 'manual',
+                triggerActor: actorLabel(),
+                role: 'code_reviewer',
+                targetType: 'pull_request',
+                target: { type: 'pull_request', number: input.number },
+                // One review per head commit: a new push is a new change and starts one.
+                idempotencyKey: `review_now:${platformId}:${input.repositoryFullName}:${input.number}:${headSha}`,
+            });
+            return { jobId: job.id, created };
+        });
+    }
+
+    private async pullRequestHeadSha(platformId: string, repositoryFullName: string, number: number): Promise<string | null> {
+        const { plugin } = await this.platform(platformId);
+        const gateway = plugin.codeHost?.gateway;
+        if (gateway?.insight) {
+            const detail = await gateway.insight.getPullRequest({ repository: repositoryFullName, number }).catch(() => null);
+            if (detail?.headSha) return detail.headSha;
+        }
+        if (gateway?.review?.diff) {
+            const diff = await gateway.review.diff(repositoryFullName, number).catch(() => null);
+            return diff?.headSha ?? null;
+        }
+        return null;
     }
 
     @Implement(codeHostContract.applyIssueTriage)

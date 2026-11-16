@@ -16,7 +16,7 @@ import type { HostStatus } from './types';
 import { GithubProjects } from './github-projects';
 import { GithubReviewers } from './github-reviewers';
 import { GithubReviewThreads } from './github-review-threads';
-import { GithubTriageWork } from './github-work';
+import { GithubPullRequests, GithubTriageWork } from './github-work';
 
 /** Jobs and steps of one run: loaded lazily, only once the row is expanded. */
 function RunJobs({ repository, runId }: { repository: string; runId: number }) {
@@ -541,6 +541,7 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                             <p className="text-xs text-muted-foreground">Assigning, closing and setting a milestone need the App&apos;s issues-write permission; merging needs pull-requests-write. A refusal from GitHub (conflicts, failing checks) is reported.</p>
                         </section>
                         <GithubProjects repository={repository} />
+                        <GithubPullRequests repository={repository} />
                         <GithubTriageWork repository={repository} />
                         <GithubReviewThreads repository={repository} />
                         <GithubReviewers repository={repository} />

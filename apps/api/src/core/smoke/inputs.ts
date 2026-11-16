@@ -78,6 +78,7 @@ export const SAMPLES: Record<string, SampleRule> = {
     'codeHost.assignableUsers': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'codeHost.milestones': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'codeHost.triageWorkItems': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
+    'codeHost.triageSuggestions': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'codeHost.projectFields': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'codeHost.reviewThreads': {
         from: ['codeHost.repositories', 'codeHost.pullRequestReviews'],

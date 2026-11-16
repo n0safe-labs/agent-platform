@@ -20,7 +20,9 @@ import { CapabilitiesService } from './capabilities.service';
 import { parseReviewCommand } from '../utils/review-command';
 import { CiFollowUpService } from './ci-followup.service';
 import { CiInvestigationService } from './ci-investigation.service';
+import { decideAutoTriage, renderTriagePrompt, triageRevisionKey } from '../utils/ci-followup';
 import { isAgentBranch } from '../utils/ci-followup';
+import { SettingsService } from '@/modules/settings/settings.service';
 
 export type DeliveryOutcome =
     | { status: 'created'; jobId: string; duplicate: boolean; role: AgentRole }
@@ -86,6 +88,7 @@ export class AgentTriggerService {
         @Optional() private readonly capabilities?: CapabilitiesService,
         @Optional() private readonly ciFollowUp?: CiFollowUpService,
         @Optional() private readonly ciInvestigation?: CiInvestigationService,
+        @Optional() private readonly settings?: SettingsService,
     ) {}
 
     /** The bot as the platform the event came from sees it (null before it exists or when the platform is disabled). */
@@ -194,6 +197,87 @@ export class AgentTriggerService {
         }
     }
 
+    /**
+     * Automatic triage of newly opened or edited issues: opt-in per project (`github.autoTriage`), bounded per repository
+     * per rolling day, deduplicated by issue revision. Never throws: a webhook must not fail because of it.
+     */
+    private async autoTriage(
+        event: Extract<HostEvent, { type: 'work' }>,
+        source: string,
+        bot: BotIdentity | null,
+    ): Promise<{ jobId: string; created: boolean } | { reason: string } | null> {
+        const { trigger, work } = event;
+        if (trigger.event !== 'issues' || (trigger.action !== 'opened' && trigger.action !== 'edited')) return null;
+        if (!this.settings) return null;
+        const projectKey = `${source}:${work.scope}`;
+        try {
+            const enabled = (await this.settings.getValue<boolean>('github.autoTriage', projectKey).catch(() => false)) === true;
+            if (!enabled) return { reason: 'automatic triage is off for this project' };
+            const requiredLabels = ((await this.settings.getValue<string[]>('github.autoTriageLabels', projectKey).catch(() => [])) ?? []).filter((label) => typeof label === 'string' && label.length > 0);
+            const configured = Number(await this.settings.getValue<number>('github.autoTriageMaxPerDay', projectKey).catch(() => 10));
+            const maxPerDay = Math.min(50, Math.max(1, Number.isFinite(configured) ? Math.trunc(configured) : 10));
+
+            // The revision and author come from the host: the delivery only carries the sender, not who opened the issue.
+            const revision = await this.registry
+                .platform(source)
+                .then(({ plugin, ctx }) => plugin.operations?.issueRevision?.(ctx, work.scope, work.number) ?? null)
+                .catch(() => null);
+            const logins = new Set(
+                [bot?.botLogin, bot?.speakerLogin, ...(bot?.mentionHandles ?? [])]
+                    .filter((login): login is string => typeof login === 'string' && login.length > 0)
+                    .map((login) => login.toLowerCase()),
+            );
+            const author = revision?.author ?? null;
+            const botAuthor = Boolean(author && (author.endsWith('[bot]') || logins.has(author.toLowerCase())));
+            const key = revision ? triageRevisionKey(source, work.scope, work.number, revision.updatedAt) : null;
+            const alreadyTriaged = key ? Boolean(await this.jobsRepository.findByIdempotencyKey(key)) : false;
+
+            const decision = decideAutoTriage({
+                enabled,
+                action: trigger.action,
+                isPullRequest: revision?.isPullRequest ?? false,
+                botAuthor,
+                labels: work.labels ?? [],
+                requiredLabels,
+                revision: revision?.updatedAt ?? null,
+                alreadyTriaged,
+                today: await this.countAutoTriages(source, work.scope),
+                maxPerDay,
+            });
+            if (decision.action === 'skip') return { reason: `automatic triage skipped: ${decision.reason}` };
+
+            const title = work.title ?? `issue #${work.number}`;
+            const { job, created } = await this.jobs.createJob({
+                repositoryFullName: work.scope,
+                sourcePlugin: source,
+                sourceScope: work.scope,
+                codePlugin: source,
+                issueNumber: work.number,
+                issueTitle: title,
+                issueUrl: work.url ?? null,
+                prompt: renderTriagePrompt({ repositoryFullName: work.scope, number: work.number, title, url: work.url ?? null }),
+                trigger: 'manual',
+                // Marks the job as automatic: the daily cap counts this actor, and people's manual triages never do.
+                triggerActor: 'auto-triage',
+                role: 'issue_triage',
+                targetType: 'issue',
+                idempotencyKey: triageRevisionKey(source, work.scope, work.number, decision.revision),
+            });
+            return { jobId: job.id, created };
+        } catch (error) {
+            this.logger.warn(`Automatic triage for ${source}:${work.scope}#${work.number} failed: ${sanitizeError(error)}`);
+            return { reason: `automatic triage failed: ${sanitizeError(error)}` };
+        }
+    }
+
+    /** Automatic triages this repository started in the rolling day (the actor marks them; manual triages never count). */
+    private async countAutoTriages(source: string, scope: string, now: number = Date.now()): Promise<number> {
+        // ponytail: the repository has no role-filtered count yet; a bounded recent page is enough for a per-day cap.
+        const { jobs } = await this.jobsRepository.list({ repositoryFullName: scope, limit: 200 });
+        const since = now - 24 * 3600 * 1000;
+        return jobs.filter((job) => job.sourcePlugin === source && job.role === 'issue_triage' && job.triggerActor === 'auto-triage' && job.createdAt.getTime() >= since).length;
+    }
+
     /** The rest of the pipeline, kept apart so a throw can be written to the ledger before it reaches the caller. */
     private async process(
         event: HostEvent,
@@ -253,9 +337,20 @@ export class AgentTriggerService {
             }
         }
 
+        // Automatic triage of a new or edited issue is independent of the conversation triggers: it starts one read-only
+        // job when nothing explicit starts work, or records why not.
+        let autoReason: string | null = null;
+        if (decision.decision !== 'create') {
+            const auto = await this.autoTriage(event, source, bot);
+            if (auto && 'jobId' in auto) {
+                return await settle({ status: 'created', jobId: auto.jobId, duplicate: !auto.created, role: 'issue_triage' });
+            }
+            autoReason = auto && 'reason' in auto ? auto.reason : null;
+        }
+
         if (decision.decision !== 'create') {
             this.logger.log(`Delivery ${event.deliveryId} ${decision.decision}: ${decision.reason}`);
-            return await settle({ status: decision.decision === 'ignore' ? 'ignored' : 'rejected', reason: decision.reason });
+            return await settle({ status: decision.decision === 'ignore' ? 'ignored' : 'rejected', reason: autoReason ?? decision.reason });
         }
 
         // A reply is not a mention: `followReplies` already allowed it, so no trigger allow-list applies (the other rules do).

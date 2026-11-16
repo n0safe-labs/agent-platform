@@ -147,3 +147,76 @@ export function renderGaveUpComment(input: { botName: string; max: number; faili
     const list = input.failing.length ? input.failing.slice(0, MAX_CHECKS).map(checkLine).join('\n') : `- the checks${input.runUrl ? ` (${input.runUrl})` : ''}`;
     return `${input.botName} stopped after ${input.max} follow-up ${input.max === 1 ? 'round' : 'rounds'}: these checks still fail and need a person.\n\n${list}`;
 }
+
+// ---------------------------------------------------------------- issue triage
+
+/** What a triage job is told to answer. The block is strict so it can be parsed and applied in one click. */
+export function renderTriagePrompt(input: { repositoryFullName: string; number: number; title: string; url?: string | null }): string {
+    return [
+        `Triage issue #${input.number} "${input.title}" in ${input.repositoryFullName}${input.url ? ` (${input.url})` : ''}.`,
+        "Read the issue, its comments and the repository's labels and assignable people, then decide how it should be handled.",
+        'Answer with exactly one block in this shape, and nothing else in it:',
+        '<triage>',
+        'priority: P0 | P1 | P2 | P3',
+        'labels: comma, separated, labels',
+        'assignee: one GitHub login, or none',
+        'rationale: one or two sentences',
+        '</triage>',
+        'Do not modify the repository.',
+    ].join('\n');
+}
+
+/** One key per issue revision: an issue whose revision was already triaged (by any path) is never triaged twice. */
+export function triageRevisionKey(platform: string, repositoryFullName: string, number: number, revision: string): string {
+    return `triage:${platform}:${repositoryFullName}:${number}:${revision}`;
+}
+
+/** The selection in the order it was made, with one entry per issue (a repeated number is dropped, keeping the first). */
+export function bulkTriageOrder<T extends { number: number }>(issues: readonly T[]): T[] {
+    const seen = new Set<number>();
+    return issues.filter((issue) => {
+        if (seen.has(issue.number)) return false;
+        seen.add(issue.number);
+        return true;
+    });
+}
+
+export type AutoTriageSkipCode = 'not_issue' | 'not_opened_or_edited' | 'disabled' | 'bot_author' | 'labels' | 'no_revision' | 'already_triaged' | 'daily_cap';
+
+export type AutoTriageDecision = { action: 'start'; revision: string } | { action: 'skip'; code: AutoTriageSkipCode; reason: string };
+
+export interface AutoTriageGateInput {
+    /** The project setting `github.autoTriage`. */
+    enabled: boolean;
+    action: string;
+    isPullRequest: boolean;
+    /** The issue author is the bot itself (its App login or a connected speaking account). */
+    botAuthor: boolean;
+    labels: readonly string[];
+    /** When non-empty, the issue must carry at least one of these labels. */
+    requiredLabels: readonly string[];
+    /** The issue's current revision, read from the host. Null when it could not be read. */
+    revision: string | null;
+    /** A triage job already exists for this exact revision. */
+    alreadyTriaged: boolean;
+    /** Automatic triage jobs this repository started in the rolling day. */
+    today: number;
+    maxPerDay: number;
+}
+
+/** Whether a newly opened or edited issue deserves one automatic triage. Off by default, bounded per repository per day. */
+export function decideAutoTriage(input: AutoTriageGateInput): AutoTriageDecision {
+    const skip = (code: AutoTriageSkipCode, reason: string): AutoTriageDecision => ({ action: 'skip', code, reason });
+    if (input.isPullRequest) return skip('not_issue', 'it is a pull request, not an issue');
+    if (input.action !== 'opened' && input.action !== 'edited') return skip('not_opened_or_edited', `it was ${input.action || 'changed'}, not opened or edited`);
+    if (!input.enabled) return skip('disabled', 'automatic triage is off for this project');
+    if (input.botAuthor) return skip('bot_author', 'the issue was authored by the bot');
+    if (input.requiredLabels.length && !input.labels.some((label) => input.requiredLabels.includes(label))) {
+        return skip('labels', `it carries none of the labels (${input.requiredLabels.join(', ')})`);
+    }
+    if (!input.revision) return skip('no_revision', 'its current revision could not be read');
+    if (input.alreadyTriaged) return skip('already_triaged', `revision ${input.revision} was already triaged`);
+    if (input.today >= input.maxPerDay) return skip('daily_cap', `already started ${input.today} of ${input.maxPerDay} automatic triages today`);
+    return { action: 'start', revision: input.revision };
+}
+

@@ -312,6 +312,62 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
         .route({ method: 'POST', path: '/issues/triage', summary: 'Start an issue_triage job for one issue' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.number().int().positive(), title: z.string().max(300).optional(), url: z.string().url().optional() }))
         .output(z.object({ jobId: z.string(), created: z.boolean() })),
+    bulkTriageIssues: oc
+        .route({ method: 'POST', path: '/issues/triage/bulk', summary: 'Start one issue_triage job per selected issue, in order, skipping a revision already triaged' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                issues: z
+                    .array(
+                        z.object({
+                            number: z.number().int().positive(),
+                            title: z.string().max(300).optional(),
+                            url: z.string().url().optional(),
+                            /** The issue revision the person saw; the same revision is only ever triaged once. */
+                            updatedAt: z.string().max(40).optional(),
+                        }),
+                    )
+                    .min(1)
+                    .max(20),
+            }),
+        )
+        .output(
+            z.object({
+                results: z.array(
+                    z.object({
+                        number: z.number(),
+                        jobId: z.string().nullable(),
+                        created: z.boolean(),
+                        skipped: z.boolean(),
+                        reason: z.string().nullable(),
+                    }),
+                ),
+            }),
+        ),
+    triageSuggestions: oc
+        .route({ method: 'GET', path: '/issues/triage/suggestions', summary: 'Parsed triage blocks of succeeded triage jobs, newest per issue' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), limit: z.coerce.number().int().min(1).max(50).default(30) }))
+        .output(
+            z
+                .object({
+                    suggestions: z.array(
+                        z.object({
+                            number: z.number(),
+                            jobId: z.string(),
+                            priority: z.enum(['P0', 'P1', 'P2', 'P3']),
+                            labels: z.array(z.string()),
+                            assignee: z.string().nullable(),
+                            rationale: z.string(),
+                            resultAt: z.string(),
+                        }),
+                    ),
+                })
+                .nullable(),
+        ),
+    reviewPullRequestNow: oc
+        .route({ method: 'POST', path: '/pull-requests/review-now', summary: 'Start a code_reviewer job for one pull request (deduplicated per head commit)' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.number().int().positive(), title: z.string().max(300).optional(), url: z.string().url().optional() }))
+        .output(z.object({ jobId: z.string(), created: z.boolean() })),
     applyIssueTriage: oc
         .route({ method: 'POST', path: '/issues/triage/apply', summary: 'Apply triage: labels, assignee and a priority label (each action reports its own result)' })
         .input(

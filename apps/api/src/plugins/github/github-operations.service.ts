@@ -284,6 +284,18 @@ export class GithubOperationsService implements PlatformOperations {
             }));
     }
 
+    /** The issue's current revision and author, for deduplicating automatic triage by revision. */
+    async issueRevision(_ctx: unknown, repositoryFullName: string, number: number): Promise<{ updatedAt: string; author: string | null; isPullRequest: boolean } | null> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        try {
+            const response = await octokit.rest.issues.get({ owner, repo, issue_number: number });
+            return { updatedAt: response.data.updated_at, author: response.data.user?.login ?? null, isPullRequest: Boolean(response.data.pull_request) };
+        } catch (error) {
+            if ((error as { status?: number }).status === 404) return null;
+            throw error;
+        }
+    }
+
     /** Open issues ranked by text overlap with the given title/body. No embeddings: plain token overlap. */
     async findDuplicateIssues(
         _ctx: unknown,

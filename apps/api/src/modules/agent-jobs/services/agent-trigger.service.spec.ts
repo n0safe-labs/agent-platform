@@ -13,9 +13,10 @@ function createService() {
     const apps = { findCurrent: vi.fn().mockResolvedValue(null) };
     const platformEvents = { emit: vi.fn() };
     const projectPolicies = { list: vi.fn().mockResolvedValue([]) };
-    const jobsRepository = { countCreatedSince: vi.fn().mockResolvedValue(0), latestForItem: vi.fn().mockResolvedValue(null) };
+    const jobsRepository = { countCreatedSince: vi.fn().mockResolvedValue(0), latestForItem: vi.fn().mockResolvedValue(null), findByIdempotencyKey: vi.fn().mockResolvedValue(null), list: vi.fn().mockResolvedValue({ jobs: [], total: 0 }) };
     const projectsOfItem = vi.fn().mockResolvedValue([]);
-    const plugin = { getBot: async () => { const app = await apps.findCurrent(); return app ? botIdentity(app) : null; } };
+    const issueRevision = vi.fn().mockResolvedValue({ updatedAt: '2026-01-01T00:00:00Z', author: 'octocat', isPullRequest: false });
+    const plugin = { getBot: async () => { const app = await apps.findCurrent(); return app ? botIdentity(app) : null; }, operations: { issueRevision } };
     // Bots of platforms other than GitHub (a test registers one to simulate, say, Jira).
     const otherBots: Record<string, unknown> = {};
     const pluginFor = (id: string) => (id === 'github' ? plugin : { getBot: async () => otherBots[id] ?? null });
@@ -31,7 +32,8 @@ function createService() {
     const rules = { list: vi.fn().mockResolvedValue([]) };
     const policies = new PolicyService(configsRepository as never, projectPolicies as never, jobsRepository as never, registry as never, bindings as never, rules as never);
     const followUp = { refused: vi.fn() };
-    const raw = new AgentTriggerService(configsRepository as never, deliveries as never, jobs as never, registry as never, platformEvents as never, policies, followUp as never, jobsRepository as never, access as never);
+    const settings = { getValue: vi.fn(async (key: string): Promise<unknown> => (key === 'github.autoTriage' ? false : key === 'github.autoTriageMaxPerDay' ? 10 : [])) };
+    const raw = new AgentTriggerService(configsRepository as never, deliveries as never, jobs as never, registry as never, platformEvents as never, policies, followUp as never, jobsRepository as never, access as never, undefined, undefined, undefined, undefined, settings as never);
     // Tests speak in GitHub payloads; the plugin's parser turns them into the events the service really receives.
     const service = {
         handleDelivery: async (input: { deliveryId: string; event: string; payload: Record<string, unknown>; source?: string }) => {
@@ -40,7 +42,7 @@ function createService() {
         },
         handleHostEvent: (event: Parameters<typeof raw.handleHostEvent>[0], source = 'github') => raw.handleHostEvent(event, source),
     };
-    return { service, access, configsRepository, deliveries, jobs, apps, platformEvents, projectPolicies, jobsRepository, projectsOfItem, followUp, bindings, rules, otherBots, registry };
+    return { service, access, configsRepository, deliveries, jobs, apps, platformEvents, projectPolicies, jobsRepository, projectsOfItem, followUp, bindings, rules, otherBots, registry, settings, issueRevision };
 }
 
 const config = {
@@ -640,5 +642,84 @@ describe('commandText', () => {
         expect(commandText('/agent run', '/agent run')).toBeNull();
         expect(commandText('/agent runner is broken', '/agent run')).toBe(null);
         expect(commandText('hello', '/agent run')).toBeNull();
+    });
+});
+
+describe('automatic issue triage', () => {
+    const opened = () => ({
+        action: 'opened',
+        repository: { full_name: 'acme/app' },
+        issue: { number: 11, title: 'Crash on retry', html_url: 'https://github.com/acme/app/issues/11', labels: [], user: { login: 'octocat' } },
+        sender: { login: 'octocat' },
+    });
+
+    function autoContext(options: { enabled?: boolean; maxPerDay?: number; existing?: boolean; existingJobs?: unknown[]; author?: string } = {}) {
+        const ctx = createService();
+        ctx.deliveries.record.mockResolvedValue(true);
+        ctx.configsRepository.findByScope.mockResolvedValue(config);
+        ctx.jobs.createJob.mockResolvedValue({ job: { id: 'triage-1' }, created: true });
+        ctx.settings.getValue.mockImplementation(async (key: string) =>
+            key === 'github.autoTriage' ? (options.enabled ?? true) : key === 'github.autoTriageMaxPerDay' ? (options.maxPerDay ?? 10) : [],
+        );
+        ctx.jobsRepository.findByIdempotencyKey.mockResolvedValue(options.existing ? { id: 'old-triage' } : null);
+        ctx.jobsRepository.list.mockResolvedValue({ jobs: options.existingJobs ?? [], total: (options.existingJobs ?? []).length });
+        ctx.issueRevision.mockResolvedValue({ updatedAt: '2026-01-01T00:00:00Z', author: options.author ?? 'octocat', isPullRequest: false });
+        return ctx;
+    }
+
+    it('starts one triage job for a newly opened issue, keyed by its revision', async () => {
+        const { service, jobs } = autoContext();
+
+        const outcome = await service.handleDelivery({ deliveryId: 'auto-1', event: 'issues', payload: opened() });
+
+        expect(outcome).toMatchObject({ status: 'created', jobId: 'triage-1', role: 'issue_triage' });
+        expect(jobs.createJob).toHaveBeenCalledWith(
+            expect.objectContaining({
+                role: 'issue_triage',
+                triggerActor: 'auto-triage',
+                issueNumber: 11,
+                idempotencyKey: 'triage:github:acme/app:11:2026-01-01T00:00:00Z',
+                prompt: expect.stringContaining('<triage>'),
+            }),
+        );
+    });
+
+    it('does nothing when the project has not opted in', async () => {
+        const { service, jobs, issueRevision } = autoContext({ enabled: false });
+
+        const outcome = await service.handleDelivery({ deliveryId: 'auto-2', event: 'issues', payload: opened() });
+
+        expect(outcome).toMatchObject({ status: 'ignored' });
+        expect(jobs.createJob).not.toHaveBeenCalled();
+        expect(issueRevision).not.toHaveBeenCalled();
+    });
+
+    it('skips a revision that was already triaged and records why', async () => {
+        const { service, jobs, deliveries } = autoContext({ existing: true });
+
+        const outcome = await service.handleDelivery({ deliveryId: 'auto-3', event: 'issues', payload: opened() });
+
+        expect(outcome).toMatchObject({ status: 'ignored', reason: expect.stringContaining('already triaged') });
+        expect(jobs.createJob).not.toHaveBeenCalled();
+        expect(deliveries.settle).toHaveBeenCalledWith('auto-3', 'ignored', expect.stringContaining('already triaged'), null);
+    });
+
+    it('stops at the daily cap and records it', async () => {
+        const today = Array.from({ length: 10 }, () => ({ sourcePlugin: 'github', role: 'issue_triage', triggerActor: 'auto-triage', createdAt: new Date() }));
+        const { service, jobs } = autoContext({ maxPerDay: 10, existingJobs: today });
+
+        const outcome = await service.handleDelivery({ deliveryId: 'auto-4', event: 'issues', payload: opened() });
+
+        expect(outcome).toMatchObject({ status: 'ignored', reason: expect.stringContaining('10 of 10') });
+        expect(jobs.createJob).not.toHaveBeenCalled();
+    });
+
+    it('never triages an issue authored by the bot', async () => {
+        const { service, jobs } = autoContext({ author: 'atlas[bot]' });
+
+        const outcome = await service.handleDelivery({ deliveryId: 'auto-5', event: 'issues', payload: opened() });
+
+        expect(outcome).toMatchObject({ status: 'ignored', reason: expect.stringContaining('authored by the bot') });
+        expect(jobs.createJob).not.toHaveBeenCalled();
     });
 });

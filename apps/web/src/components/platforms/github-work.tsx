@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate } from '@tanstack/react-router';
-import { CopyIcon, ListTodoIcon, PlusIcon, SparklesIcon, TagIcon, UserPlusIcon } from 'lucide-react';
+import { Link, useNavigate } from '@tanstack/react-router';
+import { CopyIcon, GitPullRequestIcon, ListTodoIcon, PlayIcon, PlusIcon, SparklesIcon, TagIcon, UserPlusIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
@@ -14,8 +14,28 @@ import { relativeTime } from '@/lib/format';
 
 const PLATFORM = 'github';
 
+/** What a succeeded triage job suggested, parsed from its strict block. */
+type TriageSuggestion = { number: number; jobId: string; priority: 'P0' | 'P1' | 'P2' | 'P3'; labels: string[]; assignee: string | null; rationale: string; resultAt: string };
+type BulkTriageResult = { number: number; jobId: string | null; created: boolean; skipped: boolean; reason: string | null };
+
 /** An item's quick actions: one label, one assignee, or the whole triage decision (with a confirmation). */
-function TriageRow({ item, repository, labels, people }: { item: { number: number; title: string; url: string; author: string | null; labels: string[]; assignees: string[]; createdAt: string }; repository: string; labels: string[]; people: string[] }) {
+function TriageRow({
+    item,
+    repository,
+    labels,
+    people,
+    suggestion,
+    selected,
+    onToggle,
+}: {
+    item: { number: number; title: string; url: string; author: string | null; labels: string[]; assignees: string[]; createdAt: string };
+    repository: string;
+    labels: string[];
+    people: string[];
+    suggestion?: TriageSuggestion;
+    selected: boolean;
+    onToggle: (number: number, checked: boolean) => void;
+}) {
     const [label, setLabel] = useState('');
     const [assignee, setAssignee] = useState('');
     const [applying, setApplying] = useState(false);
@@ -24,6 +44,7 @@ function TriageRow({ item, repository, labels, people }: { item: { number: numbe
     const [triageAssignee, setTriageAssignee] = useState('');
     const [results, setResults] = useState<Array<{ action: string; target: string; ok: boolean; message: string | null }> | null>(null);
     const [duplicatesOpen, setDuplicatesOpen] = useState(false);
+    const [applyingSuggested, setApplyingSuggested] = useState(false);
     const queryClient = useQueryClient();
     const navigate = useNavigate();
     const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.codeHost.triageWorkItems.queryKey({ input: { platform: PLATFORM, repositoryFullName: repository } }) });
@@ -75,6 +96,12 @@ function TriageRow({ item, repository, labels, people }: { item: { number: numbe
     return (
         <li className="grid gap-2 rounded-md border px-2.5 py-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
+                <input
+                    type="checkbox"
+                    aria-label={`Select #${item.number} for bulk triage`}
+                    checked={selected}
+                    onChange={(event) => onToggle(item.number, event.target.checked)}
+                />
                 <Badge variant="outline" className="font-normal tabular-nums">#{item.number}</Badge>
                 <a href={item.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-medium underline-offset-4 hover:underline">{item.title}</a>
                 <span className="text-xs text-muted-foreground">{item.author ?? 'ghost'} · opened {relativeTime(item.createdAt)}</span>
@@ -95,6 +122,7 @@ function TriageRow({ item, repository, labels, people }: { item: { number: numbe
                 </select>
                 <Button size="xs" variant="outline" disabled={!label || labelAction.isPending} onClick={() => labelAction.mutate({ platform: PLATFORM, repositoryFullName: repository, issueNumber: item.number, label, action: 'add' })}><TagIcon />Add</Button>
                 <Button size="xs" disabled={startTriage.isPending} onClick={() => startTriage.mutate({ platform: PLATFORM, repositoryFullName: repository, number: item.number, title: item.title, ...(item.url ? { url: item.url } : {}) })}><SparklesIcon />Triage</Button>
+                {suggestion ? <Button size="xs" variant="secondary" onClick={() => setApplyingSuggested(true)}><SparklesIcon />Apply suggested triage…</Button> : null}
                 <Button size="xs" variant="outline" onClick={() => { setApplying(true); setResults(null); setPriority(''); setPickedLabels([]); setTriageAssignee(''); }}>Apply triage…</Button>
                 <Button size="xs" variant="ghost" onClick={() => { setDuplicatesOpen(true); findDuplicates.mutate({ platform: PLATFORM, repositoryFullName: repository, title: item.title, number: item.number, limit: 5 }); }}><CopyIcon />Duplicates…</Button>
             </div>
@@ -163,6 +191,43 @@ function TriageRow({ item, repository, labels, people }: { item: { number: numbe
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+            <Dialog open={applyingSuggested} onOpenChange={setApplyingSuggested}>
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Apply the suggested triage to #{item.number}?</DialogTitle>
+                        <DialogDescription>{suggestion?.rationale ?? 'The triage job suggested a priority, labels and an assignee.'}</DialogDescription>
+                    </DialogHeader>
+                    {suggestion ? (
+                        <ul className="grid gap-1 text-xs">
+                            <li><span className="text-muted-foreground">Priority:</span> {suggestion.priority}</li>
+                            <li><span className="text-muted-foreground">Labels:</span> {suggestion.labels.length ? suggestion.labels.join(', ') : 'none'}</li>
+                            <li><span className="text-muted-foreground">Assignee:</span> {suggestion.assignee ?? 'none'}</li>
+                            <li className="text-muted-foreground">Suggested by job {suggestion.jobId.slice(0, 8)} · {relativeTime(suggestion.resultAt)}. Applying needs the App&apos;s issues-write permission; a label missing on the repository is refused per action.</li>
+                        </ul>
+                    ) : null}
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setApplyingSuggested(false)}>Cancel</Button>
+                        <LoadingButton
+                            loading={applyTriage.isPending}
+                            disabled={!suggestion}
+                            onClick={() => {
+                                if (!suggestion) return;
+                                setApplyingSuggested(false);
+                                applyTriage.mutate({
+                                    platform: PLATFORM,
+                                    repositoryFullName: repository,
+                                    number: item.number,
+                                    labels: suggestion.labels,
+                                    priorityLabel: suggestion.priority,
+                                    ...(suggestion.assignee ? { assignee: suggestion.assignee } : {}),
+                                });
+                            }}
+                        >
+                            Apply triage
+                        </LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
             <Dialog open={duplicatesOpen} onOpenChange={setDuplicatesOpen}>
                 <DialogContent className="sm:max-w-lg">
                     <DialogHeader>
@@ -198,6 +263,9 @@ export function GithubTriageWork({ repository }: { repository: string }) {
     const [assignee, setAssignee] = useState('');
     const [milestone, setMilestone] = useState('');
     const [created, setCreated] = useState<{ number: number; url: string } | null>(null);
+    const [selected, setSelected] = useState<number[]>([]);
+    const [bulkOpen, setBulkOpen] = useState(false);
+    const [bulkResults, setBulkResults] = useState<BulkTriageResult[] | null>(null);
     const queryClient = useQueryClient();
     const items = useQuery({
         ...orpc.codeHost.triageWorkItems.queryOptions({ input: { platform: PLATFORM, repositoryFullName: repository } }),
@@ -215,6 +283,12 @@ export function GithubTriageWork({ repository }: { repository: string }) {
         ...orpc.codeHost.assignableUsers.queryOptions({ input: { platform: PLATFORM, repositoryFullName: repository } }),
         enabled: Boolean(repository),
         staleTime: 300_000,
+        retry: false,
+    });
+    const suggestions = useQuery({
+        ...orpc.codeHost.triageSuggestions.queryOptions({ input: { platform: PLATFORM, repositoryFullName: repository } }),
+        enabled: Boolean(repository),
+        staleTime: 30_000,
         retry: false,
     });
     const milestones = useQuery({
@@ -243,19 +317,103 @@ export function GithubTriageWork({ repository }: { repository: string }) {
     );
     const labelOptions = labels.data?.labels ?? [];
     const people = (assignable.data?.users ?? []).map((user) => user.login);
+    const suggestionByIssue = new Map((suggestions.data?.suggestions ?? []).map((entry) => [entry.number, entry]));
+    const toggleSelected = (number: number, checked: boolean) => setSelected((current) => (checked ? [...current, number] : current.filter((value) => value !== number)));
+    const selectedItems = (items.data?.items ?? []).filter((item) => selected.includes(item.number));
+    const bulkTriage = useMutation(
+        orpc.codeHost.bulkTriageIssues.mutationOptions({
+            onSuccess: (result) => {
+                setBulkResults(result.results);
+                const started = result.results.filter((entry) => entry.created).length;
+                const skipped = result.results.filter((entry) => entry.skipped).length;
+                const failed = result.results.filter((entry) => !entry.created && !entry.skipped).length;
+                if (failed) toast.error(`${started} started, ${skipped} skipped, ${failed} failed`);
+                else toast.success(`${started} started${skipped ? `, ${skipped} already triaged` : ''}`);
+                setSelected([]);
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.triageSuggestions.queryKey({ input: { platform: PLATFORM, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
     return (
         <section className="grid gap-2 lg:col-span-2">
             <div className="flex items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ListTodoIcon className="size-3.5" />Triage work items</h3>
-                <Button size="xs" variant="outline" onClick={() => { setComposing(true); setCreated(null); }}><PlusIcon />New issue</Button>
+                <div className="flex items-center gap-1.5">
+                    {items.data?.items.length ? (
+                        <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => setSelected(selected.length === items.data!.items.length ? [] : items.data!.items.map((item) => item.number))}
+                        >
+                            {selected.length === items.data.items.length ? 'Clear selection' : 'Select all'}
+                        </Button>
+                    ) : null}
+                    <Button size="xs" disabled={!selected.length} onClick={() => { setBulkResults(null); setBulkOpen(true); }}><SparklesIcon />Triage selected ({selected.length})…</Button>
+                    <Button size="xs" variant="outline" onClick={() => { setComposing(true); setCreated(null); }}><PlusIcon />New issue</Button>
+                </div>
             </div>
             {items.isLoading ? <Skeleton className="h-24" /> : items.isError ? <Notice tone="warn" title="Could not read the open issues">{items.error.message}</Notice> : !items.data ? <p className="text-sm text-muted-foreground">This platform does not expose a triage list.</p> : items.data.items.length ? (
                 <ul className="grid gap-1.5">
-                    {items.data.items.map((item) => <TriageRow key={item.number} item={item} repository={repository} labels={labelOptions} people={people} />)}
+                    {items.data.items.map((item) => (
+                        <TriageRow
+                            key={item.number}
+                            item={item}
+                            repository={repository}
+                            labels={labelOptions}
+                            people={people}
+                            suggestion={suggestionByIssue.get(item.number)}
+                            selected={selected.includes(item.number)}
+                            onToggle={toggleSelected}
+                        />
+                    ))}
                 </ul>
             ) : <p className="text-sm text-muted-foreground">No open issue.</p>}
             <p className="text-xs text-muted-foreground">Triage starts a read-only issue_triage job; applying a triage needs the App&apos;s issues-write permission, and a label missing on the repository is refused per action.</p>
             {labels.isError ? <Notice tone="warn" title="Could not list the repository labels">{labels.error.message}</Notice> : null}
+            {suggestions.isError ? <Notice tone="warn" title="Could not read the triage suggestions">{suggestions.error.message}</Notice> : null}
+            <Dialog open={bulkOpen} onOpenChange={setBulkOpen}>
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Triage {selectedItems.length} issue{selectedItems.length === 1 ? '' : 's'}?</DialogTitle>
+                        <DialogDescription>
+                            One read-only issue_triage job per issue, started one after another. An issue whose current revision was already triaged is skipped.
+                        </DialogDescription>
+                    </DialogHeader>
+                    <ul className="grid max-h-56 gap-1 overflow-auto text-xs">
+                        {selectedItems.map((item) => <li key={item.number} className="truncate">#{item.number} {item.title}</li>)}
+                    </ul>
+                    {bulkResults ? (
+                        <ul className="grid max-h-56 gap-1 overflow-auto text-xs">
+                            {bulkResults.map((entry) => (
+                                <li key={entry.number} className="flex flex-wrap items-center gap-2">
+                                    <Badge variant={entry.created ? 'secondary' : entry.skipped ? 'outline' : 'destructive'} className="font-normal">
+                                        {entry.created ? 'started' : entry.skipped ? 'skipped' : 'failed'}
+                                    </Badge>
+                                    <span className="min-w-0 flex-1 truncate">#{entry.number}{entry.reason ? ` · ${entry.reason}` : ''}</span>
+                                    {entry.jobId ? <Link to="/jobs/$jobId" params={{ jobId: entry.jobId }} className="underline underline-offset-4">Open job</Link> : null}
+                                </li>
+                            ))}
+                        </ul>
+                    ) : null}
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setBulkOpen(false)}>Close</Button>
+                        <LoadingButton
+                            loading={bulkTriage.isPending}
+                            disabled={!selectedItems.length}
+                            onClick={() =>
+                                bulkTriage.mutate({
+                                    platform: PLATFORM,
+                                    repositoryFullName: repository,
+                                    issues: selectedItems.map((item) => ({ number: item.number, title: item.title, url: item.url, updatedAt: item.updatedAt })),
+                                })
+                            }
+                        >
+                            Start {selectedItems.length} triage job{selectedItems.length === 1 ? '' : 's'}
+                        </LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
             <Dialog open={composing} onOpenChange={setComposing}>
                 <DialogContent className="sm:max-w-lg">
                     <DialogHeader>
@@ -312,6 +470,50 @@ export function GithubTriageWork({ repository }: { repository: string }) {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
+        </section>
+    );
+}
+
+/** Open pull requests, each with one click to start a code_reviewer job for its current head commit. */
+export function GithubPullRequests({ repository }: { repository: string }) {
+    const navigate = useNavigate();
+    const pulls = useQuery({
+        ...orpc.codeHost.workItems.queryOptions({ input: { platform: PLATFORM, repositoryFullName: repository, kind: 'pull_request' } }),
+        enabled: Boolean(repository),
+        staleTime: 30_000,
+        retry: false,
+    });
+    const startReview = useMutation(
+        orpc.codeHost.reviewPullRequestNow.mutationOptions({
+            onSuccess: (result) => {
+                toast.success(result.created ? 'Review job started' : 'This head commit already has a review job');
+                void navigate({ to: '/jobs/$jobId', params: { jobId: result.jobId } });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    return (
+        <section className="grid gap-2 lg:col-span-2">
+            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitPullRequestIcon className="size-3.5" />Pull requests</h3>
+            {pulls.isLoading ? <Skeleton className="h-16" /> : pulls.isError ? <Notice tone="warn" title="Could not read the open pull requests">{pulls.error.message}</Notice> : !pulls.data ? <p className="text-sm text-muted-foreground">This platform does not expose a pull request list.</p> : pulls.data.items.length ? (
+                <ul className="grid gap-1.5">
+                    {pulls.data.items.map((pull) => (
+                        <li key={pull.number} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+                            <Badge variant="outline" className="font-normal tabular-nums">#{pull.number}</Badge>
+                            <a href={pull.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-medium underline-offset-4 hover:underline">{pull.title}</a>
+                            <span className="text-xs text-muted-foreground">{pull.author ?? 'ghost'} · {relativeTime(pull.updatedAt)}</span>
+                            <Button
+                                size="xs"
+                                disabled={startReview.isPending}
+                                onClick={() => startReview.mutate({ platform: PLATFORM, repositoryFullName: repository, number: pull.number, title: pull.title, ...(pull.url ? { url: pull.url } : {}) })}
+                            >
+                                <PlayIcon />Review now
+                            </Button>
+                        </li>
+                    ))}
+                </ul>
+            ) : <p className="text-sm text-muted-foreground">No open pull request.</p>}
+            <p className="text-xs text-muted-foreground">Review now starts a read-only code_reviewer job, deduplicated per repository, pull request and head commit: a new push starts one new review.</p>
         </section>
     );
 }

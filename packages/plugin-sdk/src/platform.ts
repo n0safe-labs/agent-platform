@@ -623,6 +623,11 @@ export interface PlatformOperations {
     listPullRequestReviews?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformPullRequestReview[]>;
     /** Add or remove one label on an issue or pull request. Needs the host's issues-write permission. */
     setIssueLabel?(ctx: PluginContext, repositoryFullName: string, issueNumber: number, label: string, action: 'add' | 'remove'): Promise<void>;
+    /**
+     * The item's current revision (its `updatedAt`), who authored it and whether it is a pull request. Automatic work
+     * (like issue auto-triage) reads this to deduplicate by revision instead of starting twice. Null when it is gone.
+     */
+    issueRevision?(ctx: PluginContext, repositoryFullName: string, number: number): Promise<{ updatedAt: string; author: string | null; isPullRequest: boolean } | null>;
     /** Merge a pull request. Throws with the host's own reason (conflicts, failing checks) when it refuses. */
     mergePullRequest?(ctx: PluginContext, repositoryFullName: string, number: number, input: { method: 'merge' | 'squash' | 'rebase'; title?: string | null; message?: string | null }): Promise<void>;
     /** Close or reopen an issue or pull request. */
