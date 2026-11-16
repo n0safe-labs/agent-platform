@@ -147,7 +147,7 @@ export function toggleAll(ids: string[], shown: string[]): string[] {
 type CsvValue = string | number | null | undefined;
 
 /** Quote when needed, and defuse spreadsheet formulas (`=cmd|...`) that a title could smuggle in. */
-function csvCell(value: CsvValue): string {
+export function csvCell(value: CsvValue): string {
     if (value === null || value === undefined) return '';
     const text = /^[=+\-@\t\r]/.test(String(value)) ? `'${value}` : String(value);
     return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
