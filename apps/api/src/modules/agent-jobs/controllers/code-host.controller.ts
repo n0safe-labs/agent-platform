@@ -190,6 +190,45 @@ export class CodeHostController {
         });
     }
 
+    @Implement(codeHostContract.reviewThreads)
+    reviewThreads() {
+        return implement(codeHostContract.reviewThreads).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listReviewThreads) return null;
+            return { threads: await plugin.operations.listReviewThreads(ctx, input.repositoryFullName, input.number) };
+        });
+    }
+
+    @Implement(codeHostContract.replyReviewThread)
+    replyReviewThread() {
+        return implement(codeHostContract.replyReviewThread).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.replyToReviewThread) throw new BadRequestException(`${plugin.manifest.name} cannot reply in review threads`);
+            try {
+                const reply = await plugin.operations.replyToReviewThread(ctx, input.repositoryFullName, input.threadId, input.body);
+                return { ok: true, message: null, url: reply.url };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), url: null };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.resolveReviewThread)
+    resolveReviewThread() {
+        return implement(codeHostContract.resolveReviewThread).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.setReviewThreadResolved) throw new BadRequestException(`${plugin.manifest.name} cannot resolve review threads`);
+            try {
+                await plugin.operations.setReviewThreadResolved(ctx, input.repositoryFullName, input.threadId, input.resolved);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
     @Implement(codeHostContract.issueLabel)
     issueLabel() {
         return implement(codeHostContract.issueLabel).handler(async ({ input }) => {
@@ -366,12 +405,64 @@ export class CodeHostController {
         });
     }
 
+    @Implement(codeHostContract.duplicateIssues)
+    duplicateIssues() {
+        return implement(codeHostContract.duplicateIssues).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.findDuplicateIssues) throw new BadRequestException(`${plugin.manifest.name} cannot compare issues`);
+            return {
+                issues: await plugin.operations.findDuplicateIssues(ctx, input.repositoryFullName, {
+                    title: input.title,
+                    ...(input.body !== undefined ? { body: input.body } : {}),
+                    ...(input.number !== undefined ? { number: input.number } : {}),
+                    limit: input.limit,
+                }),
+            };
+        });
+    }
+
     @Implement(codeHostContract.projectFields)
     projectFields() {
         return implement(codeHostContract.projectFields).handler(async ({ input }) => {
             const { plugin, ctx } = await this.platform(input.platform);
             if (!plugin.operations?.listProjectFields) return null;
-            return await plugin.operations.listProjectFields(ctx, input.repositoryFullName);
+            return await plugin.operations.listProjectFields(ctx, input.repositoryFullName, { after: input.after ?? null });
+        });
+    }
+
+    @Implement(codeHostContract.setProjectItemField)
+    setProjectItemField() {
+        return implement(codeHostContract.setProjectItemField).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.setProjectItemFieldValue) throw new BadRequestException(`${plugin.manifest.name} cannot change board fields from here`);
+            try {
+                await plugin.operations.setProjectItemFieldValue(ctx, input.repositoryFullName, {
+                    number: input.number,
+                    kind: input.kind,
+                    projectId: input.projectId,
+                    fieldId: input.fieldId,
+                    value: input.value,
+                });
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.bulkMoveProjectItems)
+    bulkMoveProjectItems() {
+        return implement(codeHostContract.bulkMoveProjectItems).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.bulkSetProjectItemFieldValue) throw new BadRequestException(`${plugin.manifest.name} cannot change board fields from here`);
+            const results = await plugin.operations.bulkSetProjectItemFieldValue(ctx, input.repositoryFullName, {
+                items: input.items,
+                projectId: input.projectId,
+                fieldId: input.fieldId,
+                value: input.value,
+            });
+            return { results };
         });
     }
 
@@ -414,6 +505,33 @@ export class CodeHostController {
         });
     }
 
+    @Implement(codeHostContract.codeOwners)
+    codeOwners() {
+        return implement(codeHostContract.codeOwners).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.suggestCodeOwners) return null;
+            return await plugin.operations.suggestCodeOwners(ctx, input.repositoryFullName, {
+                ...(input.ref ? { ref: input.ref } : {}),
+                ...(input.number ? { number: input.number } : {}),
+            });
+        });
+    }
+
+    @Implement(codeHostContract.requestReviewers)
+    requestReviewers() {
+        return implement(codeHostContract.requestReviewers).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.requestPullRequestReviewers) throw new BadRequestException(`${plugin.manifest.name} cannot request reviewers from here`);
+            try {
+                const result = await plugin.operations.requestPullRequestReviewers(ctx, input.repositoryFullName, input.number, [...new Set(input.logins)]);
+                return { ok: true, message: result.message, requested: result.requested };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), requested: [] };
+            }
+        });
+    }
+
     @Implement(codeHostContract.investigateRun)
     investigateRun() {
         return implement(codeHostContract.investigateRun).handler(async ({ input }) => {
@@ -447,6 +565,24 @@ export class CodeHostController {
             const { plugin, ctx } = await this.platform(input.platform);
             if (!plugin.operations?.listDiscussions) return null;
             return { discussions: await plugin.operations.listDiscussions(ctx, input.repositoryFullName) };
+        });
+    }
+
+    @Implement(codeHostContract.discussionTriage)
+    discussionTriage() {
+        return implement(codeHostContract.discussionTriage).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listDiscussionTriage) return null;
+            return { discussions: await plugin.operations.listDiscussionTriage(ctx, input.repositoryFullName, { olderThanDays: input.olderThanDays }) };
+        });
+    }
+
+    @Implement(codeHostContract.draftDiscussionReply)
+    draftDiscussionReply() {
+        return implement(codeHostContract.draftDiscussionReply).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.draftDiscussionReply) throw new BadRequestException(`${plugin.manifest.name} cannot draft discussion replies`);
+            return await plugin.operations.draftDiscussionReply(ctx, input.repositoryFullName, input.discussionNumber);
         });
     }
 
@@ -698,7 +834,7 @@ export class CodeHostController {
     @Implement(codeHostContract.deliveries)
     deliveriesList() {
         return implement(codeHostContract.deliveries).handler(async ({ input }) => {
-            const rows = await this.deliveries.recent({ sourcePlugin: input.platform, limit: input.limit });
+            const rows = await this.deliveries.recent({ sourcePlugin: input.platform, limit: input.limit, ...(input.outcome ? { outcome: input.outcome } : {}) });
             return {
                 deliveries: rows.map((row) => ({
                     deliveryId: row.deliveryId,
@@ -706,12 +842,27 @@ export class CodeHostController {
                     event: row.event,
                     action: row.action,
                     repositoryFullName: row.repositoryFullName,
-                    outcome: (row.outcome ?? null) as 'created' | 'ignored' | 'rejected' | 'refreshed' | null,
+                    outcome: (row.outcome ?? null) as 'created' | 'ignored' | 'rejected' | 'refreshed' | 'answered' | null,
                     reason: row.reason,
                     jobId: row.jobId,
                     receivedAt: row.receivedAt.toISOString(),
                 })),
             };
+        });
+    }
+
+    @Implement(codeHostContract.replayDelivery)
+    replayDelivery() {
+        return implement(codeHostContract.replayDelivery).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.replayWebhookDelivery) throw new BadRequestException(`${plugin.manifest.name} cannot replay deliveries`);
+            try {
+                const replay = await plugin.operations.replayWebhookDelivery(ctx, input.deliveryId);
+                return { ok: true, message: null, event: replay.event, action: replay.action, payloadSummary: replay.payloadSummary, events: replay.events };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), event: null, action: null, payloadSummary: null, events: [] };
+            }
         });
     }
 }

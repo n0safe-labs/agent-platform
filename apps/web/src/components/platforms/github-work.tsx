@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { ListTodoIcon, PlusIcon, SparklesIcon, TagIcon, UserPlusIcon } from 'lucide-react';
+import { CopyIcon, ListTodoIcon, PlusIcon, SparklesIcon, TagIcon, UserPlusIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
@@ -23,6 +23,7 @@ function TriageRow({ item, repository, labels, people }: { item: { number: numbe
     const [pickedLabels, setPickedLabels] = useState<string[]>([]);
     const [triageAssignee, setTriageAssignee] = useState('');
     const [results, setResults] = useState<Array<{ action: string; target: string; ok: boolean; message: string | null }> | null>(null);
+    const [duplicatesOpen, setDuplicatesOpen] = useState(false);
     const queryClient = useQueryClient();
     const navigate = useNavigate();
     const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.codeHost.triageWorkItems.queryKey({ input: { platform: PLATFORM, repositoryFullName: repository } }) });
@@ -66,6 +67,11 @@ function TriageRow({ item, repository, labels, people }: { item: { number: numbe
             onError: (error) => toast.error(error.message),
         }),
     );
+    const findDuplicates = useMutation(
+        orpc.codeHost.duplicateIssues.mutationOptions({
+            onError: (error) => toast.error(error.message),
+        }),
+    );
     return (
         <li className="grid gap-2 rounded-md border px-2.5 py-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
@@ -90,6 +96,7 @@ function TriageRow({ item, repository, labels, people }: { item: { number: numbe
                 <Button size="xs" variant="outline" disabled={!label || labelAction.isPending} onClick={() => labelAction.mutate({ platform: PLATFORM, repositoryFullName: repository, issueNumber: item.number, label, action: 'add' })}><TagIcon />Add</Button>
                 <Button size="xs" disabled={startTriage.isPending} onClick={() => startTriage.mutate({ platform: PLATFORM, repositoryFullName: repository, number: item.number, title: item.title, ...(item.url ? { url: item.url } : {}) })}><SparklesIcon />Triage</Button>
                 <Button size="xs" variant="outline" onClick={() => { setApplying(true); setResults(null); setPriority(''); setPickedLabels([]); setTriageAssignee(''); }}>Apply triage…</Button>
+                <Button size="xs" variant="ghost" onClick={() => { setDuplicatesOpen(true); findDuplicates.mutate({ platform: PLATFORM, repositoryFullName: repository, title: item.title, number: item.number, limit: 5 }); }}><CopyIcon />Duplicates…</Button>
             </div>
             <Dialog open={applying} onOpenChange={setApplying}>
                 <DialogContent className="sm:max-w-lg">
@@ -153,6 +160,28 @@ function TriageRow({ item, repository, labels, people }: { item: { number: numbe
                         >
                             Apply triage
                         </LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={duplicatesOpen} onOpenChange={setDuplicatesOpen}>
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Possible duplicates of #{item.number}</DialogTitle>
+                        <DialogDescription>Open issues whose title and body overlap this one. Token overlap only: review before closing anything.</DialogDescription>
+                    </DialogHeader>
+                    {findDuplicates.isPending ? <Skeleton className="h-16" /> : findDuplicates.data?.issues.length ? (
+                        <ul className="grid gap-1.5">
+                            {findDuplicates.data.issues.map((entry) => (
+                                <li key={entry.number} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                                    <Badge variant={entry.confidence === 'high' ? 'destructive' : entry.confidence === 'medium' ? 'secondary' : 'outline'} className="font-normal">{entry.confidence} {Math.round(entry.score * 100)}%</Badge>
+                                    <a href={entry.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate underline-offset-4 hover:underline">#{entry.number} {entry.title}</a>
+                                    {entry.sharedTerms.length ? <span className="text-xs text-muted-foreground">{entry.sharedTerms.slice(0, 4).join(', ')}</span> : null}
+                                </li>
+                            ))}
+                        </ul>
+                    ) : findDuplicates.data ? <p className="text-sm text-muted-foreground">No open issue overlaps this one.</p> : null}
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setDuplicatesOpen(false)}>Close</Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>

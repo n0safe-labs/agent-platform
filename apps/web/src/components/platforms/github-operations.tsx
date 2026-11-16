@@ -14,6 +14,8 @@ import { orpc } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
 import type { HostStatus } from './types';
 import { GithubProjects } from './github-projects';
+import { GithubReviewers } from './github-reviewers';
+import { GithubReviewThreads } from './github-review-threads';
 import { GithubTriageWork } from './github-work';
 
 /** Jobs and steps of one run: loaded lazily, only once the row is expanded. */
@@ -147,6 +149,21 @@ export function GithubOperations({ status }: { status: HostStatus }) {
         staleTime: 60_000,
         retry: false,
     });
+    const discussionTriage = useQuery({
+        ...orpc.codeHost.discussionTriage.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository, olderThanDays: 7 } }),
+        enabled: isGithub && Boolean(repository),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const draftReply = useMutation(
+        orpc.codeHost.draftDiscussionReply.mutationOptions({
+            onSuccess: (result, variables) => {
+                setReplyTarget({ number: variables.discussionNumber, title: discussions.data?.discussions.find((entry) => entry.number === variables.discussionNumber)?.title ?? `discussion #${variables.discussionNumber}` });
+                setReplyBody(result.draft);
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
     const categories = useQuery({
         ...orpc.codeHost.discussionCategories.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
         enabled: isGithub && composing && Boolean(repository),
@@ -525,11 +542,27 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                         </section>
                         <GithubProjects repository={repository} />
                         <GithubTriageWork repository={repository} />
+                        <GithubReviewThreads repository={repository} />
+                        <GithubReviewers repository={repository} />
                         <section className="grid gap-2 lg:col-span-2">
                             <div className="flex items-center justify-between gap-2">
                                 <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><MessageSquareIcon className="size-3.5" />Discussions</h3>
                                 <Button size="xs" variant="outline" onClick={() => setComposing(true)}><PlusIcon />New discussion</Button>
                             </div>
+                            {discussionTriage.data?.discussions.length ? (
+                                <div className="grid gap-1 rounded-md border border-dashed p-2">
+                                    <p className="text-xs font-medium text-muted-foreground">Needs attention (unanswered or old)</p>
+                                    <ul className="grid gap-1">
+                                        {discussionTriage.data.discussions.slice(0, 6).map((entry) => (
+                                            <li key={entry.number} className="flex flex-wrap items-center gap-2 text-xs">
+                                                <Badge variant={entry.answered ? 'outline' : 'secondary'} className="font-normal">{entry.answered ? `${entry.ageDays}d old` : `${entry.ageDays}d unanswered`}</Badge>
+                                                <a href={entry.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate underline-offset-4 hover:underline">{entry.isQuestion ? 'Q&A · ' : ''}{entry.title}</a>
+                                                <Button size="xs" variant="ghost" disabled={draftReply.isPending} onClick={() => draftReply.mutate({ platform: 'github', repositoryFullName: repository, discussionNumber: entry.number })}>Draft reply</Button>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            ) : null}
                             {discussions.isLoading ? <Skeleton className="h-12" /> : discussions.isError ? <Notice tone="warn" title="Could not read discussions">{discussions.error.message}</Notice> : !discussions.data ? <p className="text-sm text-muted-foreground">This platform has no discussions.</p> : discussions.data.discussions.length ? (
                                 <ul className="grid gap-1.5">
                                     {discussions.data.discussions.map((discussion) => (

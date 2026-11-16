@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { GithubOperationsService } from './github-operations.service';
+import { codeownersFor, GithubOperationsService, parseCodeowners, rankDuplicateIssues, tokensOf } from './github-operations.service';
 
 function setup(jobs: unknown[]) {
     const listJobsForWorkflowRun = vi.fn().mockResolvedValue({ data: { jobs } });
@@ -322,6 +322,7 @@ describe('GithubOperationsService.listProjectFields', () => {
         const graphql = vi.fn().mockResolvedValue({
             owner: {
                 projectsV2: {
+                    pageInfo: { hasNextPage: true, endCursor: 'CURSOR_1' },
                     nodes: [
                         {
                             id: 'P_1',
@@ -329,7 +330,7 @@ describe('GithubOperationsService.listProjectFields', () => {
                             url: 'https://github.com/orgs/acme/projects/1',
                             fields: {
                                 nodes: [
-                                    { __typename: 'ProjectV2SingleSelectField', id: 'F_status', name: 'Status', options: [{ id: 'O_todo', name: 'Todo' }, { id: 'O_done', name: 'Done' }] },
+                                    { __typename: 'ProjectV2SingleSelectField', id: 'F_status', name: 'Status', dataType: 'SINGLE_SELECT', options: [{ id: 'O_todo', name: 'Todo' }, { id: 'O_done', name: 'Done' }] },
                                     { __typename: 'ProjectV2Field', id: undefined, name: 'Notes' },
                                 ],
                             },
@@ -343,9 +344,10 @@ describe('GithubOperationsService.listProjectFields', () => {
         const result = await service.listProjectFields(undefined, 'acme/app');
 
         const [query, variables] = graphql.mock.calls[0]!;
-        expect(query).toContain('projectsV2(first: 20)');
+        expect(query).toContain('projectsV2(first: 20, after: $after)');
         expect(query).toContain('organization(login: $login)');
-        expect(variables).toEqual({ login: 'acme' });
+        expect(query).toContain('iterations');
+        expect(variables).toEqual({ login: 'acme', after: null });
         expect(result).toEqual({
             projects: [
                 {
@@ -353,10 +355,13 @@ describe('GithubOperationsService.listProjectFields', () => {
                     title: 'Roadmap',
                     url: 'https://github.com/orgs/acme/projects/1',
                     owner: 'acme',
-                    fields: [{ id: 'F_status', name: 'Status', options: [{ id: 'O_todo', name: 'Todo' }, { id: 'O_done', name: 'Done' }] }],
+                    fields: [
+                        { id: 'F_status', name: 'Status', type: 'single-select', options: [{ id: 'O_todo', name: 'Todo' }, { id: 'O_done', name: 'Done' }] },
+                    ],
                 },
             ],
             notes: [],
+            nextCursor: 'CURSOR_1',
         });
     });
 
@@ -386,8 +391,8 @@ describe('GithubOperationsService.moveProjectItem', () => {
         expect(itemVariables).toEqual({ owner: 'acme', name: 'app', number: 7 });
         const [mutation, mutationVariables] = graphql.mock.calls[1]!;
         expect(mutation).toContain('updateProjectV2ItemFieldValue');
-        expect(mutation).toContain('singleSelectOptionId');
-        expect(mutationVariables).toEqual({ projectId: 'P_1', itemId: 'PVTI_1', fieldId: 'F_status', optionId: 'O_done' });
+        expect(mutation).toContain('ProjectV2FieldValue');
+        expect(mutationVariables).toEqual({ projectId: 'P_1', itemId: 'PVTI_1', fieldId: 'F_status', value: { singleSelectOptionId: 'O_done' } });
     });
 
     it('reads a pull request when the kind says so, and refuses an item that is not on the board', async () => {
@@ -420,5 +425,131 @@ describe('GithubOperationsService.submitPullRequestReview', () => {
 
         await expect(service.submitPullRequestReview(undefined, 'acme/app', 12, { event: 'COMMENT', body: '   ' })).rejects.toThrow(/needs a comment body/);
         expect(createReview).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('rankDuplicateIssues', () => {
+    const candidate = (number: number, title: string, body = '') => ({ number, title, url: `https://github.com/acme/app/issues/${number}`, body, updatedAt: '2026-01-01T00:00:00Z' });
+
+    it('ranks a near-identical title first with high confidence and shared terms', () => {
+        const ranked = rankDuplicateIssues('Login fails after session refresh', 'The token is dropped on refresh', [
+            candidate(2, 'Unrelated database migration', ''),
+            candidate(3, 'Login fails when the session refreshes', 'The token is dropped after a refresh'),
+        ]);
+
+        expect(ranked.map((entry) => entry.number)).toEqual([3]);
+        expect(ranked[0]!.confidence).toBe('high');
+        expect(ranked[0]!.sharedTerms).toContain('refresh');
+    });
+
+    it('drops candidates with no meaningful overlap and ignores stop words', () => {
+        expect([...tokensOf('The issue is not a problem')]).toEqual([]);
+        expect(rankDuplicateIssues('Crash on save', '', [candidate(4, 'Add dark mode')])).toEqual([]);
+    });
+});
+
+describe('CODEOWNERS', () => {
+    const rules = parseCodeowners(`
+        # comment
+        * @fallback
+        /docs/ @docs-team @ada
+        *.ts @typescript
+    `);
+
+    it('parses rules and ignores comments', () => {
+        expect(rules).toEqual([
+            { pattern: '*', owners: ['@fallback'] },
+            { pattern: '/docs/', owners: ['@docs-team', '@ada'] },
+            { pattern: '*.ts', owners: ['@typescript'] },
+        ]);
+    });
+
+    it('lets the last matching rule win, like GitHub', () => {
+        expect(codeownersFor(['docs/setup.ts', 'src/a.ts', 'README.md'], rules)).toEqual(['@typescript', '@fallback']);
+    });
+});
+
+describe('GithubOperationsService.setProjectItemFieldValue', () => {
+    it('writes a text value with the generic field-value input', async () => {
+        const graphql = vi
+            .fn()
+            .mockResolvedValueOnce({ repository: { item: { projectItems: { nodes: [{ id: 'PVTI_1', project: { id: 'P_1' } }] } } } })
+            .mockResolvedValueOnce({ updateProjectV2ItemFieldValue: { projectV2Item: { id: 'PVTI_1' } } });
+        const service = setupGraphql(graphql);
+
+        await service.setProjectItemFieldValue(undefined, 'acme/app', { number: 7, kind: 'issue', projectId: 'P_1', fieldId: 'F_note', value: { text: 'hello' } });
+
+        const [mutation, variables] = graphql.mock.calls[1]!;
+        expect(mutation).toContain('ProjectV2FieldValue');
+        expect(variables).toEqual({ projectId: 'P_1', itemId: 'PVTI_1', fieldId: 'F_note', value: { text: 'hello' } });
+    });
+});
+
+describe('GithubOperationsService.listReviewThreads', () => {
+    it('maps threads with their comments, resolved state and code anchor', async () => {
+        const graphql = vi.fn().mockResolvedValue({
+            repository: {
+                pullRequest: {
+                    reviewThreads: {
+                        nodes: [
+                            {
+                                id: 'PRT_1',
+                                path: 'src/auth.ts',
+                                line: 42,
+                                isResolved: false,
+                                isOutdated: true,
+                                comments: { nodes: [{ id: 'C_1', databaseId: 9, body: 'Use <=', createdAt: '2026-01-01T00:00:00Z', url: 'https://github.com/x', author: { login: 'ada' } }] },
+                            },
+                        ],
+                    },
+                },
+            },
+        });
+        const service = setupGraphql(graphql);
+
+        const threads = await service.listReviewThreads(undefined, 'acme/app', 12);
+
+        expect(threads).toEqual([
+            {
+                id: 'PRT_1',
+                path: 'src/auth.ts',
+                line: 42,
+                resolved: false,
+                outdated: true,
+                comments: [{ id: 'C_1', databaseId: 9, author: 'ada', body: 'Use <=', createdAt: '2026-01-01T00:00:00Z', url: 'https://github.com/x' }],
+            },
+        ]);
+    });
+});
+
+describe('GithubOperationsService.replayWebhookDelivery', () => {
+    it('re-parses the stored payload and summarizes the resulting events', async () => {
+        const github = {
+            installationClient: vi.fn(),
+            webhookDelivery: vi.fn().mockResolvedValue({
+                event: 'issues',
+                action: 'opened',
+                deliveredAt: '2026-01-01T00:00:00Z',
+                payload: {
+                    action: 'opened',
+                    repository: { full_name: 'acme/app' },
+                    issue: { number: 7, title: 'Crash', html_url: 'https://github.com/acme/app/issues/7', body: 'It breaks', labels: [] },
+                    sender: { login: 'ada', type: 'User' },
+                },
+            }),
+        };
+        const repositories = { findByFullName: vi.fn() };
+        const service = new GithubOperationsService(github as never, repositories as never);
+        const replay = await service.replayWebhookDelivery(undefined, 'guid-1');
+
+        expect(github.webhookDelivery).toHaveBeenCalledWith('guid-1');
+        expect(replay.events).toEqual([{ type: 'work', summary: 'issues.opened on acme/app#7' }]);
+        expect(replay.notes[0]).toContain('no job is started');
+    });
+
+    it('fails clearly when GitHub no longer keeps the delivery', async () => {
+        const github = { installationClient: vi.fn(), webhookDelivery: vi.fn().mockResolvedValue(null) };
+        const service = new GithubOperationsService(github as never, { findByFullName: vi.fn() } as never);
+        await expect(service.replayWebhookDelivery(undefined, 'gone')).rejects.toThrow(/no longer keeps/);
     });
 });

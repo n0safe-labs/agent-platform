@@ -1,20 +1,34 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type {
+    HostEvent,
     PlatformAssignableUser,
     PlatformCheckRun,
+    PlatformCodeOwners,
+    PlatformDiscussionTriage,
+    PlatformDuplicateIssue,
     PlatformMilestone,
     PlatformOperations,
     PlatformOperationsOverview,
     PlatformProjectBoard,
+    PlatformProjectFieldValue,
     PlatformPullRequestReview,
+    PlatformReviewThread,
     PlatformTriageItem,
     PlatformTriageResult,
+    PlatformWebhookReplay,
     PlatformWorkflowJob,
 } from '@agent-platform/plugin-sdk';
 import { GitHubAppService } from './github-app.service';
 import { GithubRepositoriesRepository } from './github-apps.repository';
+import { BotService } from './bot.service';
+import { parseGithubWebhook } from './webhook-parser';
 
 const MAX = 8;
+
+/** Where a CODEOWNERS file can live, in GitHub's own precedence order. */
+const CODEOWNERS_PATHS = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'];
+
+const FIELD_TYPE: Record<string, string> = { TEXT: 'text', NUMBER: 'number', DATE: 'date', SINGLE_SELECT: 'single-select', ITERATION: 'iteration' };
 
 /** Read-only operational surfaces of one repository. Every optional surface fails independently and is reported. */
 @Injectable()
@@ -22,6 +36,7 @@ export class GithubOperationsService implements PlatformOperations {
     constructor(
         private readonly github: GitHubAppService,
         private readonly repositories: GithubRepositoriesRepository,
+        @Optional() private readonly botService?: BotService,
     ) {}
 
     private async clientFor(repositoryFullName: string) {
@@ -92,6 +107,78 @@ export class GithubOperationsService implements PlatformOperations {
             }),
         );
         return perPullRequest.flat();
+    }
+
+    async listReviewThreads(_ctx: unknown, repositoryFullName: string, number: number): Promise<PlatformReviewThread[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const data = await octokit.graphql<{
+            repository: {
+                pullRequest: {
+                    reviewThreads: {
+                        nodes: Array<{
+                            id: string;
+                            path: string;
+                            line: number | null;
+                            isResolved: boolean;
+                            isOutdated: boolean;
+                            comments: {
+                                nodes: Array<{ id: string; databaseId: number | null; body: string; createdAt: string | null; url: string | null; author: { login: string } | null }>;
+                            };
+                        }>;
+                    };
+                } | null;
+            } | null;
+        }>(
+            `query($owner: String!, $name: String!, $number: Int!) {
+                repository(owner: $owner, name: $name) {
+                    pullRequest(number: $number) {
+                        reviewThreads(first: 50) {
+                            nodes {
+                                id path line isResolved isOutdated
+                                comments(first: 50) {
+                                    nodes { id databaseId body createdAt url author { login } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }`,
+            { owner, name: repo, number },
+        );
+        return (data.repository?.pullRequest?.reviewThreads.nodes ?? []).map((thread) => ({
+            id: thread.id,
+            path: thread.path,
+            line: thread.line ?? null,
+            resolved: Boolean(thread.isResolved),
+            outdated: Boolean(thread.isOutdated),
+            comments: (thread.comments.nodes ?? []).map((comment) => ({
+                id: comment.id,
+                databaseId: comment.databaseId ?? null,
+                author: comment.author?.login ?? 'ghost',
+                body: comment.body ?? '',
+                createdAt: comment.createdAt ?? null,
+                url: comment.url ?? null,
+            })),
+        }));
+    }
+
+    async replyToReviewThread(_ctx: unknown, repositoryFullName: string, threadId: string, body: string): Promise<{ url: string | null }> {
+        const { octokit } = await this.clientFor(repositoryFullName);
+        const data = await octokit.graphql<{ addPullRequestReviewThreadReply: { comment: { url: string | null } | null } | null }>(
+            `mutation($threadId: ID!, $body: String!) {
+                addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) {
+                    comment { url }
+                }
+            }`,
+            { threadId, body },
+        );
+        return { url: data.addPullRequestReviewThreadReply?.comment?.url ?? null };
+    }
+
+    async setReviewThreadResolved(_ctx: unknown, repositoryFullName: string, threadId: string, resolved: boolean): Promise<void> {
+        const { octokit } = await this.clientFor(repositoryFullName);
+        const mutation = resolved ? 'resolveReviewThread' : 'unresolveReviewThread';
+        await octokit.graphql(`mutation($threadId: ID!) { ${mutation}(input: { threadId: $threadId }) { thread { id } } }`, { threadId });
     }
 
     async setIssueLabel(_ctx: unknown, repositoryFullName: string, issueNumber: number, label: string, action: 'add' | 'remove'): Promise<void> {
@@ -197,6 +284,31 @@ export class GithubOperationsService implements PlatformOperations {
             }));
     }
 
+    /** Open issues ranked by text overlap with the given title/body. No embeddings: plain token overlap. */
+    async findDuplicateIssues(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: { title: string; body?: string; number?: number; limit?: number },
+    ): Promise<PlatformDuplicateIssue[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        let body = input.body ?? '';
+        if (!body && input.number) {
+            const issue = await octokit.rest.issues.get({ owner, repo, issue_number: input.number }).catch(() => null);
+            body = issue?.data.body ?? '';
+        }
+        const response = await octokit.rest.issues.listForRepo({ owner, repo, state: 'open', sort: 'updated', direction: 'desc', per_page: 100 });
+        const candidates = response.data
+            .filter((issue) => !issue.pull_request && issue.number !== input.number)
+            .map((issue) => ({
+                number: issue.number,
+                title: issue.title,
+                url: issue.html_url,
+                body: issue.body ?? '',
+                updatedAt: issue.updated_at,
+            }));
+        return rankDuplicateIssues(input.title, body, candidates, input.limit ?? 5);
+    }
+
     /** Applies each part of the triage on its own: one refused label never hides the assignee's outcome. */
     async applyIssueTriage(
         _ctx: unknown,
@@ -229,8 +341,12 @@ export class GithubOperationsService implements PlatformOperations {
         return results;
     }
 
-    /** Projects (v2) of the repository owner, reduced to the single-select fields a board UI can move items between. */
-    async listProjectFields(_ctx: unknown, repositoryFullName: string): Promise<{ projects: PlatformProjectBoard[]; notes: string[] }> {
+    /** Projects (v2) of the repository owner, with every field kind a board UI can edit. `after` pages through boards. */
+    async listProjectFields(
+        _ctx: unknown,
+        repositoryFullName: string,
+        options: { after?: string | null } = {},
+    ): Promise<{ projects: PlatformProjectBoard[]; notes: string[]; nextCursor: string | null }> {
         const { octokit, repository } = await this.clientFor(repositoryFullName);
         const [owner] = repository.fullName.split('/');
         const installation = (await this.github.listInstallations()).find((entry) => entry.installationId === repository.installationId);
@@ -240,31 +356,44 @@ export class GithubOperationsService implements PlatformOperations {
             const data = await octokit.graphql<{
                 owner: {
                     projectsV2: {
+                        pageInfo: { hasNextPage: boolean; endCursor: string | null };
                         nodes: Array<{
                             id: string;
                             title: string;
                             url: string;
-                            fields: { nodes: Array<{ __typename?: string; id?: string; name?: string; options?: Array<{ id: string; name: string }> }> };
+                            fields: {
+                                nodes: Array<{
+                                    __typename?: string;
+                                    id?: string;
+                                    name?: string;
+                                    dataType?: string;
+                                    options?: Array<{ id: string; name: string }>;
+                                    configuration?: { iterations?: Array<{ id: string; title: string; startDate: string; duration: number }> } | null;
+                                }>;
+                            };
                         }>;
                     };
                 } | null;
             }>(
-                `query($login: String!) {
+                `query($login: String!, $after: String) {
                     owner: ${ownerKind}(login: $login) {
-                        projectsV2(first: 20) {
+                        projectsV2(first: 20, after: $after) {
+                            pageInfo { hasNextPage endCursor }
                             nodes {
                                 id title url
-                                fields(first: 20) {
+                                fields(first: 50) {
                                     nodes {
                                         __typename
-                                        ... on ProjectV2SingleSelectField { id name options { id name } }
+                                        ... on ProjectV2Field { id name dataType }
+                                        ... on ProjectV2SingleSelectField { id name dataType options { id name } }
+                                        ... on ProjectV2IterationField { id name dataType configuration { iterations { id title startDate duration } } }
                                     }
                                 }
                             }
                         }
                     }
                 }`,
-                { login: owner },
+                { login: owner, after: options.after ?? null },
             );
             const projects = (data.owner?.projectsV2.nodes ?? []).map((project) => ({
                 id: project.id,
@@ -272,28 +401,36 @@ export class GithubOperationsService implements PlatformOperations {
                 url: project.url,
                 owner: owner ?? '',
                 fields: (project.fields.nodes ?? [])
-                    .filter((field): field is { id: string; name: string; options: Array<{ id: string; name: string }> } => Boolean(field.id && field.name && field.options))
-                    .map((field) => ({ id: field.id, name: field.name, options: field.options })),
+                    .filter((field) => Boolean(field.id && field.name))
+                    .map((field) => ({
+                        id: field.id!,
+                        name: field.name!,
+                        type: FIELD_TYPE[field.dataType ?? ''] ?? (field.options ? 'single-select' : 'other'),
+                        options: field.options ?? [],
+                        ...(field.configuration?.iterations?.length ? { iterations: field.configuration.iterations } : {}),
+                    })),
             }));
             if (!projects.length) notes.push('No Projects (v2) board visible for this owner; the App needs the Projects permission.');
-            return { projects, notes };
+            const pageInfo = data.owner?.projectsV2.pageInfo;
+            return { projects, notes, nextCursor: pageInfo?.hasNextPage ? (pageInfo.endCursor ?? null) : null };
         } catch (error) {
             notes.push(`Projects: ${messageOf(error)}. Reading boards needs the App's Projects permission.`);
-            return { projects: [], notes };
+            return { projects: [], notes, nextCursor: null };
         }
     }
 
-    async moveProjectItem(
-        _ctx: unknown,
-        repositoryFullName: string,
-        input: { number: number; kind: 'issue' | 'pull_request'; projectId: string; fieldId: string; optionId: string },
-    ): Promise<void> {
-        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
-        const node = input.kind === 'pull_request' ? 'pullRequest' : 'issue';
+    /** The board item of one issue or pull request, which every field write needs. */
+    private async projectItemId(
+        octokit: { graphql: <T>(query: string, variables?: Record<string, unknown>) => Promise<T> },
+        owner: string,
+        repo: string,
+        number: number,
+        kind: 'issue' | 'pull_request',
+        projectId: string,
+    ): Promise<string> {
+        const node = kind === 'pull_request' ? 'pullRequest' : 'issue';
         const data = await octokit.graphql<{
-            repository: {
-                item: { projectItems: { nodes: Array<{ id: string; project: { id: string } | null }> } } | null;
-            } | null;
+            repository: { item: { projectItems: { nodes: Array<{ id: string; project: { id: string } | null }> } } | null } | null;
         }>(
             `query($owner: String!, $name: String!, $number: Int!) {
                 repository(owner: $owner, name: $name) {
@@ -302,18 +439,74 @@ export class GithubOperationsService implements PlatformOperations {
                     }
                 }
             }`,
-            { owner, name: repo, number: input.number },
+            { owner, name: repo, number },
         );
-        const item = (data.repository?.item?.projectItems.nodes ?? []).find((entry) => entry.project?.id === input.projectId);
-        if (!item) throw new Error(`#${input.number} is not on that project board; add it to the board first`);
+        const item = (data.repository?.item?.projectItems.nodes ?? []).find((entry) => entry.project?.id === projectId);
+        if (!item) throw new Error(`#${number} is not on that project board; add it to the board first`);
+        return item.id;
+    }
+
+    private async writeProjectField(
+        octokit: { graphql: <T>(query: string, variables?: Record<string, unknown>) => Promise<T> },
+        input: { projectId: string; itemId: string; fieldId: string; value: PlatformProjectFieldValue },
+    ): Promise<void> {
+        const value = 'optionId' in input.value
+            ? { singleSelectOptionId: input.value.optionId }
+            : 'iterationId' in input.value
+              ? { iterationId: input.value.iterationId }
+              : 'text' in input.value
+                ? { text: input.value.text }
+                : 'number' in input.value
+                  ? { number: input.value.number }
+                  : { date: input.value.date };
         await octokit.graphql(
-            `mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+            `mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $value: ProjectV2FieldValue!) {
                 updateProjectV2ItemFieldValue(
-                    input: { projectId: $projectId, itemId: $itemId, fieldId: $fieldId, value: { singleSelectOptionId: $optionId } }
+                    input: { projectId: $projectId, itemId: $itemId, fieldId: $fieldId, value: $value }
                 ) { projectV2Item { id } }
             }`,
-            { projectId: input.projectId, itemId: item.id, fieldId: input.fieldId, optionId: input.optionId },
+            { ...input, value },
         );
+    }
+
+    async moveProjectItem(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: { number: number; kind: 'issue' | 'pull_request'; projectId: string; fieldId: string; optionId: string },
+    ): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const itemId = await this.projectItemId(octokit, owner, repo, input.number, input.kind, input.projectId);
+        await this.writeProjectField(octokit, { projectId: input.projectId, itemId, fieldId: input.fieldId, value: { optionId: input.optionId } });
+    }
+
+    async setProjectItemFieldValue(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: { number: number; kind: 'issue' | 'pull_request'; projectId: string; fieldId: string; value: PlatformProjectFieldValue },
+    ): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const itemId = await this.projectItemId(octokit, owner, repo, input.number, input.kind, input.projectId);
+        await this.writeProjectField(octokit, { projectId: input.projectId, itemId, fieldId: input.fieldId, value: input.value });
+    }
+
+    /** Each item reports its own outcome: one item missing from the board never hides the others. */
+    async bulkSetProjectItemFieldValue(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: { items: Array<{ number: number; kind: 'issue' | 'pull_request' }>; projectId: string; fieldId: string; value: PlatformProjectFieldValue },
+    ): Promise<Array<{ number: number; ok: boolean; message: string | null }>> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const results: Array<{ number: number; ok: boolean; message: string | null }> = [];
+        for (const entry of input.items.slice(0, 20)) {
+            try {
+                const itemId = await this.projectItemId(octokit, owner, repo, entry.number, entry.kind, input.projectId);
+                await this.writeProjectField(octokit, { projectId: input.projectId, itemId, fieldId: input.fieldId, value: input.value });
+                results.push({ number: entry.number, ok: true, message: null });
+            } catch (error) {
+                results.push({ number: entry.number, ok: false, message: messageOf(error) });
+            }
+        }
+        return results;
     }
 
     async submitPullRequestReview(
@@ -333,6 +526,59 @@ export class GithubOperationsService implements PlatformOperations {
             ...(body ? { body } : {}),
         });
         return { state: response.data.state ?? null, url: response.data.html_url ?? null };
+    }
+
+    /** CODEOWNERS from one ref, applied to a pull request's changed files (first page) or to explicit paths. */
+    async suggestCodeOwners(_ctx: unknown, repositoryFullName: string, input: { number?: number; ref?: string; paths?: string[] }): Promise<PlatformCodeOwners> {
+        const { octokit, owner, repo, repository } = await this.clientFor(repositoryFullName);
+        let ref = input.ref?.trim() ?? '';
+        const notes: string[] = [];
+        let files = input.paths ?? [];
+        let truncated = false;
+        if (input.number) {
+            const pull = await octokit.rest.pulls.get({ owner, repo, pull_number: input.number }).catch(() => null);
+            if (!ref) ref = pull?.data.base.ref ?? '';
+            if (!files.length) {
+                const changed = await octokit.rest.pulls.listFiles({ owner, repo, pull_number: input.number, per_page: 100 });
+                files = changed.data.map((file) => file.filename);
+                truncated = changed.data.length === 100;
+                if (truncated) notes.push(`Only the first 100 changed files were read for #${input.number}.`);
+            }
+        }
+        ref = ref || repository.defaultBranch || 'main';
+        let text: string | null = null;
+        let source: string | null = null;
+        for (const path of CODEOWNERS_PATHS) {
+            try {
+                const response = await octokit.rest.repos.getContent({ owner, repo, path, ref });
+                const data = response.data;
+                if (!Array.isArray(data) && data.type === 'file' && 'content' in data && typeof data.content === 'string') {
+                    text = Buffer.from(data.content, 'base64').toString('utf8');
+                    source = path;
+                    break;
+                }
+            } catch (error) {
+                if ((error as { status?: number }).status !== 404) notes.push(`${path}: ${messageOf(error)}`);
+            }
+        }
+        if (!text) {
+            notes.push(`No CODEOWNERS file at ${ref} (looked at ${CODEOWNERS_PATHS.join(', ')}).`);
+            return { ref, source: null, missing: true, files, owners: [], rules: [], truncated, notes };
+        }
+        const rules = parseCodeowners(text);
+        const owners = files.length
+            ? codeownersFor(files, rules)
+            : [...new Set(rules.flatMap((rule) => rule.owners))];
+        const teams = owners.filter((entry) => entry.includes('/'));
+        if (teams.length) notes.push(`Teams (${teams.join(', ')}) cannot be requested through the API: ask for them on GitHub.`);
+        if (!owners.length && files.length) notes.push('No CODEOWNERS rule matches the changed files.');
+        return { ref, source, missing: false, files, owners, rules, truncated, notes };
+    }
+
+    async requestPullRequestReviewers(_ctx: unknown, repositoryFullName: string, number: number, logins: string[]): Promise<{ requested: string[]; message: string | null }> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.pulls.requestReviewers({ owner, repo, pull_number: number, reviewers: logins });
+        return { requested: (response.data.requested_reviewers ?? []).map((user: { login: string }) => user.login), message: null };
     }
 
     /** GitHub numbers issues and pull requests together, so `kind` changes nothing on this host. */
@@ -424,6 +670,98 @@ export class GithubOperationsService implements PlatformOperations {
         );
     }
 
+    /** Unanswered discussions, plus answered ones older than the threshold so an old thread can be revisited. */
+    async listDiscussionTriage(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: { limit?: number; olderThanDays?: number } = {},
+    ): Promise<PlatformDiscussionTriage[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const olderThanDays = Math.max(1, input.olderThanDays ?? 7);
+        const data = await octokit.graphql<{
+            repository: {
+                discussions: {
+                    nodes: Array<{
+                        number: number;
+                        title: string;
+                        url: string;
+                        createdAt: string;
+                        updatedAt: string;
+                        answerChosenAt: string | null;
+                        category: { name: string } | null;
+                        comments: { totalCount: number };
+                    }>;
+                };
+            } | null;
+        }>(
+            `query($owner: String!, $name: String!, $first: Int!) {
+                repository(owner: $owner, name: $name) {
+                    discussions(first: $first, orderBy: { field: UPDATED_AT, direction: ASC }) {
+                        nodes {
+                            number title url createdAt updatedAt answerChosenAt
+                            category { name }
+                            comments { totalCount }
+                        }
+                    }
+                }
+            }`,
+            { owner, name: repo, first: Math.min(50, Math.max(1, input.limit ?? 25)) },
+        );
+        const now = Date.now();
+        return (data.repository?.discussions.nodes ?? [])
+            .map((discussion) => {
+                const ageDays = Math.max(0, Math.floor((now - new Date(discussion.updatedAt).getTime()) / 86_400_000));
+                const answered = Boolean(discussion.answerChosenAt);
+                const category = discussion.category?.name ?? 'General';
+                return {
+                    number: discussion.number,
+                    title: discussion.title,
+                    url: discussion.url,
+                    category,
+                    comments: discussion.comments.totalCount,
+                    answered,
+                    isQuestion: /q&?a|question|help/i.test(category),
+                    createdAt: discussion.createdAt,
+                    updatedAt: discussion.updatedAt,
+                    ageDays,
+                };
+            })
+            .filter((discussion) => !discussion.answered || discussion.ageDays >= olderThanDays);
+    }
+
+    /** A plain starting point for a reply; the operator edits it before it is posted, so it never claims facts. */
+    async draftDiscussionReply(_ctx: unknown, repositoryFullName: string, discussionNumber: number): Promise<{ draft: string }> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const data = await octokit.graphql<{
+            repository: {
+                discussion: { title: string; category: { name: string } | null; author: { login: string } | null } | null;
+            } | null;
+        }>(
+            `query($owner: String!, $name: String!, $number: Int!) {
+                repository(owner: $owner, name: $name) {
+                    discussion(number: $number) { title category { name } author { login } }
+                }
+            }`,
+            { owner, name: repo, number: discussionNumber },
+        );
+        const discussion = data.repository?.discussion;
+        if (!discussion) throw new Error(`No discussion #${discussionNumber} in ${repositoryFullName}`);
+        const author = discussion.author?.login ? `Hi @${discussion.author.login} —` : 'Hi —';
+        const isQuestion = /q&?a|question|help/i.test(discussion.category?.name ?? '');
+        return {
+            draft: [
+                `${author} thanks for ${isQuestion ? 'the question' : 'opening this'} about “${discussion.title}”.`,
+                '',
+                isQuestion ? 'We have not answered this yet. To help us get there:' : 'A few details would help us act on this:',
+                '- what you expected, and what happened instead',
+                '- the version or commit you are on',
+                '- any error text or logs',
+                '',
+                'We will follow up here.',
+            ].join('\n'),
+        };
+    }
+
     async resolveSecretScanningAlert(_ctx: unknown, repositoryFullName: string, alertNumber: number, resolution: string): Promise<void> {
         const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
         await octokit.rest.secretScanning.updateAlert({ owner, repo, alert_number: alertNumber, state: 'resolved', resolution: resolution as 'false_positive' | 'wont_fix' | 'revoked' | 'used_in_tests' });
@@ -437,6 +775,30 @@ export class GithubOperationsService implements PlatformOperations {
     async dismissDependabotAlert(_ctx: unknown, repositoryFullName: string, alertNumber: number, reason: string): Promise<void> {
         const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
         await octokit.rest.dependabot.updateAlert({ owner, repo, alert_number: alertNumber, state: 'dismissed', dismissed_reason: reason as 'fix_started' | 'inaccurate' | 'no_bandwidth' | 'not_used' | 'tolerable_risk' });
+    }
+
+    /** Re-parse one delivery from GitHub's own App hook log. Diagnostic only: the ledger still deduplicates by id. */
+    async replayWebhookDelivery(_ctx: unknown, deliveryId: string): Promise<PlatformWebhookReplay> {
+        const delivery = await this.github.webhookDelivery(deliveryId);
+        if (!delivery) {
+            throw new Error('GitHub no longer keeps this delivery (it keeps 30 days), or it was refused before parsing');
+        }
+        const bot = await this.botService?.get().catch(() => null);
+        const events = parseGithubWebhook({
+            event: delivery.event,
+            deliveryId,
+            payload: delivery.payload,
+            botLogins: bot?.bot ? [bot.bot.botLogin, bot.bot.speakerLogin] : [],
+        });
+        return {
+            deliveryId,
+            event: delivery.event,
+            action: delivery.action,
+            deliveredAt: delivery.deliveredAt,
+            payloadSummary: summarizePayload(delivery.payload),
+            events: events.map(summarizeEvent),
+            notes: ['Re-parsed only: deliveries stay deduplicated by id, so no job is started.'],
+        };
     }
 
     async overview(_ctx: unknown, repositoryFullName: string): Promise<PlatformOperationsOverview> {
@@ -564,3 +926,143 @@ export class GithubOperationsService implements PlatformOperations {
 }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+// ---------------------------------------------------------------- duplicate issues
+
+const STOP_WORDS = new Set([
+    'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'has', 'not', 'are', 'was', 'were', 'but', 'you', 'your',
+    'when', 'what', 'why', 'how', 'can', 'cannot', 'does', 'did', 'use', 'using', 'into', 'out', 'all', 'any', 'its',
+    'our', 'their', 'they', 'them', 'there', 'then', 'than', 'would', 'could', 'should', 'about', 'after', 'before',
+    'issue', 'bug', 'error', 'problem', 'please', 'thanks',
+]);
+
+/** Meaningful lowercase words of a title/body, dropping markdown fences and stop words. */
+export function tokensOf(text: string): Set<string> {
+    return new Set(
+        text
+            .toLowerCase()
+            .replace(/```[\s\S]*?```/g, ' ')
+            .split(/[^a-z0-9_+#.-]+/)
+            .filter((token) => token.length > 2 && !STOP_WORDS.has(token)),
+    );
+}
+
+function jaccard(a: Set<string>, b: Set<string>): number {
+    if (!a.size || !b.size) return 0;
+    let shared = 0;
+    for (const token of a) if (b.has(token)) shared++;
+    return shared / (a.size + b.size - shared);
+}
+
+/**
+ * Rank open issues by token overlap with the text. Title overlap weighs more than body overlap; a candidate that
+ * contains every title word gets a boost. Pure, so the scoring is unit tested without GitHub.
+ */
+export function rankDuplicateIssues(
+    title: string,
+    body: string,
+    candidates: Array<{ number: number; title: string; url: string; body?: string; updatedAt: string }>,
+    limit = 5,
+): PlatformDuplicateIssue[] {
+    const sourceTitle = tokensOf(title);
+    const sourceAll = tokensOf(`${title}\n${body}`);
+    const scored = candidates
+        .map((candidate) => {
+            const candidateTitle = tokensOf(candidate.title);
+            const candidateAll = tokensOf(`${candidate.title}\n${candidate.body ?? ''}`);
+            let score = body ? 0.4 * jaccard(sourceTitle, candidateTitle) + 0.6 * jaccard(sourceAll, candidateAll) : jaccard(sourceTitle, candidateTitle);
+            if (sourceTitle.size && [...sourceTitle].every((token) => candidateTitle.has(token))) score = Math.min(1, score + 0.2);
+            const sharedTerms = [...sourceAll]
+                .filter((token) => candidateAll.has(token))
+                .sort((a, b) => b.length - a.length || a.localeCompare(b))
+                .slice(0, 6);
+            const confidence: PlatformDuplicateIssue['confidence'] = score >= 0.5 ? 'high' : score >= 0.3 ? 'medium' : 'low';
+            return { number: candidate.number, title: candidate.title, url: candidate.url, score: Math.round(score * 100) / 100, confidence, sharedTerms, updatedAt: candidate.updatedAt };
+        })
+        .filter((candidate) => candidate.score >= 0.15)
+        .sort((a, b) => b.score - a.score || a.number - b.number);
+    return scored.slice(0, limit);
+}
+
+// ---------------------------------------------------------------- CODEOWNERS
+
+/** Parse a CODEOWNERS file: comments and blank lines dropped, owners are the `@` entries. */
+export function parseCodeowners(text: string): Array<{ pattern: string; owners: string[] }> {
+    return text
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line && !line.startsWith('#'))
+        .map((line) => {
+            const [pattern, ...owners] = line.split(/\s+/);
+            return { pattern: pattern ?? '', owners: owners.filter((owner) => owner.startsWith('@')) };
+        })
+        .filter((rule) => rule.pattern && rule.owners.length);
+}
+
+function codeownersRegex(pattern: string): RegExp {
+    const rooted = pattern.startsWith('/');
+    let rest = rooted ? pattern.replace(/^\/+/, '') : pattern;
+    const directory = rest.endsWith('/');
+    rest = rest.replace(/\/+$/, '');
+    const hasSlash = rooted || rest.includes('/');
+    let out = '';
+    for (let index = 0; index < rest.length; index++) {
+        const char = rest[index]!;
+        if (char === '*') {
+            if (rest[index + 1] === '*') {
+                out += '.*';
+                index++;
+                if (rest[index + 1] === '/') index++;
+            } else {
+                out += '[^/]*';
+            }
+        } else if (char === '?') {
+            out += '[^/]';
+        } else {
+            out += char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+        }
+    }
+    return new RegExp(`^${hasSlash ? '' : '(?:.*/)?'}${out}${directory ? '(?:/.*)?' : ''}$`);
+}
+
+/** Owners of the matching files. Code owners follow GitHub's rule: the last matching pattern wins. */
+export function codeownersFor(files: string[], rules: Array<{ pattern: string; owners: string[] }>): string[] {
+    const compiled = rules.map((rule) => ({ regex: codeownersRegex(rule.pattern), owners: rule.owners }));
+    const owners: string[] = [];
+    for (const file of files) {
+        let matched: string[] | null = null;
+        for (const rule of compiled) if (rule.regex.test(file)) matched = rule.owners;
+        for (const owner of matched ?? []) if (!owners.includes(owner)) owners.push(owner);
+    }
+    return owners;
+}
+
+// ---------------------------------------------------------------- webhook replay summary
+
+function summarizePayload(payload: Record<string, unknown>): string {
+    const data = payload as {
+        repository?: { full_name?: string };
+        sender?: { login?: string };
+        issue?: { title?: string };
+        pull_request?: { title?: string };
+        discussion?: { title?: string };
+        workflow_run?: { name?: string; head_branch?: string };
+        check_suite?: { head_branch?: string };
+    };
+    const target = data.issue?.title ?? data.pull_request?.title ?? data.discussion?.title ?? data.workflow_run?.name ?? data.check_suite?.head_branch;
+    const parts = [data.repository?.full_name, target, data.sender?.login ? `by ${data.sender.login}` : null].filter((part): part is string => Boolean(part));
+    return parts.length ? parts.join(' · ') : 'No human-readable summary in the payload';
+}
+
+function summarizeEvent(event: HostEvent): { type: string; summary: string } {
+    switch (event.type) {
+        case 'work':
+            return { type: 'work', summary: `${event.trigger.event}${event.trigger.action ? `.${event.trigger.action}` : ''} on ${event.work.scope}#${event.work.number}` };
+        case 'ci_completed':
+            return { type: 'ci_completed', summary: `${event.repository} ${event.branch}: ${event.conclusion}` };
+        case 'directory-changed':
+            return { type: 'directory-changed', summary: event.reason };
+        default:
+            return { type: 'ignored', summary: event.reason };
+    }
+}

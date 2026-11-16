@@ -483,12 +483,20 @@ export interface PlatformTriageItem {
     updatedAt: string;
 }
 
-/** One single-select field of a Projects (v2) board, with the options an item can be moved between. */
+/** A field of a Projects (v2) board: single-select, free text, number, date or iteration. */
 export interface PlatformProjectField {
     id: string;
     name: string;
+    /** `single-select` | `text` | `number` | `date` | `iteration` | `other`. */
+    type: string;
+    /** Options of a single-select field. Empty for other kinds. */
     options: Array<{ id: string; name: string }>;
+    /** Iterations of an iteration field. */
+    iterations?: Array<{ id: string; title: string; startDate: string; duration: number }>;
 }
+
+/** The value written to one Projects (v2) field. Exactly one key is set, matching the field's type. */
+export type PlatformProjectFieldValue = { optionId: string } | { iterationId: string } | { text: string } | { number: number } | { date: string };
 
 /** A Projects (v2) board of the repository owner, reduced to what the board UI shows. */
 export interface PlatformProjectBoard {
@@ -497,6 +505,79 @@ export interface PlatformProjectBoard {
     url: string;
     owner: string;
     fields: PlatformProjectField[];
+}
+
+/** One comment inside a pull request review thread. */
+export interface PlatformReviewThreadComment {
+    id: string;
+    databaseId: number | null;
+    author: string;
+    body: string;
+    createdAt: string | null;
+    url: string | null;
+}
+
+/** One inline review thread of a pull request. */
+export interface PlatformReviewThread {
+    id: string;
+    path: string;
+    line: number | null;
+    resolved: boolean;
+    outdated: boolean;
+    comments: PlatformReviewThreadComment[];
+}
+
+/** A duplicate-issue suggestion scored by text overlap. */
+export interface PlatformDuplicateIssue {
+    number: number;
+    title: string;
+    url: string;
+    /** 0 to 1: token overlap of title and body. */
+    score: number;
+    confidence: 'high' | 'medium' | 'low';
+    sharedTerms: string[];
+    updatedAt: string;
+}
+
+/** CODEOWNERS rules read from a ref, with the owners of the files in question. */
+export interface PlatformCodeOwners {
+    ref: string;
+    /** File the rules came from; null when no CODEOWNERS file exists at that ref. */
+    source: string | null;
+    missing: boolean;
+    files: string[];
+    /** Owners of the matched files, deduplicated, in rule order. Teams keep their `org/team` form. */
+    owners: string[];
+    rules: Array<{ pattern: string; owners: string[] }>;
+    /** True when only the first page of changed files was read. */
+    truncated: boolean;
+    notes: string[];
+}
+
+/** A discussion that is unanswered or old, for triage. */
+export interface PlatformDiscussionTriage {
+    number: number;
+    title: string;
+    url: string;
+    category: string;
+    comments: number;
+    answered: boolean;
+    isQuestion: boolean;
+    createdAt: string;
+    updatedAt: string;
+    ageDays: number;
+}
+
+/** Outcome of re-parsing one stored webhook delivery. */
+export interface PlatformWebhookReplay {
+    deliveryId: string;
+    event: string;
+    action: string | null;
+    deliveredAt: string | null;
+    /** One line about what the payload carries (repository, title, sender). */
+    payloadSummary: string;
+    events: Array<{ type: string; summary: string }>;
+    notes: string[];
 }
 
 /** Outcome of one action of an applied triage (a label, the assignee, the priority). */
@@ -575,14 +656,52 @@ export interface PlatformOperations {
         number: number,
         input: { labels: string[]; assignee?: string | null; priorityLabel?: string | null },
     ): Promise<PlatformTriageResult[]>;
-    /** Projects (v2) of the repository owner with their single-select fields and options. Notes say what permission was missing. */
-    listProjectFields?(ctx: PluginContext, repositoryFullName: string): Promise<{ projects: PlatformProjectBoard[]; notes: string[] }>;
+    /** Projects (v2) of the repository owner with their fields and options. `after` pages through boards; notes say what permission was missing. */
+    listProjectFields?(ctx: PluginContext, repositoryFullName: string, options?: { after?: string | null }): Promise<{ projects: PlatformProjectBoard[]; notes: string[]; nextCursor: string | null }>;
     /** Move an issue or pull request to another option of a single-select field on a Projects (v2) board. */
     moveProjectItem?(
         ctx: PluginContext,
         repositoryFullName: string,
         input: { number: number; kind: TargetType; projectId: string; fieldId: string; optionId: string },
     ): Promise<void>;
+    /** Write any board field kind: single-select, text, number, date or iteration. */
+    setProjectItemFieldValue?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        input: { number: number; kind: TargetType; projectId: string; fieldId: string; value: PlatformProjectFieldValue },
+    ): Promise<void>;
+    /** Write the same field on several items (hosts bound the batch). Every item reports its own outcome. */
+    bulkSetProjectItemFieldValue?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        input: { items: Array<{ number: number; kind: TargetType }>; projectId: string; fieldId: string; value: PlatformProjectFieldValue },
+    ): Promise<Array<{ number: number; ok: boolean; message: string | null }>>;
+    /** Inline review threads of a pull request, with their comments. */
+    listReviewThreads?(ctx: PluginContext, repositoryFullName: string, number: number): Promise<PlatformReviewThread[]>;
+    /** Reply in one review thread as the bot. */
+    replyToReviewThread?(ctx: PluginContext, repositoryFullName: string, threadId: string, body: string): Promise<{ url: string | null }>;
+    /** Resolve or unresolve one review thread. */
+    setReviewThreadResolved?(ctx: PluginContext, repositoryFullName: string, threadId: string, resolved: boolean): Promise<void>;
+    /** Open issues whose title/body overlap the given text, best match first. */
+    findDuplicateIssues?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        input: { title: string; body?: string; number?: number; limit?: number },
+    ): Promise<PlatformDuplicateIssue[]>;
+    /** CODEOWNERS rules from a ref, applied to a pull request's changed files or to explicit paths. */
+    suggestCodeOwners?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        input: { number?: number; ref?: string; paths?: string[] },
+    ): Promise<PlatformCodeOwners>;
+    /** Request reviewers on a pull request. */
+    requestPullRequestReviewers?(ctx: PluginContext, repositoryFullName: string, number: number, logins: string[]): Promise<{ requested: string[]; message: string | null }>;
+    /** Discussions that are unanswered or older than a threshold, oldest first. */
+    listDiscussionTriage?(ctx: PluginContext, repositoryFullName: string, input?: { limit?: number; olderThanDays?: number }): Promise<PlatformDiscussionTriage[]>;
+    /** A starting point for a reply, to be edited before it is posted. */
+    draftDiscussionReply?(ctx: PluginContext, repositoryFullName: string, discussionNumber: number): Promise<{ draft: string }>;
+    /** Re-parse one stored webhook delivery, without starting a job (deliveries stay deduplicated by id). */
+    replayWebhookDelivery?(ctx: PluginContext, deliveryId: string): Promise<PlatformWebhookReplay>;
     /** Submit one review on a pull request (approve, request changes or comment). */
     submitPullRequestReview?(
         ctx: PluginContext,

@@ -206,6 +206,42 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
                 })
                 .nullable(),
         ),
+    reviewThreads: oc
+        .route({ method: 'GET', path: '/operations/review-threads', summary: 'Inline review threads of a pull request, with their comments' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.number().int().positive() }))
+        .output(
+            z
+                .object({
+                    threads: z.array(
+                        z.object({
+                            id: z.string(),
+                            path: z.string(),
+                            line: z.number().nullable(),
+                            resolved: z.boolean(),
+                            outdated: z.boolean(),
+                            comments: z.array(
+                                z.object({
+                                    id: z.string(),
+                                    databaseId: z.number().nullable(),
+                                    author: z.string(),
+                                    body: z.string(),
+                                    createdAt: z.string().nullable(),
+                                    url: z.string().nullable(),
+                                }),
+                            ),
+                        }),
+                    ),
+                })
+                .nullable(),
+        ),
+    replyReviewThread: oc
+        .route({ method: 'POST', path: '/operations/review-threads/reply', summary: 'Reply in one inline review thread as the bot' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), threadId: z.string().trim().min(1).max(300), body: z.string().trim().min(1).max(10_000) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable(), url: z.string().nullable() })),
+    resolveReviewThread: oc
+        .route({ method: 'POST', path: '/operations/review-threads/resolve', summary: 'Resolve or unresolve one inline review thread' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), threadId: z.string().trim().min(1).max(300), resolved: z.boolean() }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
     issueLabel: oc
         .route({ method: 'POST', path: '/operations/labels', summary: 'Add or remove one label on an issue or pull request' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), issueNumber: z.number().int().positive(), label: z.string().trim().min(1).max(200), action: z.enum(['add', 'remove']) }))
@@ -292,9 +328,68 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
                 results: z.array(z.object({ action: z.enum(['priority', 'label', 'assignee']), target: z.string(), ok: z.boolean(), message: z.string().nullable() })),
             }),
         ),
+    duplicateIssues: oc
+        .route({ method: 'POST', path: '/issues/duplicates', summary: 'Open issues whose title/body overlap the given text, best match first' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                title: z.string().trim().min(1).max(300),
+                body: z.string().max(20_000).optional(),
+                number: z.number().int().positive().optional(),
+                limit: z.number().int().min(1).max(20).default(5),
+            }),
+        )
+        .output(
+            z.object({
+                issues: z.array(
+                    z.object({
+                        number: z.number(),
+                        title: z.string(),
+                        url: z.string(),
+                        score: z.number(),
+                        confidence: z.enum(['high', 'medium', 'low']),
+                        sharedTerms: z.array(z.string()),
+                        updatedAt: z.string(),
+                    }),
+                ),
+            }),
+        ),
+    codeOwners: oc
+        .route({ method: 'GET', path: '/operations/codeowners', summary: 'CODEOWNERS rules from a ref, applied to a pull request or to explicit paths' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                ref: z.string().trim().min(1).max(300).optional(),
+                number: z.coerce.number().int().positive().optional(),
+            }),
+        )
+        .output(
+            z
+                .object({
+                    ref: z.string(),
+                    source: z.string().nullable(),
+                    missing: z.boolean(),
+                    files: z.array(z.string()),
+                    owners: z.array(z.string()),
+                    rules: z.array(z.object({ pattern: z.string(), owners: z.array(z.string()) })),
+                    truncated: z.boolean(),
+                    notes: z.array(z.string()),
+                })
+                .nullable(),
+        ),
+    requestReviewers: oc
+        .route({ method: 'POST', path: '/operations/request-reviewers', summary: 'Request reviewers on a pull request' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                number: z.number().int().positive(),
+                logins: z.array(z.string().trim().min(1).max(100)).min(1).max(10),
+            }),
+        )
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable(), requested: z.array(z.string()) })),
     projectFields: oc
-        .route({ method: 'GET', path: '/projects/fields', summary: 'Projects (v2) of a repository owner with their single-select fields and options' })
-        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
+        .route({ method: 'GET', path: '/projects/fields', summary: 'Projects (v2) boards with their fields; `after` pages through boards' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), after: z.string().max(300).optional() }))
         .output(
             z
                 .object({
@@ -304,10 +399,19 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
                             title: z.string(),
                             url: z.string(),
                             owner: z.string(),
-                            fields: z.array(z.object({ id: z.string(), name: z.string(), options: z.array(z.object({ id: z.string(), name: z.string() })) })),
+                            fields: z.array(
+                                z.object({
+                                    id: z.string(),
+                                    name: z.string(),
+                                    type: z.string(),
+                                    options: z.array(z.object({ id: z.string(), name: z.string() })),
+                                    iterations: z.array(z.object({ id: z.string(), title: z.string(), startDate: z.string(), duration: z.number() })).optional(),
+                                }),
+                            ),
                         }),
                     ),
                     notes: z.array(z.string()),
+                    nextCursor: z.string().nullable(),
                 })
                 .nullable(),
         ),
@@ -324,6 +428,43 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
             }),
         )
         .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    setProjectItemField: oc
+        .route({ method: 'POST', path: '/projects/field', summary: 'Write a text, number, date, iteration or single-select field on a board item' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                number: z.number().int().positive(),
+                kind: itemKindSchema,
+                projectId: z.string().trim().min(1).max(200),
+                fieldId: z.string().trim().min(1).max(200),
+                value: z.union([
+                    z.object({ optionId: z.string().trim().min(1).max(200) }),
+                    z.object({ iterationId: z.string().trim().min(1).max(200) }),
+                    z.object({ text: z.string().max(1000) }),
+                    z.object({ number: z.number() }),
+                    z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD') }),
+                ]),
+            }),
+        )
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    bulkMoveProjectItems: oc
+        .route({ method: 'POST', path: '/projects/bulk-move', summary: 'Write the same board field on several items (bounded batch)' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                items: z.array(z.object({ number: z.number().int().positive(), kind: itemKindSchema })).min(1).max(20),
+                projectId: z.string().trim().min(1).max(200),
+                fieldId: z.string().trim().min(1).max(200),
+                value: z.union([
+                    z.object({ optionId: z.string().trim().min(1).max(200) }),
+                    z.object({ iterationId: z.string().trim().min(1).max(200) }),
+                    z.object({ text: z.string().max(1000) }),
+                    z.object({ number: z.number() }),
+                    z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD') }),
+                ]),
+            }),
+        )
+        .output(z.object({ results: z.array(z.object({ number: z.number(), ok: z.boolean(), message: z.string().nullable() })) })),
     submitPullRequestReview: oc
         .route({ method: 'POST', path: '/operations/pull-request/review', summary: 'Approve, request changes on or comment on a pull request' })
         .input(
@@ -367,6 +508,33 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
         .route({ method: 'POST', path: '/discussions/create', summary: 'Start a repository discussion as the bot' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), categoryId: z.string().min(1).max(200), title: z.string().trim().min(3).max(300), body: z.string().trim().min(1).max(20_000) }))
         .output(z.object({ ok: z.boolean(), message: z.string().nullable(), url: z.string().nullable() })),
+    discussionTriage: oc
+        .route({ method: 'GET', path: '/discussions/triage', summary: 'Unanswered or old discussions, oldest first' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), olderThanDays: z.coerce.number().int().min(1).max(365).default(7) }))
+        .output(
+            z
+                .object({
+                    discussions: z.array(
+                        z.object({
+                            number: z.number(),
+                            title: z.string(),
+                            url: z.string(),
+                            category: z.string(),
+                            comments: z.number(),
+                            answered: z.boolean(),
+                            isQuestion: z.boolean(),
+                            createdAt: z.string(),
+                            updatedAt: z.string(),
+                            ageDays: z.number(),
+                        }),
+                    ),
+                })
+                .nullable(),
+        ),
+    draftDiscussionReply: oc
+        .route({ method: 'POST', path: '/discussions/draft', summary: 'A starting point for a discussion reply, to be edited before posting' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), discussionNumber: z.number().int().positive() }))
+        .output(z.object({ draft: z.string() })),
     replyToDiscussion: oc
         .route({ method: 'POST', path: '/discussions/reply', summary: 'Reply in a repository discussion as the bot' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), discussionNumber: z.number().int().positive(), body: z.string().trim().min(1).max(20_000) }))
@@ -445,7 +613,12 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
         .output(z.object({ projects: z.array(projectSchema) })),
     deliveries: oc
         .route({ method: 'GET', path: '/deliveries', summary: 'Recent webhook deliveries and what each one did (or why it did nothing)' })
-        .input(platformInput.extend({ limit: z.coerce.number().int().min(1).max(200).default(25) }))
+        .input(
+            platformInput.extend({
+                limit: z.coerce.number().int().min(1).max(200).default(25),
+                outcome: z.enum(['ignored', 'rejected', 'created', 'refreshed', 'answered']).optional(),
+            }),
+        )
         .output(
             z.object({
                 deliveries: z.array(
@@ -461,6 +634,19 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
                         receivedAt: z.string(),
                     }),
                 ),
+            }),
+        ),
+    replayDelivery: oc
+        .route({ method: 'POST', path: '/deliveries/replay', summary: 'Re-parse one webhook delivery through the plugin (no job is started)' })
+        .input(platformInput.extend({ deliveryId: z.string().trim().min(1).max(300) }))
+        .output(
+            z.object({
+                ok: z.boolean(),
+                message: z.string().nullable(),
+                event: z.string().nullable(),
+                action: z.string().nullable(),
+                payloadSummary: z.string().nullable(),
+                events: z.array(z.object({ type: z.string(), summary: z.string() })),
             }),
         ),
 });

@@ -79,6 +79,15 @@ export const SAMPLES: Record<string, SampleRule> = {
     'codeHost.milestones': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'codeHost.triageWorkItems': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'codeHost.projectFields': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
+    'codeHost.reviewThreads': {
+        from: ['codeHost.repositories', 'codeHost.pullRequestReviews'],
+        build: (b) => {
+            const review = first(b['codeHost.pullRequestReviews'], 'reviews');
+            return all({ platform: 'github', repositoryFullName: firstRepository(b), number: typeof review?.number === 'number' ? review.number : undefined });
+        },
+    },
+    'codeHost.codeOwners': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
+    'codeHost.discussionTriage': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'skills.get': { from: ['skills.list'], build: (b) => { const skill = first(b['skills.list'], 'skills'); return skill ? all({ scope: str(skill.scope) ?? 'global', key: str(skill.key) }) : undefined; } },
     'skills.versions': { from: ['skills.list'], build: (b) => { const skill = first(b['skills.list'], 'skills'); return skill ? all({ scope: str(skill.scope) ?? 'global', key: str(skill.key) }) : undefined; } },
     'skills.exportMarkdown': { from: ['skills.list'], build: (b) => { const skill = first(b['skills.list'], 'skills'); return skill ? all({ scope: str(skill.scope) ?? 'global', key: str(skill.key) }) : undefined; } },
