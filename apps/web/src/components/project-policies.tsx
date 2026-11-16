@@ -7,6 +7,7 @@ import { CAPABILITY_KINDS, policyConflicts } from '@agent-platform/api-contracts
 import { LayoutGridIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
+import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@n0safe-labs/ui/components/shadcn/table';
 import { ConfirmDialog, CheckboxGroup, EmptyState, Field, ListSkeleton, LoadingButton, Notice, StatusBadge, SwitchField, SelectField, toast } from '@/components/app/kit';
 import { AllowedAiFields, CapabilityPolicyFields, FOLLOW_UP_OPTIONS, INHERIT, KIND_OPTIONS, LabelPicker, LinesField, ProviderFields, ROLE_OPTIONS, ToolPolicyFields } from '@/components/policy-fields';
@@ -51,6 +52,7 @@ function summarize(policy: NonNullable<Project['policy']>): string[] {
 export function OverlaysTab() {
     const { canWrite } = useAuth();
     const [editing, setEditing] = useState<Project | null>(null);
+    const [simulating, setSimulating] = useState<Project | null>(null);
     const projects = useQuery(orpc.policies.projects.queryOptions({ input: {} }));
 
     return (
@@ -92,7 +94,10 @@ export function OverlaysTab() {
                                             ) : <span className="text-muted-foreground">Inherits project settings</span>}
                                         </TableCell>
                                         <TableCell className="text-right">
-                                            <Button size="sm" variant="outline" disabled={!canWrite} onClick={() => setEditing(project)}>Configure</Button>
+                                            <div className="flex justify-end gap-2">
+                                                <Button size="sm" variant="ghost" onClick={() => setSimulating(project)}>Simulate</Button>
+                                                <Button size="sm" variant="outline" disabled={!canWrite} onClick={() => setEditing(project)}>Configure</Button>
+                                            </div>
                                         </TableCell>
                                     </TableRow>
                                 );
@@ -102,6 +107,7 @@ export function OverlaysTab() {
                 </div>
             )}
             {editing ? <OverlayDialog project={editing} onClose={() => setEditing(null)} /> : null}
+            {simulating ? <SimulationDialog project={simulating} onClose={() => setSimulating(null)} /> : null}
         </div>
     );
 }
@@ -292,6 +298,118 @@ function OverlayDialog({ project, onClose }: { project: Project; onClose: () => 
                         <Button variant="ghost" onClick={onClose}>Cancel</Button>
                         <LoadingButton loading={save.isPending} disabled={!roles.length || !kinds.length || conflicts.length > 0} onClick={() => save.mutate({ projectId: project.id, enabled, overrides: build() })}>Save</LoadingButton>
                     </div>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+const SIM_TRIGGERS = [
+    { value: 'mention', label: 'Tagging the bot' },
+    { value: 'label', label: 'The bot label' },
+    { value: 'assignment', label: 'Assignment' },
+    { value: 'manual', label: 'Manual / API' },
+    { value: 'other', label: 'Other' },
+] as const;
+
+const SIM_ROLES = [
+    { value: '', label: 'Any role the policy allows' },
+    { value: 'issue_solver', label: 'Solve issues' },
+    { value: 'code_reviewer', label: 'Review pull requests' },
+    { value: 'issue_triage', label: 'Triage issues' },
+] as const;
+
+/** Dry-run a hypothetical job. Nothing is started or written; the answer names the rule that decided. */
+function SimulationDialog({ project, onClose }: { project: Project; onClose: () => void }) {
+    const configs = useQuery(orpc.agentJobs.listRepositories.queryOptions({ input: {} }));
+    const repos = (configs.data?.repositories ?? []).filter((repo) => repo.repositoryFullName);
+    const [repoKey, setRepoKey] = useState(repos[0] ? `${repos[0].sourcePlugin}\u0000${repos[0].repositoryFullName}` : '');
+    const [kind, setKind] = useState<'issue' | 'pull_request'>('issue');
+    const [trigger, setTrigger] = useState<(typeof SIM_TRIGGERS)[number]['value']>('mention');
+    const [role, setRole] = useState('');
+    const [labels, setLabels] = useState<string[]>([]);
+    const [paths, setPaths] = useState<string[]>([]);
+    const [tools, setTools] = useState<string[]>([]);
+    const [webHosts, setWebHosts] = useState<string[]>([]);
+    const [capabilities, setCapabilities] = useState<string[]>([]);
+    const [dailyUsed, setDailyUsed] = useState(0);
+    const [monthlyUsed, setMonthlyUsed] = useState(0);
+    const [budgetBlocked, setBudgetBlocked] = useState(false);
+    const [approval, setApproval] = useState<'none' | 'before' | 'after'>('none');
+    const [provider, setProvider] = useState('');
+    const [model, setModel] = useState('');
+
+    const simulate = useMutation(orpc.policies.simulate.mutationOptions());
+    const repo = repos.find((entry) => `${entry.sourcePlugin}\u0000${entry.repositoryFullName}` === repoKey);
+
+    const run = () =>
+        simulate.mutate({
+            ...(repo ? { source: repo.sourcePlugin, scope: repo.repositoryFullName } : {}),
+            projectIds: [project.id],
+            job: {
+                kind,
+                labels,
+                trigger,
+                ...(role ? { role: role as 'issue_solver' | 'code_reviewer' | 'issue_triage' } : {}),
+                ...(provider ? { provider } : {}),
+                ...(model ? { model } : {}),
+                paths,
+                tools,
+                webHosts,
+                capabilities,
+                dailyUsed,
+                monthlyUsed,
+                budgetBlocked,
+                approval,
+            },
+        });
+
+    const result = simulate.data;
+    const tone = result?.decision === 'allow' ? 'info' : result?.decision === 'needs-approval' ? 'warn' : 'err';
+
+    return (
+        <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+            <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+                <DialogHeader>
+                    <DialogTitle>Simulate · {project.title}</DialogTitle>
+                    <DialogDescription>Checks the saved repository policy and this board’s overlay. It never starts a job or changes anything.</DialogDescription>
+                </DialogHeader>
+                <div className="grid gap-4 sm:grid-cols-2">
+                    <SelectField
+                        label="Repository policy"
+                        value={repoKey}
+                        options={repos.map((entry) => ({ value: `${entry.sourcePlugin}\u0000${entry.repositoryFullName}`, label: `${entry.repositoryFullName} (${entry.sourcePlugin})` }))}
+                        onChange={setRepoKey}
+                        placeholder="Built-in defaults (usually off)"
+                        hint="The repository policy the board overlay narrows."
+                    />
+                    <SelectField label="Kind" value={kind} options={[...KIND_OPTIONS]} onChange={(value) => setKind((value || 'issue') as 'issue' | 'pull_request')} />
+                    <SelectField label="How work arrives" value={trigger} options={[...SIM_TRIGGERS]} onChange={(value) => setTrigger((value || 'mention') as typeof trigger)} />
+                    <SelectField label="Role" value={role} options={[...SIM_ROLES]} onChange={setRole} />
+                    <SelectField label="Tool approval" value={approval} options={[{ value: 'none', label: 'None' }, { value: 'before', label: 'Before the call' }, { value: 'after', label: 'After the call' }]} onChange={(value) => setApproval((value || 'none') as typeof approval)} />
+                    <Field label="Daily jobs already used"><Input type="number" min={0} value={dailyUsed} onChange={(event) => setDailyUsed(Math.max(0, Number(event.target.value) || 0))} /></Field>
+                    <Field label="Monthly jobs already used"><Input type="number" min={0} value={monthlyUsed} onChange={(event) => setMonthlyUsed(Math.max(0, Number(event.target.value) || 0))} /></Field>
+                    <Field label="Provider / model"><div className="flex gap-2"><Input placeholder="provider" value={provider} onChange={(event) => setProvider(event.target.value)} /><Input placeholder="model" value={model} onChange={(event) => setModel(event.target.value)} /></div></Field>
+                    <div className="sm:col-span-2"><SwitchField checked={budgetBlocked} onChange={setBudgetBlocked} label="The monthly budget is exhausted" /></div>
+                    <div className="sm:col-span-2 grid gap-4">
+                        <LinesField label="Labels on the item" value={labels} onChange={setLabels} placeholder="bug" rows={2} />
+                        <LinesField label="Paths the job would change" value={paths} onChange={setPaths} placeholder="src/index.ts" rows={2} />
+                        <LinesField label="Tools it would call" value={tools} onChange={setTools} placeholder="run_command" rows={2} />
+                        <LinesField label="Web hosts it would reach" value={webHosts} onChange={setWebHosts} placeholder="pypi.org" rows={2} />
+                        <LinesField label="Capabilities it would ask for" value={capabilities} onChange={setCapabilities} placeholder="budget" rows={2} />
+                    </div>
+                </div>
+                {result ? (
+                    <Notice tone={tone} title={`${result.decision[0].toUpperCase()}${result.decision.slice(1)}${result.rule ? ` · ${result.rule}` : ''}`}>
+                        <p className="text-sm">{result.reason}</p>
+                        <ul className="mt-2 list-disc pl-5 text-sm">
+                            {result.checks.map((check) => <li key={check.rule} className={check.ok ? 'text-muted-foreground' : ''}>{check.rule}: {check.reason}</li>)}
+                        </ul>
+                    </Notice>
+                ) : simulate.isError ? <Notice tone="err" title="Simulation failed">{(simulate.error as Error).message}</Notice> : null}
+                <DialogFooter>
+                    <Button variant="ghost" onClick={onClose}>Close</Button>
+                    <LoadingButton loading={simulate.isPending} onClick={run}>Run simulation</LoadingButton>
                 </DialogFooter>
             </DialogContent>
         </Dialog>

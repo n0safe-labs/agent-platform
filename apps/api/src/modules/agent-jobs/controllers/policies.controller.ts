@@ -8,6 +8,7 @@ import { PlatformEventsService } from '@/core/events/platform-events.service';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { AgentProjectPoliciesRepository } from '../repositories/agent-project-policies.repository';
+import { PolicyService } from '../policy/policy.service';
 
 /** Policy overlays per project (board) of the code host. They can only narrow a repository policy (see policy.ts). */
 @Controller()
@@ -16,6 +17,7 @@ export class PoliciesController {
         private readonly registry: PluginRegistry,
         private readonly projectPolicies: AgentProjectPoliciesRepository,
         private readonly events: PlatformEventsService,
+        private readonly policies: PolicyService,
     ) {}
 
     private view(row: { projectId: string; enabled: boolean; overrides: Record<string, unknown>; updatedAt: Date }) {
@@ -96,5 +98,12 @@ export class PoliciesController {
             if (removed) this.events.emit('policies', input.projectId);
             return { removed };
         });
+    }
+
+    @Implement(policiesContract.simulate)
+    simulate() {
+        return implement(policiesContract.simulate).handler(async ({ input }) =>
+            this.policies.simulate({ source: input.source ?? '', scope: input.scope ?? '' }, input.job, input.projectIds),
+        );
     }
 }

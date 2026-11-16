@@ -22,6 +22,8 @@ import type { HeartbeatMonitor } from './heartbeat';
 import { previewToolCall, type DryRunPreview } from './preview';
 import type { ToolRateLimiter } from './rate-limit';
 import type { SecretsBroker } from './secrets';
+import { scanOutbound, type DlpPolicy } from './dlp';
+import type { ToolApprovalPolicy } from './tool-approval';
 import type { ToolDefinition } from './types';
 
 export interface ToolCallRequest {
@@ -86,7 +88,7 @@ export interface ToolDryRunOutcome extends ToolCallBase {
     durationMs: number;
 }
 
-export type ToolDeniedStage = 'validation' | 'policy' | 'egress' | 'rate-limit' | 'capability';
+export type ToolDeniedStage = 'validation' | 'policy' | 'dlp' | 'egress' | 'rate-limit' | 'capability';
 
 export interface ToolDeniedOutcome extends ToolCallBase {
     outcome: 'denied';
@@ -131,6 +133,10 @@ export interface ToolGatewayOptions {
     egress?: ToolEgressGuard;
     heartbeat?: HeartbeatMonitor;
     secrets?: SecretsBroker;
+    /** Outbound data-loss prevention for tool arguments. */
+    dlp?: DlpPolicy;
+    /** Harness-independent tool approval: tool pattern -> none/before/after. */
+    toolApproval?: ToolApprovalPolicy;
     clock?: Clock;
     /** Defaults to true: every call must present a valid scoped token. */
     requireToken?: boolean;
@@ -153,6 +159,8 @@ export class ToolGateway {
     private readonly egress?: ToolEgressGuard;
     private readonly heartbeat?: HeartbeatMonitor;
     private readonly secrets?: SecretsBroker;
+    private readonly dlp?: DlpPolicy;
+    private readonly toolApproval?: ToolApprovalPolicy;
     private readonly clock: Clock;
     private readonly requireToken: boolean;
 
@@ -166,6 +174,8 @@ export class ToolGateway {
         this.egress = options.egress;
         this.heartbeat = options.heartbeat;
         this.secrets = options.secrets;
+        this.dlp = options.dlp;
+        this.toolApproval = options.toolApproval;
         this.clock = options.clock ?? Date.now;
         this.requireToken = options.requireToken ?? true;
     }
@@ -196,6 +206,29 @@ export class ToolGateway {
             });
         }
         const tool = validation.tool;
+        let args = request.args;
+
+        let dlpNote = '';
+        if (this.dlp) {
+            const scan = scanOutbound(args, this.dlp);
+            const summary = scan.findings.map((finding) => `${finding.label} ×${finding.count}`).join(', ');
+            if (scan.action === 'block') {
+                const reason = `outbound content blocked by DLP: ${summary}`;
+                return this.settle({ ...base, outcome: 'denied', stage: 'dlp', reason }, {
+                    outcome: 'denied',
+                    reason,
+                    role: request.role,
+                    detail: { findings: scan.findings },
+                });
+            }
+            if (scan.action === 'redact') {
+                args = scan.value as Record<string, unknown>;
+                dlpNote = `redacted by DLP: ${summary}`;
+            }
+        }
+
+        const toolApproval = this.toolApproval?.decide(tool.id);
+        const toolApprovalNote = toolApproval?.mode === 'before' ? `${toolApproval.reason} (approved)` : toolApproval?.mode === 'after' ? `post-approval required: ${toolApproval.reason}` : '';
 
         const approval = this.approval.decide({
             tool: tool.id,
@@ -211,7 +244,7 @@ export class ToolGateway {
                 outcome: 'denied',
                 reason: approval.reason,
                 role: request.role,
-                detail: { ruleId: approval.ruleId, args: request.args },
+                detail: { ruleId: approval.ruleId, args },
             });
         }
 
@@ -220,12 +253,21 @@ export class ToolGateway {
                 outcome: 'needs-approval',
                 reason: approval.reason,
                 role: request.role,
-                detail: { ruleId: approval.ruleId, args: request.args },
+                detail: { ruleId: approval.ruleId, args },
             });
         }
 
-        const approvalNote =
-            approval.decision === 'needs-approval' ? `${approval.reason} (approved)` : approval.reason;
+        if (toolApproval?.mode === 'before' && request.approved !== true) {
+            const reason = `approval required before ${tool.id}: ${toolApproval.reason}`;
+            return this.settle({ ...base, outcome: 'needs-approval', stage: 'policy', reason }, {
+                outcome: 'needs-approval',
+                reason,
+                role: request.role,
+                detail: { ruleId: toolApproval.ruleId, args },
+            });
+        }
+
+        const approvalNote = [approval.decision === 'needs-approval' ? `${approval.reason} (approved)` : approval.reason, toolApprovalNote, dlpNote].filter(Boolean).join('; ');
 
         if (tool.access === 'network') {
             if (!this.egress) {
@@ -234,7 +276,7 @@ export class ToolGateway {
                     { outcome: 'denied', reason: 'egress guard is not configured', role: request.role },
                 );
             }
-            const url = readStringArg(request.args, ['url', 'href', 'endpoint']);
+            const url = readStringArg(args, ['url', 'href', 'endpoint']);
             if (!url) {
                 return this.settle(
                     { ...base, outcome: 'denied', stage: 'egress', reason: 'network tool needs a url argument' },
@@ -294,7 +336,7 @@ export class ToolGateway {
         }
 
         if (request.dryRun) {
-            const preview = buildDryRunPreview(tool, request.args);
+            const preview = buildDryRunPreview(tool, args);
             if (!preview) {
                 const reason = 'dry-run preview requires write(path, content) or shell(command) arguments';
                 return this.settle({ ...base, outcome: 'denied', stage: 'validation', reason }, {
@@ -316,7 +358,7 @@ export class ToolGateway {
 
         const cacheInput = {
             tool: tool.id,
-            args: request.args,
+            args,
             scope: `${request.projectId}:${request.agentId}`,
         };
 
@@ -336,7 +378,7 @@ export class ToolGateway {
                         outcome: 'cached',
                         reason: approvalNote,
                         role: request.role,
-                        detail: { args: request.args, result: resultPreview },
+                        detail: { args, result: resultPreview },
                     },
                 );
             }
@@ -365,7 +407,7 @@ export class ToolGateway {
 
         try {
             const result = await withTimeout(
-                Promise.resolve().then(() => execute(request.args, context)),
+                Promise.resolve().then(() => execute(args, context)),
                 tool.timeoutMs,
             );
             const durationMs = this.clock() - startedAt;
@@ -390,7 +432,7 @@ export class ToolGateway {
                     reason: approvalNote,
                     role: request.role,
                     durationMs,
-                    detail: { args: request.args, result: resultPreview },
+                    detail: { args, result: resultPreview },
                 },
             );
         } catch (error) {
@@ -413,7 +455,7 @@ export class ToolGateway {
                     reason,
                     role: request.role,
                     durationMs,
-                    detail: { args: request.args },
+                    detail: { args },
                 },
             );
         }

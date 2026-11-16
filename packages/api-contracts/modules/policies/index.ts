@@ -86,6 +86,39 @@ export const projectPolicySchema = z.object({
     updatedAt: z.string(),
 });
 
+/** A hypothetical job for the policy dry-run. Omitted fields use the policy's own choice. */
+export const simulationJobSchema = z.object({
+    kind: z.enum(['issue', 'pull_request']).default('issue'),
+    labels: z.array(z.string().max(100)).max(50).default([]),
+    trigger: z.enum(['mention', 'label', 'assignment', 'manual', 'other']).default('manual'),
+    role: agentRoleSchema.optional(),
+    provider: z.string().max(64).optional(),
+    model: z.string().max(120).nullable().optional(),
+    paths: z.array(z.string().max(300)).max(100).default([]),
+    tools: z.array(z.string().max(120)).max(100).default([]),
+    webHosts: z.array(z.string().max(253)).max(100).default([]),
+    capabilities: z.array(z.string().max(32)).max(20).default([]),
+    dailyUsed: z.number().int().min(0).max(1_000_000).default(0),
+    monthlyUsed: z.number().int().min(0).max(1_000_000).default(0),
+    budgetBlocked: z.boolean().default(false),
+    /** The answer a tool-level approval policy would give for this job's tools. */
+    approval: z.enum(['none', 'before', 'after']).default('none'),
+});
+
+export const simulationCheckSchema = z.object({
+    rule: z.string(),
+    ok: z.boolean(),
+    decision: z.enum(['allow', 'deny', 'needs-approval']),
+    reason: z.string(),
+});
+
+export const policySimulationSchema = z.object({
+    decision: z.enum(['allow', 'deny', 'needs-approval']),
+    rule: z.string().nullable(),
+    reason: z.string(),
+    checks: z.array(simulationCheckSchema),
+});
+
 export const projectViewSchema = z.object({
     id: z.string(),
     /** Platform plugin the project belongs to ('' when it is no longer listed by any platform). */
@@ -116,4 +149,15 @@ export const policiesContract = oc.tag('Policies').prefix('/policies').router({
         .route({ method: 'POST', path: '/projects/remove', summary: 'Remove a project overlay (it inherits repository policies again)' })
         .input(z.object({ projectId: z.string().max(200) }))
         .output(z.object({ removed: z.boolean() })),
+    simulate: oc
+        .route({ method: 'POST', path: '/simulate', summary: 'Dry-run a job shape against the policy; nothing is started or written' })
+        .input(z.object({
+            /** Platform plugin id and work scope of the repository policy. Omitted means the built-in defaults. */
+            source: z.string().max(64).optional(),
+            scope: z.string().max(300).optional(),
+            /** Board overlays to apply. Omitted means every stored overlay (the strictest case); [] means none. */
+            projectIds: z.array(z.string().max(200)).max(50).optional(),
+            job: simulationJobSchema,
+        }))
+        .output(policySimulationSchema),
 });

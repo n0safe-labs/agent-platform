@@ -69,6 +69,35 @@ export const capabilityCatalogSchema = z.object({
     autoApprove: z.array(capabilityKindSchema),
 });
 
+export const approvalSlaPolicySchema = z.object({
+    dueMinutes: z.number(),
+    /** Pending requests at or past this age are escalated. */
+    escalateMinutes: z.number(),
+    escalationTarget: z.string().nullable().optional(),
+});
+
+export const approvalSlaEntrySchema = z.object({
+    id: z.string(),
+    jobId: z.string().nullable(),
+    jobTitle: z.string().nullable(),
+    kind: z.string(),
+    scope: z.string(),
+    status: z.string(),
+    createdAt: z.string(),
+    ageMinutes: z.number(),
+    state: z.enum(['ok', 'due-soon', 'breached', 'decided']),
+    escalated: z.boolean(),
+    assignee: z.string().nullable(),
+    escalationTarget: z.string().nullable(),
+    reason: z.string(),
+});
+
+export const approvalSlaReportSchema = z.object({
+    policy: approvalSlaPolicySchema,
+    entries: z.array(approvalSlaEntrySchema),
+    escalated: z.array(approvalSlaEntrySchema),
+});
+
 export const capabilitiesContract = oc.tag('Capabilities').prefix('/capabilities').router({
     overview: oc
         .route({ method: 'GET', path: '/overview', summary: 'Requests from agents, active grants, and what can be requested' })
@@ -84,6 +113,14 @@ export const capabilitiesContract = oc.tag('Capabilities').prefix('/capabilities
         .output(z.object({ revoked: z.boolean() })),
     exportGrants: oc
         .route({ method: 'GET', path: '/export', summary: 'Every grant (active, expired, revoked) as CSV' })
+        .input(z.object({}))
+        .output(z.object({ filename: z.string(), csv: z.string() })),
+    sla: oc
+        .route({ method: 'GET', path: '/sla', summary: 'Pending requests aged against the approval SLA' })
+        .input(z.object({ limit: z.coerce.number().int().min(1).max(500).default(100) }))
+        .output(approvalSlaReportSchema),
+    exportSla: oc
+        .route({ method: 'GET', path: '/sla/export', summary: 'Approval SLA audit trail as CSV' })
         .input(z.object({}))
         .output(z.object({ filename: z.string(), csv: z.string() })),
 });

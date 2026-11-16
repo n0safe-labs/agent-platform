@@ -13,6 +13,7 @@ import { projectScope } from './shared-memory.service';
 import { continuationNote, describeCapability, effectiveFrom, judge, NO_GRANTS, parseKinds, type AutoContext, type CapabilityAsk, type CapabilityPayload, type Effective } from '../utils/capability-requests';
 import { restrictionsOf } from '../policy/policy';
 import { grantsCsv } from '../policy/grant-audit';
+import { approvalSlaCsv, evaluateApprovalSla, type ApprovalSlaPolicy, type ApprovalSlaReport } from '../policy/approval-sla';
 
 const WEEK_MS = 7 * 24 * 3_600_000;
 /** Only for one job: what a decision about a single run (an approval, more room, a bigger worker) cannot sensibly outlive. */
@@ -183,6 +184,32 @@ export class CapabilitiesService {
     // ---------------------------------------------------------------- the dashboard
     requests(limit = 100) {
         return this.repository.listRequests(limit);
+    }
+
+    /** Age and escalate pending requests against the deployment's SLA (minutes in the environment). */
+    async approvalSla(limit = 100): Promise<ApprovalSlaReport> {
+        const rows = await this.repository.listRequests(limit);
+        const policy = this.slaPolicy();
+        return evaluateApprovalSla(rows, policy);
+    }
+
+    /** The audit export of the SLA view (every request, decided ones included). */
+    async exportApprovalSla(limit = 5000): Promise<{ filename: string; csv: string }> {
+        const report = await this.approvalSla(limit);
+        return { filename: `approval-sla-${new Date().toISOString().slice(0, 10)}.csv`, csv: approvalSlaCsv(report) };
+    }
+
+    private slaPolicy(): ApprovalSlaPolicy {
+        const positive = (name: string, fallback: number): number => {
+            const value = Number(process.env[name]);
+            return Number.isFinite(value) && value > 0 ? value : fallback;
+        };
+        const dueMinutes = positive('AGENT_APPROVAL_SLA_MINUTES', 30);
+        return {
+            dueMinutes,
+            escalateMinutes: Math.max(dueMinutes, positive('AGENT_APPROVAL_ESCALATE_MINUTES', 120)),
+            ...(process.env.AGENT_APPROVAL_ESCALATION_TARGET ? { escalationTarget: process.env.AGENT_APPROVAL_ESCALATION_TARGET } : {}),
+        };
     }
 
     grants(limit = 100): Promise<AgentCapabilityGrantRow[]> {

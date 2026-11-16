@@ -55,6 +55,16 @@ export class CapabilitiesController {
         return titles;
     }
 
+    private async titlesById(ids: Iterable<string | null>): Promise<Map<string, string>> {
+        const titles = new Map<string, string>();
+        for (const id of new Set(ids)) {
+            if (!id || titles.has(id)) continue;
+            const job = await this.jobs.findById(id).catch(() => null);
+            titles.set(id, job ? `${job.issueTitle ?? `${job.repositoryFullName}#${job.issueNumber}`}` : id.slice(0, 8));
+        }
+        return titles;
+    }
+
     @Implement(capabilitiesContract.overview)
     overview() {
         return implement(capabilitiesContract.overview).handler(async () => {
@@ -88,5 +98,26 @@ export class CapabilitiesController {
     @Implement(capabilitiesContract.exportGrants)
     exportGrants() {
         return implement(capabilitiesContract.exportGrants).handler(async () => await this.capabilities.exportGrants());
+    }
+
+    @Implement(capabilitiesContract.sla)
+    sla() {
+        return implement(capabilitiesContract.sla).handler(async ({ input }) => {
+            const report = await this.capabilities.approvalSla(input.limit);
+            const titles = await this.titlesById(report.entries.map((entry) => entry.jobId));
+            const withTitle = report.entries.map((entry) => ({ ...entry, jobTitle: entry.jobId ? (titles.get(entry.jobId) ?? null) : null }));
+            const escalated = new Set(report.escalated.map((entry) => entry.id));
+            return {
+                policy: { dueMinutes: report.policy.dueMinutes, escalateMinutes: report.policy.escalateMinutes, escalationTarget: report.policy.escalationTarget ?? null },
+                entries: withTitle,
+                escalated: withTitle.filter((entry) => escalated.has(entry.id)),
+            };
+        });
+    }
+
+    @RequireRole('admin')
+    @Implement(capabilitiesContract.exportSla)
+    exportSla() {
+        return implement(capabilitiesContract.exportSla).handler(async () => await this.capabilities.exportApprovalSla());
     }
 }
