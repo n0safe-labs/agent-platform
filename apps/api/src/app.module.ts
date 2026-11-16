@@ -31,6 +31,7 @@ import { HarnessExecutorModule } from './modules/harness-executor/harness-execut
 import { WorkflowRunnerModule } from './modules/workflow-runner/workflow-runner.module';
 import { ToolCatalogModule } from './modules/tool-catalog/tool-catalog.module';
 import { JobActionsModule } from './modules/job-actions/job-actions.module';
+import { DeliveryModule } from './modules/delivery/delivery.module';
 import { HealthController } from './modules/health/health.controller';
 
 @Module({
@@ -65,6 +66,7 @@ import { HealthController } from './modules/health/health.controller';
         WorkflowRunnerModule,
         ToolCatalogModule,
         JobActionsModule,
+        DeliveryModule,
         // oRPC serves the contract procedures declared by the feature controllers.
         // Services throw Nest HttpExceptions; translate them so callers get 400/404/409 instead of 500.
         ORPCModule.forRoot({ interceptors: [httpExceptionInterceptor] }),

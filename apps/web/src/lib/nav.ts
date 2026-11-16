@@ -33,6 +33,7 @@ export interface NavContext {
 const ASSISTANT: NavItem = { id: 'assistant', to: '/chat', label: 'Assistant', description: 'Ask the assistant about your projects, jobs and settings.', icon: 'chat', match: ['/chat'] };
 const JOBS: NavItem = { id: 'jobs', to: '/', label: 'Jobs', description: 'Every agent run: live, waiting and finished.', icon: 'jobs', match: ['/', '/jobs'] };
 const REVIEWS: NavItem = { id: 'reviews', to: '/reviews', label: 'Reviews', description: 'Pull requests the agents reviewed, and what they found.', icon: 'reviews', match: ['/reviews'] };
+const DELIVERY: NavItem = { id: 'delivery', to: '/delivery', label: 'Delivery', description: 'Release gates, security fixes, previews, rollback rehearsals and multi-repo changesets.', icon: 'rules', match: ['/delivery'] };
 const BOARD: NavItem = { id: 'board', to: '/board', label: 'Board', description: 'Jobs as a project board: columns, swimlanes, priority and actions.', icon: 'jobs', match: ['/board'] };
 const COMPARE: NavItem = { id: 'compare-jobs', to: '/job-compare', label: 'Compare jobs', description: 'Two runs side by side: state, duration, changes and what differs.', icon: 'jobs', match: ['/job-compare'] };
 const ACTIVITY: NavItem = { id: 'activity', to: '/orchestrator', label: 'Activity', description: 'What the orchestrator is doing right now: workers, queue and health.', icon: 'activity', match: ['/orchestrator'] };
@@ -61,7 +62,7 @@ export function navSections({ isAdmin, setup }: NavContext): NavSection[] {
     if (setup) return [{ title: 'Setup', items: [integrations(false)] }];
     const sections: NavSection[] = [
         { title: null, items: [ASSISTANT, JOBS] },
-        { title: 'Work', items: [REVIEWS, BOARD, ACTIVITY, COMPARE] },
+        { title: 'Work', items: [REVIEWS, BOARD, DELIVERY, ACTIVITY, COMPARE] },
         { title: 'Context', items: [KNOWLEDGE, ENVIRONMENTS] },
         { title: 'Inbox', items: [isAdmin ? INBOX : MY_REQUESTS] },
         { title: 'Setup', items: [integrations(isAdmin), STUDIO, PROJECTS, RULES, LABS, SETTINGS] },

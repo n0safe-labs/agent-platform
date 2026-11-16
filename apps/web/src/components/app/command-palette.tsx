@@ -57,6 +57,7 @@ export const PALETTE_PAGES = [
     { id: 'jobs', label: 'All jobs', to: '/', keywords: ['runs', 'history', 'queue'] },
     { id: 'chat', label: 'Assistant', to: '/chat', keywords: ['chat', 'conversation', 'ask'] },
     { id: 'tool-catalog', label: 'Tool catalogue', to: '/tool-catalog', keywords: ['tools', 'catalog', 'catalogue', 'capabilities', 'permissions', 'native', 'platform'] },
+    { id: 'delivery', label: 'Delivery', to: '/delivery', keywords: ['release', 'readiness', 'security fix', 'preview', 'rollback', 'changeset'] },
     { id: 'board', label: 'Project board', to: '/board', keywords: ['kanban', 'board', 'projects', 'columns', 'swimlanes', 'priority'] },
     { id: 'job-compare', label: 'Compare jobs', to: '/job-compare', keywords: ['diff', 'side by side', 'two runs', 'comparison', 'changes', 'duration'] },
     { id: 'workflow-runs', label: 'Workflow runs', to: '/workflow-runs', keywords: ['workflows', 'executions', 'automation', 'steps', 'gates', 'child jobs'] },

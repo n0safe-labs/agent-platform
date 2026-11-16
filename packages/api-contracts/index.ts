@@ -28,6 +28,7 @@ import { workflowsContract } from './modules/workflows';
 import { skillsContract } from './modules/skills';
 import { evalsContract } from './modules/evals';
 import { promptPreviewContract } from './modules/prompt-preview';
+import { deliveryContract } from './modules/delivery';
 import { jobActionsContract } from './modules/job-actions';
 import { toolCatalogContract } from './modules/tool-catalog';
 
@@ -93,6 +94,8 @@ export const appContract = oc.router({
     evals: evalsContract,
     /** Preview of the prompt and tool policy a job would receive */
     promptPreview: promptPreviewContract,
+    /** Delivery gates, security fixes, previews, rollback rehearsals and changesets */
+    delivery: deliveryContract,
     /** Actions on a finished job: save its report, investigate its failure */
     jobActions: jobActionsContract,
     /** What tools exist and which roles get them */
