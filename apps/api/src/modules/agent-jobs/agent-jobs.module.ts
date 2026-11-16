@@ -73,6 +73,9 @@ import { JobDiffController } from './controllers/job-diff.controller';
 import { JobBestOfNController } from './controllers/job-best-of-n.controller';
 import { JobObservabilityController } from './controllers/job-observability.controller';
 import { JobSessionSearchController } from './controllers/job-session-search.controller';
+import { JobSavedViewsController } from './controllers/job-saved-views.controller';
+import { JobSavedViewsRepository } from './repositories/job-saved-views.repository';
+import { JobSavedViewsService } from './services/job-saved-views.service';
 import { JobSessionSearchService } from './services/job-session-search.service';
 import { AgentArtifactsService } from './orchestration/artifact-store.service';
 import { JobDiffService } from './orchestration/job-diff.service';
@@ -117,6 +120,7 @@ import { CostBreakerWatcherService } from './telemetry/cost-breaker-watcher.serv
         JobBestOfNController,
         JobObservabilityController,
         JobSessionSearchController,
+        JobSavedViewsController,
     ],
     providers: [
         AgentJobsRepository,
@@ -171,6 +175,8 @@ import { CostBreakerWatcherService } from './telemetry/cost-breaker-watcher.serv
         JobBranchingService,
         JobDependenciesService,
         JobSessionSearchService,
+        JobSavedViewsRepository,
+        JobSavedViewsService,
         DependencyWatcherService,
         CostBreakerService,
         CostBreakerWatcherService,

@@ -10,7 +10,9 @@ import { DependencyGraphPanel } from '@/components/job/dependency-graph';
 import { FlowPanel } from '@/components/job/flow-panel';
 import { JobHeader } from '@/components/job/job-header';
 import { JobTabBar } from '@/components/job/job-tabs';
-import { LogsPanel } from '@/components/job/logs-panel';
+import { JobTemplateAction } from '@/components/job/job-template-dialog';
+import { JobTimeline } from '@/components/job/job-timeline';
+import { LiveConnection } from '@/components/job/live-connection';
 import { CrossAgentTracePanel } from '@/components/job/observability-panels';
 import { QuickActions } from '@/components/job/quick-actions';
 import { Rail, RAIL_TABS, useRailCounts, type RailTab } from '@/components/job/rail';
@@ -25,11 +27,12 @@ import { useAuth } from '@/lib/auth';
 import { deriveFiles } from '@/lib/job-view';
 import { anchorForEvent } from '@/lib/job-search';
 import { tabCount, tabForKey, tabFromSearch, tabSearch, type JobTab } from '@/lib/job-tabs';
+import { timelineFiltersFromSearch, timelineSearch, type TimelineSearch } from '@/lib/job-timeline';
 import { TERMINAL_STATES } from '@/lib/format';
 import { checkOutcomes } from '@/components/job/compare/model';
 import { cn } from '@/lib/utils';
 
-export type JobSearch = { tab?: JobTab; event?: string; at?: string; tool?: string };
+export type JobSearch = { tab?: JobTab; event?: string; at?: string; tool?: string } & TimelineSearch;
 
 export const Route = createFileRoute('/jobs/$jobId')({
     validateSearch: (search: Record<string, unknown>): JobSearch => ({
@@ -37,6 +40,7 @@ export const Route = createFileRoute('/jobs/$jobId')({
         ...(typeof search.event === 'string' ? { event: search.event.slice(0, 100) } : {}),
         ...(typeof search.at === 'string' ? { at: search.at.slice(0, 40) } : {}),
         ...(typeof search.tool === 'string' ? { tool: search.tool.slice(0, 100) } : {}),
+        ...timelineSearch(timelineFiltersFromSearch(search)),
     }),
     head: () => ({ meta: [{ title: 'Job · Agent Platform' }] }),
     component: JobDetailPage,
@@ -70,12 +74,17 @@ type MobileView = 'session' | RailTab;
  */
 function JobDetailPage() {
     const { jobId } = Route.useParams();
-    const { tab: searchTab, event: searchEvent, at: searchAt, tool: searchTool } = Route.useSearch();
+    const search = Route.useSearch();
+    const { tab: searchTab, event: searchEvent, at: searchAt, tool: searchTool } = search;
+    const timelineFilters = timelineFiltersFromSearch(search);
     const navigate = useNavigate();
     const tab = searchTab ?? 'overview';
     const goTab = (next: JobTab) => {
         if (next === tab) return;
         void navigate({ to: '/jobs/$jobId', params: { jobId }, search: tabSearch(next), replace: true });
+    };
+    const changeTimeline = (next: ReturnType<typeof timelineFiltersFromSearch>) => {
+        void navigate({ to: '/jobs/$jobId', params: { jobId }, search: { ...tabSearch('logs'), ...timelineSearch(next) }, replace: true });
     };
     const { canWrite } = useAuth();
     const [mounted, setMounted] = useState(false);
@@ -102,6 +111,9 @@ function JobDetailPage() {
 
     const data = useJobSession(jobId, mounted);
     const { jobQuery, eventsQuery, session, sessionLive, accessRequests, parent, events, children } = data;
+    const refreshAll = async () => {
+        await Promise.all([jobQuery.refetch(), eventsQuery.refetch()]);
+    };
     const controller = useTranscriptController(session, sessionLive);
     const inbox = useInbox(jobId, accessRequests);
     const now = useNow(data.live || children.some((child) => !TERMINAL_STATES.includes(child.state)));
@@ -201,8 +213,8 @@ function JobDetailPage() {
                 sessionLive={sessionLive}
                 subAgents={children}
                 onOpenSubAgents={() => onTab('agents')}
-                belowTitle={<CostChip jobId={job.id} />}
-                actions={<QuickActions job={job} session={session} canWrite={canWrite} controller={controller} tellOpen={tellOpen} onTellOpenChange={setTellOpen} helpOpen={helpOpen} onHelpOpenChange={setHelpOpen} />}
+                belowTitle={<div className="flex flex-wrap items-center gap-2"><CostChip jobId={job.id} /><LiveConnection jobId={job.id} live={data.live} onRefresh={refreshAll} /></div>}
+                actions={<><JobTemplateAction job={job} canWrite={canWrite} /><QuickActions job={job} session={session} canWrite={canWrite} controller={controller} tellOpen={tellOpen} onTellOpenChange={setTellOpen} helpOpen={helpOpen} onHelpOpenChange={setHelpOpen} /></>}
             />
 
             <JobTabBar tab={tab} onTab={goTab} counts={tabCounts} />
@@ -243,7 +255,7 @@ function JobDetailPage() {
                     ) : tab === 'checks' ? (
                         <div className="pb-4"><ChecksPanel job={job} session={session} /></div>
                     ) : (
-                        <div className="pb-4"><LogsPanel events={events} /></div>
+                        <div className="pb-4"><JobTimeline events={events} filters={timelineFilters} onChange={changeTimeline} /></div>
                     )}
                 </div>
             )}

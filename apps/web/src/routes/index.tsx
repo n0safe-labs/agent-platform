@@ -15,14 +15,15 @@ import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@n0safe-labs/ui/components/shadcn/table';
 import { ToggleGroup, ToggleGroupItem } from '@n0safe-labs/ui/components/shadcn/toggle-group';
 import { EmptyState, Field, LoadingButton, Notice, PageHeader, SelectField, Stat, StatusBadge, UserAvatar, toast } from '@/components/app/kit';
-import { SavedViews } from '@/components/job/filters-saved-views';
+import { BatchDashboard } from '@/components/job/batch-dashboard';
+import { TeamSavedViews } from '@/components/job/team-saved-views';
 import { useJobPins } from '@/components/job/job-pin';
 import { ListBulkActions } from '@/components/job/list-bulk-actions';
 import { SessionSearchDialog } from '@/components/job/session-search';
 import { orpc, invalidateRouters } from '@/lib/api';
 import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
-import { byRole, jobsToCsv, readSavedViews, readViewMode, removeSavedView, toggleAll, toggleId, writeSavedViews, writeViewMode, type JobViewMode, type SavedView } from '@/lib/job-list';
+import { byRole, jobsToCsv, readSavedViews, readViewMode, toggleAll, toggleId, writeSavedViews, writeViewMode, type JobViewMode, type SavedView } from '@/lib/job-list';
 import { nestJobs, type JobTreeRow } from '@/lib/job-tree';
 import { pinnedOnly } from '@/lib/job-pins';
 import { announceWatchChange, onWatchChange, readWatched, unwatchJob, writeWatched, type WatchedJob } from '@/lib/job-watch';
@@ -153,7 +154,6 @@ function JobsPage() {
         setSaved(next);
         writeSavedViews(next);
     };
-    const forgetSaved = (id: string) => persistSaved(removeSavedView(saved, id));
     const exportCsv = () => {
         const blob = new Blob(['\uFEFF', jobsToCsv(shown)], { type: 'text/csv;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -245,14 +245,13 @@ function JobsPage() {
                 </div>
             ) : null}
 
-            <SavedViews
-                views={saved}
+            <TeamSavedViews
+                localViews={saved}
                 draft={{ state, repository, query: search.trim(), role, sort }}
                 open={saveOpen}
                 onOpenChange={setSaveOpen}
                 onApply={applySaved}
-                onDelete={forgetSaved}
-                onSave={persistSaved}
+                onSaveLocal={persistSaved}
             />
 
             {host.isError ? (
@@ -360,6 +359,7 @@ function JobsPage() {
                                 onClear={() => setSelected([])}
                                 onCompare={() => void navigate({ to: '/job-compare', search: { left: selected[0], right: selected[1] } })}
                             />
+                            <BatchDashboard rows={shown} selected={selected} />
                             <JobsTable
                                 rows={rows}
                                 tree={mode === 'tree'}

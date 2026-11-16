@@ -16,6 +16,7 @@ import { TERMINAL_STATES, relativeTime, TRIGGER_LABEL } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ActivityPanel } from './activity-panel';
 import { AgentTree } from './agent-tree';
+import { CommandCenter } from './command-center';
 import { DiscussedInAssistant } from './discussed';
 import { DiffAnnotationsPanel } from './diff-review';
 import { JobBulkActions } from './job-bulk-actions';
@@ -140,6 +141,7 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 scrollbar-thin">
                     <TabsContent value="overview" className="grid gap-5">
+                        <CommandCenter job={job} data={data} onOpenSession={onOpenSession} />
                         <JobOutcome job={job} session={session} live={sessionLive} onOpenSession={onOpenSession} onTell={onTell} />
                         {hasPlanGraph ? <AgentPlanGraph job={job} session={session} controller={controller} /> : null}
                         {hasContextBudget ? <AgentContextBudget session={session} /> : null}

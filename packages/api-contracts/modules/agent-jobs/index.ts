@@ -16,6 +16,7 @@ import { agentJobSpawnContract } from './subagents';
 import { agentJobHandoffContract } from './handoff';
 import { agentSimilarIssuesContract } from './similar';
 import { assignItemsContract, assignOptionsContract } from './assign';
+import { jobSavedViewCreateContract, jobSavedViewRemoveContract, jobSavedViewsListContract, jobSavedViewUpdateContract } from './saved-views';
 import {
     agentRepositoryConfigListContract,
     agentRepositoryConfigUpsertContract,
@@ -50,6 +51,10 @@ export const agentJobsContract = oc.tag('Agent Jobs').prefix('/agent-jobs').rout
     spawn: agentJobSpawnContract,
     handoff: agentJobHandoffContract,
     similar: agentSimilarIssuesContract,
+    listSavedViews: jobSavedViewsListContract,
+    createSavedView: jobSavedViewCreateContract,
+    updateSavedView: jobSavedViewUpdateContract,
+    removeSavedView: jobSavedViewRemoveContract,
     assignOptions: assignOptionsContract,
     assignItems: assignItemsContract,
     runtimeHealth: agentRuntimeHealthContract,
@@ -71,6 +76,7 @@ export * from './events';
 export * from './subagents';
 export * from './handoff';
 export * from './similar';
+export * from './saved-views';
 export * from './assign';
 export * from './platform';
 export * from './questions';
