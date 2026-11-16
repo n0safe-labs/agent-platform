@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import type { InferContractRouterOutputs } from '@orpc/contract';
 import type { AppContract } from '@agent-platform/api-contracts';
-import { BellIcon, BookmarkIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, GitForkIcon, InboxIcon, LinkIcon, MoreHorizontalIcon, SearchIcon, SparklesIcon, XIcon } from 'lucide-react';
+import { BellIcon, BookmarkIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, GitForkIcon, InboxIcon, LinkIcon, MoreHorizontalIcon, PinIcon, SearchIcon, SparklesIcon, XIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
@@ -16,12 +16,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { ToggleGroup, ToggleGroupItem } from '@n0safe-labs/ui/components/shadcn/toggle-group';
 import { EmptyState, Field, LoadingButton, Notice, PageHeader, SelectField, Stat, StatusBadge, UserAvatar, toast } from '@/components/app/kit';
 import { SavedViews } from '@/components/job/filters-saved-views';
+import { useJobPins } from '@/components/job/job-pin';
 import { ListBulkActions } from '@/components/job/list-bulk-actions';
+import { SessionSearchDialog } from '@/components/job/session-search';
 import { orpc, invalidateRouters } from '@/lib/api';
 import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
 import { byRole, jobsToCsv, readSavedViews, readViewMode, removeSavedView, toggleAll, toggleId, writeSavedViews, writeViewMode, type JobViewMode, type SavedView } from '@/lib/job-list';
 import { nestJobs, type JobTreeRow } from '@/lib/job-tree';
+import { pinnedOnly } from '@/lib/job-pins';
 import { announceWatchChange, onWatchChange, readWatched, unwatchJob, writeWatched, type WatchedJob } from '@/lib/job-watch';
 import { FAILURE_LABEL, ROLE_LABEL, STATE_META, stateMeta, TERMINAL_STATES, TRIGGER_LABEL, duration, relativeTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -45,7 +48,7 @@ type JobRow = InferContractRouterOutputs<AppContract>['agentJobs']['list']['jobs
 function JobsPage() {
     const [mounted, setMounted] = useState(false);
     useEffect(() => setMounted(true), []);
-    const { canWrite, isMember } = useAuth();
+    const { canWrite, isMember, status } = useAuth();
     const navigate = useNavigate();
     const [state, setState] = useState('');
     const [repository, setRepository] = useState('');
@@ -61,6 +64,10 @@ function JobsPage() {
     const [watched, setWatched] = useState<WatchedJob[]>([]);
     const [mode, setMode] = useState<JobViewMode>('tree');
     const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+    const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
+    const [pinnedView, setPinnedView] = useState(false);
+    const jobPins = useJobPins(status?.user?.login);
+    const pins = jobPins.pins;
 
     useEffect(() => setSaved(readSavedViews()), []);
     useEffect(() => setMode(readViewMode()), []);
@@ -111,13 +118,14 @@ function JobsPage() {
 
     const repositories = [...new Set((configured.data?.repositories ?? []).map((entry) => entry.repositoryFullName))].sort().map((fullName) => ({ fullName }));
     const total = jobs.data?.total ?? 0;
-    // The API has no role filter: the role narrows the rows already loaded on this page.
-    const shown = byRole(jobs.data?.jobs ?? [], role);
+    // The API has no role or pin filter: both narrow the rows already loaded on this page.
+    const roleShown = byRole(jobs.data?.jobs ?? [], role);
+    const shown = pinnedView ? pinnedOnly(roleShown, pins) : roleShown;
     // Tree mode nests children under the parents on this page; filters, sort and pagination still decide the rows.
     const rows: JobTreeRow<JobRow>[] = mode === 'tree'
         ? nestJobs(shown, collapsed)
         : shown.map((job) => ({ job, depth: 0, childCount: 0, parentOutside: false }));
-    const filtered = Boolean(state || repository || query || role);
+    const filtered = Boolean(state || repository || query || role || pinnedView);
     const changeMode = (next: JobViewMode) => {
         setMode(next);
         writeViewMode(next);
@@ -130,7 +138,7 @@ function JobsPage() {
     });
 
     // A different filter or page makes the previous ticks meaningless.
-    useEffect(() => setSelected([]), [state, repository, role, query, sort, offset]);
+    useEffect(() => setSelected([]), [state, repository, role, query, sort, offset, pinnedView]);
 
     const applySaved = (entry: SavedView) => {
         setState(entry.state);
@@ -188,6 +196,9 @@ function JobsPage() {
                                 </StatusBadge>
                             </span>
                         ) : null}
+                        <Button variant="outline" onClick={() => setSessionSearchOpen(true)}>
+                            <SearchIcon />Search sessions
+                        </Button>
                         <Button variant="outline" onClick={() => openAssistant({ prompt: 'Which jobs need my attention? Show what is running, queued or failed, and what to do next.' })}>
                             <SparklesIcon />Ask assistant
                         </Button>
@@ -197,6 +208,20 @@ function JobsPage() {
                     </>
                 }
             />
+
+            {pins.length ? (
+                <div className="flex flex-wrap items-center gap-1.5" aria-label="Pinned jobs">
+                    <span className="flex items-center gap-1 text-xs text-muted-foreground"><PinIcon className="size-3.5" aria-hidden="true" />Pinned</span>
+                    {pins.map((pin) => (
+                        <span key={pin.id} className="inline-flex max-w-64 items-center gap-1 rounded-full border bg-card py-1 pr-2 pl-2.5 text-xs shadow-xs" title={pin.note || pin.title || pin.sourceRef}>
+                            <Link to="/jobs/$jobId" params={{ jobId: pin.id }} className="min-w-0 truncate font-medium hover:underline">
+                                {pin.title ?? pin.sourceRef}
+                            </Link>
+                            {pin.note ? <BookmarkIcon className="size-3 shrink-0 text-warning" aria-label="Has a private note" /> : null}
+                        </span>
+                    ))}
+                </div>
+            ) : null}
 
             {watched.length ? (
                 <div className="flex flex-wrap items-center gap-1.5" aria-label="Watched jobs">
@@ -303,6 +328,9 @@ function JobsPage() {
                             <ToggleGroupItem value="tree" className="h-8 px-2 text-xs" title="Nest sub-agents under their parent">Tree</ToggleGroupItem>
                             <ToggleGroupItem value="flat" className="h-8 px-2 text-xs" title="One row per job">Flat</ToggleGroupItem>
                         </ToggleGroup>
+                        <Button size="sm" variant={pinnedView ? 'default' : 'outline'} aria-pressed={pinnedView} disabled={!pins.length} title={pins.length ? 'Show only pinned jobs on this page' : 'Pin a job first'} onClick={() => { setPinnedView((value) => !value); setOffset(0); }}>
+                            <PinIcon />Pinned{pins.length ? ` ${pins.length}` : ''}
+                        </Button>
                         <Button size="sm" variant="outline" disabled={!shown.length} onClick={exportCsv} title="Download the jobs shown here as CSV">
                             <DownloadIcon /><span className="hidden lg:inline">Export</span>
                         </Button>
@@ -339,6 +367,8 @@ function JobsPage() {
                                 onToggleCollapse={toggleCollapse}
                                 childCounts={childCounts}
                                 watchedIds={watchedIds}
+                                pinnedIds={new Set(pins.map((pin) => pin.id))}
+                                onTogglePin={(job) => void jobPins.toggle(job)}
                                 selected={selected}
                                 allSelected={allShownSelected}
                                 someSelected={someShownSelected}
@@ -360,17 +390,20 @@ function JobsPage() {
             </Card>
 
             {assignOpen ? <AssignWorkDialog onClose={() => setAssignOpen(false)} /> : null}
+            <SessionSearchDialog open={sessionSearchOpen} onOpenChange={setSessionSearchOpen} repositories={repositories.map((repo) => repo.fullName)} />
         </div>
     );
 }
 
-function JobsTable({ rows, tree, collapsed, onToggleCollapse, childCounts, watchedIds, selected, allSelected, someSelected, onToggle, onToggleAll }: {
+function JobsTable({ rows, tree, collapsed, onToggleCollapse, childCounts, watchedIds, pinnedIds, onTogglePin, selected, allSelected, someSelected, onToggle, onToggleAll }: {
     rows: JobTreeRow<JobRow>[];
     tree: boolean;
     collapsed: Set<string>;
     onToggleCollapse: (id: string) => void;
     childCounts: Map<string, number>;
     watchedIds: Set<string>;
+    pinnedIds: Set<string>;
+    onTogglePin: (job: JobRow) => void;
     selected: string[];
     allSelected: boolean;
     someSelected: boolean;
@@ -460,6 +493,7 @@ function JobsTable({ rows, tree, collapsed, onToggleCollapse, childCounts, watch
                                         <p className="flex min-w-0 flex-1 items-center gap-2 font-medium">
                                             <span className="truncate">{job.issueTitle ?? `${job.targetType === 'pull_request' ? 'Pull request' : 'Issue'} ${job.sourceRef}`}</span>
                                             {watchedIds.has(job.id) ? <BellIcon className="size-3.5 shrink-0 text-info" aria-label="Watched" /> : null}
+                                            {pinnedIds.has(job.id) ? <PinIcon className="size-3.5 shrink-0 text-warning" aria-label="Pinned" /> : null}
                                             {job.parentJobId && !row.parentOutside ? <Badge variant="secondary" className="shrink-0 gap-1 font-normal"><GitForkIcon className="size-3" />Sub-agent</Badge> : null}
                                             {row.parentOutside && job.parentJobId ? (
                                                 <Link
@@ -519,6 +553,9 @@ function JobsTable({ rows, tree, collapsed, onToggleCollapse, childCounts, watch
                                         <DropdownMenuItem onSelect={open}><ExternalLinkIcon />Open job</DropdownMenuItem>
                                         <DropdownMenuItem onSelect={() => openAssistant({ prompt: jobQuestion(job) })}>
                                             <SparklesIcon />Ask assistant
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem onSelect={() => onTogglePin(job)}>
+                                            <PinIcon />{pinnedIds.has(job.id) ? 'Unpin' : 'Pin'} this job
                                         </DropdownMenuItem>
                                         <DropdownMenuSeparator />
                                         <DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(`${window.location.origin}/jobs/${job.id}`).then(() => toast.success('Link copied'), () => toast.error('Could not copy the link'))}>

@@ -12,8 +12,10 @@ import { RichText } from '@/components/rich-text';
 import { apiBaseUrl, orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { duration, FAILURE_LABEL, ROLE_LABEL, stateMeta, STATE_META } from '@/lib/format';
+import { jobSettings, settingsDifferences, settingsHarnessLabel, settingsProviderLabel, type JobSettings } from '@/lib/job-settings-diff';
 import { formatUsd } from '@/lib/observability';
-import { changedFiles, checkOutcomes, differences, differencesAcross, providerLabel, roleNotes, type CompareJob } from './model';
+import { buildSession, type JobEvent } from '@/lib/session';
+import { changedFiles, checkOutcomes, differences, differencesAcross, roleNotes, type CompareJob } from './model';
 
 export type CompareSelection = { left?: string; right?: string };
 
@@ -186,6 +188,10 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
     const leftQuery = useQuery({ ...orpc.agentJobs.get.queryOptions({ input: { jobId: left ?? '' } }), enabled: ready && Boolean(left), retry: false });
     const rightQuery = useQuery({ ...orpc.agentJobs.get.queryOptions({ input: { jobId: right ?? '' } }), enabled: ready && Boolean(right), retry: false });
     const thirdQuery = useQuery({ ...orpc.agentJobs.get.queryOptions({ input: { jobId: third ?? '' } }), enabled: ready && Boolean(third), retry: false });
+    const eventInput = (jobId: string | undefined) => ({ jobId: jobId ?? '', limit: 1000, tail: true });
+    const leftEvents = useQuery({ ...orpc.agentJobs.events.queryOptions({ input: eventInput(left) }), enabled: ready && Boolean(left), retry: false });
+    const rightEvents = useQuery({ ...orpc.agentJobs.events.queryOptions({ input: eventInput(right) }), enabled: ready && Boolean(right), retry: false });
+    const thirdEvents = useQuery({ ...orpc.agentJobs.events.queryOptions({ input: eventInput(third) }), enabled: ready && Boolean(third), retry: false });
 
     const jobs = list.data?.jobs ?? [];
     const repositories = useMemo(() => [...new Set(jobs.map((job) => job.repositoryFullName))].sort(), [jobs]);
@@ -198,13 +204,28 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
     const rightJob = rightQuery.data?.job;
     const thirdJob = thirdQuery.data?.job;
     const picked = [leftJob, rightJob, thirdJob].filter((job): job is CompareJob => Boolean(job));
-    const diffs = useMemo(
-        () => (picked.length >= 3 ? differencesAcross(picked) : leftJob && rightJob ? differences(leftJob, rightJob) : []),
+    const pickedSettings = useMemo(
+        () =>
+            [
+                leftJob ? jobSettings(leftJob, (leftEvents.data?.events ?? []) as JobEvent[], buildSession((leftEvents.data?.events ?? []) as JobEvent[], false)) : null,
+                rightJob ? jobSettings(rightJob, (rightEvents.data?.events ?? []) as JobEvent[], buildSession((rightEvents.data?.events ?? []) as JobEvent[], false)) : null,
+                thirdJob ? jobSettings(thirdJob, (thirdEvents.data?.events ?? []) as JobEvent[], buildSession((thirdEvents.data?.events ?? []) as JobEvent[], false)) : null,
+            ].filter((settings): settings is JobSettings => settings !== null),
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [leftJob, rightJob, thirdJob],
+        [leftJob, rightJob, thirdJob, leftEvents.data, rightEvents.data, thirdEvents.data],
+    );
+    const settingsByJob = useMemo(() => new Map(pickedSettings.map((settings) => [settings.jobId, settings])), [pickedSettings]);
+    const settingsFor = (job: CompareJob): JobSettings => settingsByJob.get(job.id) ?? jobSettings(job, [], {});
+    const diffs = useMemo(
+        () => [
+            ...(picked.length >= 3 ? differencesAcross(picked) : leftJob && rightJob ? differences(leftJob, rightJob) : []),
+            ...settingsDifferences(pickedSettings),
+        ],
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [leftJob, rightJob, thirdJob, pickedSettings],
     );
     const stateDiffers = new Set(picked.map((job) => job.state)).size > 1;
-    const providerDiffers = new Set(picked.map((job) => providerLabel(job))).size > 1;
+    const providerDiffers = new Set(picked.map((job) => settingsProviderLabel(settingsFor(job)))).size > 1;
     const durationDiffers = (() => {
         const known = picked.flatMap((job) => (typeof job.durationMs === 'number' && job.durationMs > 0 ? [job.durationMs] : []));
         return known.length === picked.length && known.length > 1 && Math.max(...known) / Math.min(...known) - 1 > 0.25;
@@ -213,6 +234,11 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
     const filesDiffer = fileCounts.every((count) => count !== undefined) && new Set(fileCounts).size > 1;
     const checkSignature = picked.map((job) => checkOutcomes(job).map((check) => `${check.name}:${check.status}`).join('|'));
     const checksDiffer = new Set(checkSignature).size > 1;
+    const harnessDiffer = new Set(picked.map((job) => settingsHarnessLabel(settingsFor(job)))).size > 1;
+    const budgetDiffer = new Set(picked.map((job) => settingsFor(job).stepBudget)).size > 1;
+    const stepsDiffer = new Set(picked.map((job) => settingsFor(job).stepCount)).size > 1;
+    const timeoutDiffer = new Set(picked.map((job) => settingsFor(job).timeoutSeconds)).size > 1;
+    const runtimeDiffer = new Set(picked.map((job) => settingsFor(job).workerRuntime)).size > 1;
 
     const optionsFor = (selected: string | undefined) => {
         const entries: Array<{ value: string; label: string }> = pickable.map((job) => ({ value: job.id, label: `${jobName(job)} · ${stateMeta(job).label}` }));
@@ -332,7 +358,12 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
                                 <TableBody>
                                     <CompareRow label="State" differ={stateDiffers} cells={picked.map((job) => <StateCell key={job.id} job={job} />)} />
                                     <CompareRow label="Role" cells={picked.map((job) => <Badge key={job.id} variant="secondary">{ROLE_LABEL[job.role] ?? job.role}</Badge>)} />
-                                    <CompareRow label="Provider / model" differ={providerDiffers} cells={picked.map((job) => <span key={job.id}>{providerLabel(job) || '—'}</span>)} />
+                                    <CompareRow label="Harness" differ={harnessDiffer} cells={picked.map((job) => <span key={job.id}>{settingsHarnessLabel(settingsFor(job))}</span>)} />
+                                    <CompareRow label="Provider / model" differ={providerDiffers} cells={picked.map((job) => <span key={job.id}>{settingsProviderLabel(settingsFor(job)) || '—'}</span>)} />
+                                    <CompareRow label="Step budget" differ={budgetDiffer} cells={picked.map((job) => <span key={job.id} className="tabular-nums">{settingsFor(job).stepBudget ?? '—'}</span>)} />
+                                    <CompareRow label="Steps used" differ={stepsDiffer} cells={picked.map((job) => <span key={job.id} className="tabular-nums">{settingsFor(job).stepCount ?? '—'}</span>)} />
+                                    <CompareRow label="Timeout" differ={timeoutDiffer} cells={picked.map((job) => <span key={job.id} className="tabular-nums">{settingsFor(job).timeoutSeconds ? `${settingsFor(job).timeoutSeconds}s` : '—'}</span>)} />
+                                    <CompareRow label="Worker runtime" differ={runtimeDiffer} cells={picked.map((job) => <span key={job.id}>{settingsFor(job).workerRuntime ?? '—'}</span>)} />
                                     <CompareRow label="Duration" differ={durationDiffers} cells={picked.map((job) => <DurationCell key={job.id} job={job} />)} />
                                     <CompareRow label="Cost" cells={picked.map((job) => <CostCell key={job.id} job={job} />)} />
                                     <CompareRow label="Started" cells={picked.map((job) => <Time key={job.id} iso={job.startedAt} />)} />

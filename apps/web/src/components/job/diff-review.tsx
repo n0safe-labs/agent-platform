@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { CheckIcon, MessageSquarePlusIcon, RotateCcwIcon, Trash2Icon, XIcon } from 'lucide-react';
+import { CheckIcon, DownloadIcon, LinkIcon, MessageSquarePlusIcon, RotateCcwIcon, Trash2Icon, XIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
+import { Checkbox } from '@n0safe-labs/ui/components/shadcn/checkbox';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { toast } from '@/components/app/kit';
 import { RelTime } from '@/components/session/rel-time';
@@ -16,6 +17,7 @@ import {
     type DiffAnnotation,
 } from '@/lib/job-annotations';
 import { diffLines, type DiffLineKind } from '@/lib/job-diff';
+import { reviewMarkdown, reviewSummary, shareJobLink, type ReviewJob } from '@/lib/job-export';
 import { cn } from '@/lib/utils';
 
 const TONE: Record<DiffLineKind, string> = {
@@ -45,11 +47,12 @@ export function useDiffAnnotations(jobId: string): [DiffAnnotation[], (next: Dif
     return [list, commit];
 }
 
-function CommentRow({ jobId, annotation, onChanged }: { jobId: string; annotation: DiffAnnotation; onChanged: (next: DiffAnnotation[]) => void }) {
+function CommentRow({ jobId, annotation, onChanged, selected, onSelect }: { jobId: string; annotation: DiffAnnotation; onChanged: (next: DiffAnnotation[]) => void; selected?: boolean; onSelect?: () => void }) {
     const range = annotation.startLine === annotation.endLine ? `line ${annotation.startLine}` : `lines ${annotation.startLine}–${annotation.endLine}`;
     return (
         <li className={cn('grid gap-1 rounded-md border bg-card p-2 text-xs', annotation.resolved && 'opacity-60')}>
             <div className="flex flex-wrap items-center gap-2">
+                {onSelect ? <Checkbox checked={selected ?? false} onCheckedChange={onSelect} aria-label={`Select the comment on ${annotation.file} ${range}`} /> : null}
                 <Badge variant={annotation.resolved ? 'secondary' : 'outline'} className="font-mono font-normal">{annotation.file}:{range}</Badge>
                 <RelTime iso={annotation.createdAt} />
                 <span className="ml-auto flex gap-0.5">
@@ -72,11 +75,34 @@ function CommentRow({ jobId, annotation, onChanged }: { jobId: string; annotatio
     );
 }
 
-/** Overview's list of every diff comment on this job, with the file and line range. */
-export function DiffAnnotationsPanel({ jobId }: { jobId: string }) {
+/** Overview's list of every diff comment on this job, with the file and line range, selection and export. */
+export function DiffAnnotationsPanel({ jobId, job }: { jobId: string; job?: ReviewJob }) {
     const [annotations, setAnnotations] = useDiffAnnotations(jobId);
+    const [selected, setSelected] = useState<Set<string>>(new Set());
+    useEffect(() => setSelected(new Set(annotations.map((entry) => entry.id))), [annotations]);
     if (!annotations.length) return null;
     const open = annotations.filter((entry) => !entry.resolved).length;
+    const reviewJob: ReviewJob = job ?? { id: jobId };
+    const chosen = annotations.filter((entry) => selected.has(entry.id));
+    const origin = typeof window === 'undefined' ? '' : window.location.origin;
+    const toggle = (id: string) => setSelected((current) => {
+        const next = new Set(current);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+    });
+    const exportMarkdown = () => {
+        const blob = new Blob([reviewMarkdown(reviewJob, chosen, [], origin)], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `review-${jobId.slice(0, 8)}.md`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    const copySummary = () => void navigator.clipboard?.writeText(reviewSummary(reviewJob, annotations, origin)).then(() => toast.success('Review summary copied'), () => toast.error('Could not copy the summary'));
+    const copyLink = () => void navigator.clipboard?.writeText(shareJobLink(origin, jobId)).then(() => toast.success('Job link copied'), () => toast.error('Could not copy the link'));
+
     return (
         <section className="grid gap-2" aria-label="Diff comments">
             <div className="flex items-center gap-1.5">
@@ -84,8 +110,27 @@ export function DiffAnnotationsPanel({ jobId }: { jobId: string }) {
                 <h3 className="text-sm font-medium">Diff comments</h3>
                 <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">{open} open · {annotations.length} total</span>
             </div>
+            <div className="flex flex-wrap gap-1">
+                <Button size="xs" variant="outline" disabled={!chosen.length} onClick={exportMarkdown} title="Export the selected comments as Markdown">
+                    <DownloadIcon />Export {chosen.length ? `${chosen.length} ` : ''}Markdown
+                </Button>
+                <Button size="xs" variant="outline" onClick={copySummary} title="Copy a review summary with a link to this job">
+                    <LinkIcon />Copy summary
+                </Button>
+                <Button size="xs" variant="ghost" onClick={copyLink} title="Copy a shareable link to this job">Copy link</Button>
+                <Button size="xs" variant="ghost" onClick={() => setSelected(new Set(annotations.map((entry) => entry.id)))}>Select all</Button>
+            </div>
             <ul className="grid gap-1.5">
-                {annotations.map((annotation) => <CommentRow key={annotation.id} jobId={jobId} annotation={annotation} onChanged={setAnnotations} />)}
+                {annotations.map((annotation) => (
+                    <CommentRow
+                        key={annotation.id}
+                        jobId={jobId}
+                        annotation={annotation}
+                        onChanged={setAnnotations}
+                        selected={selected.has(annotation.id)}
+                        onSelect={() => toggle(annotation.id)}
+                    />
+                ))}
             </ul>
         </section>
     );
