@@ -83,6 +83,82 @@ export function differences(left: CompareJob, right: CompareJob): Difference[] {
 }
 
 /**
+ * The same rules as `differences`, for two or three jobs at once. A field is called out once when the columns do not
+ * agree, so a three-way page does not repeat the same warning per pair.
+ */
+export function differencesAcross(jobs: readonly CompareJob[]): Difference[] {
+    if (jobs.length < 2) return [];
+    const found: Difference[] = [];
+    const labels = jobs.map((job) => stateMeta(job).label);
+    const outcomes = jobs.map((job) => (SUCCESS_STATES.has(job.state) ? 'ok' : FAILED_STATES.has(job.state) ? 'failed' : 'other'));
+
+    if (new Set(jobs.map((job) => job.state)).size > 1) {
+        const succeeded = outcomes.filter((outcome) => outcome === 'ok').length;
+        const failed = outcomes.filter((outcome) => outcome === 'failed').length;
+        found.push({
+            label: succeeded && failed ? (succeeded === 1 ? 'One succeeded where another failed' : 'Outcomes differ') : 'State differs',
+            detail: labels.map((label, index) => `Job ${index + 1} ${label.toLowerCase()}`).join(', ') + '.',
+        });
+    }
+
+    const durations = jobs.flatMap((job) => (typeof job.durationMs === 'number' && job.durationMs > 0 ? [job.durationMs] : []));
+    if (durations.length === jobs.length && durations.length > 1) {
+        const longest = Math.max(...durations);
+        const shortest = Math.min(...durations);
+        const percent = Math.round((longest / shortest - 1) * 100);
+        if (percent > 25) {
+            found.push({
+                label: `Durations differ by ${percent}%`,
+                detail: jobs.map((job, index) => `Job ${index + 1} took ${duration(job.durationMs ?? 0)}`).join(', ') + '.',
+            });
+        }
+    }
+
+    const fileCounts = jobs.map(changedFiles);
+    if (fileCounts.every((count) => count !== undefined) && new Set(fileCounts).size > 1) {
+        found.push({
+            label: 'Changed-file counts differ',
+            detail: jobs.map((job, index) => `Job ${index + 1} changed ${fileCounts[index]} file${fileCounts[index] === 1 ? '' : 's'}`).join(', ') + '.',
+        });
+    }
+
+    const providers = jobs.map(providerLabel);
+    if (new Set(providers).size > 1) {
+        found.push({
+            label: 'Provider or model differs',
+            detail: providers.map((provider, index) => `Job ${index + 1}: ${provider || 'not recorded'}`).join(', ') + '.',
+        });
+    }
+
+    return found;
+}
+
+export type JobCheck = { name: string; status: 'passed' | 'failed' | 'skipped' | 'unknown'; detail?: string };
+
+/** Check outcomes published with the job, when the validator recorded structured entries; the publication outcome is always one. */
+export function checkOutcomes(job: CompareJob): JobCheck[] {
+    const checks: JobCheck[] = [];
+    const raw = job.validation?.checks ?? job.validation?.validationChecks;
+    if (Array.isArray(raw)) {
+        for (const entry of raw) {
+            if (!entry || typeof entry !== 'object') continue;
+            const record = entry as Record<string, unknown>;
+            const name = [record.name, record.label, record.check].find((value): value is string => typeof value === 'string' && value.length > 0);
+            if (!name) continue;
+            const status = record.status ?? record.result;
+            const ok = record.passed === true || record.ok === true || status === 'passed' || status === 'ok' || status === 'success';
+            const failed = record.passed === false || record.ok === false || status === 'failed' || status === 'error' || status === 'failure';
+            checks.push({ name, status: ok ? 'passed' : failed ? 'failed' : 'unknown', ...(typeof record.detail === 'string' ? { detail: record.detail } : {}) });
+        }
+    }
+    const publication = job.validation?.publication;
+    if (publication === 'published') checks.push({ name: 'Publication', status: 'passed' });
+    else if (publication === 'skipped') checks.push({ name: 'Publication', status: 'skipped', ...(typeof job.validation?.publicationReason === 'string' ? { detail: job.validation.publicationReason } : {}) });
+    else if (publication === 'failed') checks.push({ name: 'Publication', status: 'failed' });
+    return checks;
+}
+
+/**
  * Notes that only make sense for some roles: whether anything was published, and what that role does with a run.
  * The role sentence is always known; publication reasons come from `validation`.
  */

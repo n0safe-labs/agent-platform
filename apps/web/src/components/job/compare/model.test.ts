@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { differences, roleNotes, type CompareJob } from './model';
+import { checkOutcomes, differences, differencesAcross, roleNotes, type CompareJob } from './model';
 
 const job = (over: Partial<CompareJob> = {}): CompareJob =>
     ({
@@ -48,6 +48,38 @@ describe('job comparison differences', () => {
         );
         expect(found.map((entry) => entry.label)).toEqual(['Changed-file count differs', 'Provider or model differs']);
         expect(differences(job(), job({ validation: { changedFiles: 2 } }))).toEqual([]);
+    });
+});
+
+describe('three-way comparison', () => {
+    it('calls out a field once when three columns disagree', () => {
+        const found = differencesAcross([
+            job({ id: 'a', durationMs: 60_000, validation: { changedFiles: 2 } }),
+            job({ id: 'b', state: 'FAILED', durationMs: 120_000, validation: { changedFiles: 5 } }),
+            job({ id: 'c', state: 'RUNNING', durationMs: 90_000, validation: { changedFiles: 2 } }),
+        ]);
+        expect(found.map((entry) => entry.label)).toEqual([
+            'One succeeded where another failed',
+            'Durations differ by 100%',
+            'Changed-file counts differ',
+        ]);
+        expect(found[0]?.detail).toContain('Job 2 failed');
+        expect(found[2]?.detail).toContain('Job 2 changed 5 files');
+    });
+
+    it('stays quiet when all three agree and needs at least two jobs', () => {
+        const same = job({ durationMs: 60_000, validation: { changedFiles: 2, publication: 'published' } });
+        expect(differencesAcross([same, same, same])).toEqual([]);
+        expect(differencesAcross([same])).toEqual([]);
+    });
+
+    it('reads structured check outcomes and the publication outcome', () => {
+        const checks = checkOutcomes(job({ validation: { checks: [{ name: 'Tests', passed: true }, { label: 'Lint', status: 'failed' }], publication: 'skipped', publicationReason: 'read-only' } }));
+        expect(checks).toEqual([
+            { name: 'Tests', status: 'passed' },
+            { name: 'Lint', status: 'failed' },
+            { name: 'Publication', status: 'skipped', detail: 'read-only' },
+        ]);
     });
 });
 

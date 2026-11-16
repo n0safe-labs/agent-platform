@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownIcon, ChevronDownIcon, ChevronUpIcon, ChevronsDownUpIcon, ChevronsUpDownIcon, CircleHelpIcon, CircleXIcon, RadioIcon, SearchIcon, TriangleAlertIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
@@ -6,8 +6,9 @@ import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { ToggleGroup, ToggleGroupItem } from '@n0safe-labs/ui/components/shadcn/toggle-group';
 import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { FAILURE_LABEL, TERMINAL_STATES } from '@/lib/format';
-import { filterByMode, itemDomId, toBlocks, VIEW_MODES, type ViewMode } from '@/lib/job-view';
+import { filterByMode, itemDomId, toBlocks, toolDomId, VIEW_MODES, type Block, type ViewMode } from '@/lib/job-view';
 import { type Session } from '@/lib/session';
+import { firstRowOfTurn, scrollToRow, stackRows, turnAnchors, turnAt, windowFor } from '@/lib/transcript-window';
 import { cn } from '@/lib/utils';
 import { TranscriptMinimap } from './minimap';
 import { PresentCard } from './present-card';
@@ -18,28 +19,62 @@ import { AnswerBox, Assistant, NoticeRow, PhaseDivider, Questions, Reasoning, Ta
 import type { TranscriptController } from './transcript-controller';
 import type { AccessRequest, JobDetail } from './use-job-session';
 
-const PAGE = 150; // shortcut: render the newest 150 blocks; older ones on demand (no windowing library)
-
 const reducedMotion = () => typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
+const blockAt = (block: Block): string => {
+    if (block.kind === 'item' || block.kind === 'phase') return block.item.at;
+    if (block.kind === 'change') return block.tool.startedAt;
+    return block.tools[0]?.startedAt ?? '';
+};
+
+const blockDomId = (block: Block): string => {
+    if (block.kind === 'change') return toolDomId(block.tool.id);
+    if (block.kind === 'item' || block.kind === 'phase') return itemDomId(block.item);
+    return block.tools[0] ? toolDomId(block.tools[0].id) : '';
+};
+
+/** The block that owns a DOM id, including a tool inside a grouped row. -1 when this lens hides it. */
+function rowOfDomId(blocks: readonly Block[], id: string): number {
+    return blocks.findIndex((block) => blockDomId(block) === id || (block.kind === 'tools' || block.kind === 'reads' ? block.tools.some((tool) => toolDomId(tool.id) === id) : false));
+}
+
 /**
- * The conversation: a toolbar (view, search, errors, follow-live) over a scroller. Blocks are phase dividers, grouped reads,
- * change rows, command groups and messages. The view state lives in `controller` so the page can drive it (j/k, Files tab).
+ * The conversation: a toolbar (view, search, errors, follow-live) over a windowed scroller. Only the rows around the
+ * viewport are in the DOM, so a 5k-event session scrolls without long tasks; measured heights replace the estimate as rows
+ * settle. A sticky header names the current turn and jumps to another one.
  */
 export function Transcript({ job, session, live, accessRequests, controller, loading = false, className }: { job: JobDetail; session: Session; live: boolean; accessRequests: AccessRequest[]; controller: TranscriptController; loading?: boolean; className?: string }) {
-    const { mode, query, follow, expand, showAll, focus, errors, errorAt, matches, matchAt } = controller;
-    const [limit, setLimit] = useState(PAGE);
+    const { mode, query, follow, expand, focus, errors, errorAt, matches, matchAt } = controller;
     const [atBottom, setAtBottom] = useState(true);
+    const [viewport, setViewport] = useState({ top: 0, height: 600 });
+    const [measure, setMeasure] = useState(0);
     const scroller = useRef<HTMLDivElement>(null);
     const inner = useRef<HTMLDivElement>(null);
     const stick = useRef(true);
+    const heights = useRef(new Map<string, number>());
+    const offsetsRef = useRef<number[]>([]);
 
     const visible = useMemo(() => filterByMode(session.items, mode), [session.items, mode]);
-    const effectiveLimit = showAll ? Number.MAX_SAFE_INTEGER : limit;
-    const blocks = useMemo(() => toBlocks(visible.slice(-effectiveLimit)), [visible, effectiveLimit]);
-    const hidden = Math.max(0, visible.length - effectiveLimit);
+    const blocks = useMemo(() => toBlocks(visible), [visible]);
+    const keys = useMemo(() => blocks.map((block) => block.key), [blocks]);
+    const { offsets, sizes, total } = useMemo(() => stackRows(keys, heights.current), [keys, measure]);
+    offsetsRef.current = offsets;
+    const viewWindow = windowFor(offsets, sizes, total, viewport.top, viewport.height, 4);
     const prompt = session.task ?? job.prompt;
     const promptShown = (mode === 'all' || mode === 'messages');
+
+    const turns = session.turns;
+    const anchors = useMemo(() => turnAnchors(turns), [turns]);
+    const turnOf = useMemo(() => {
+        const map = new Map<string, string>();
+        for (const block of blocks) {
+            const id = turnAt(turns, blockAt(block));
+            if (id) map.set(block.key, id);
+        }
+        return map;
+    }, [blocks, turns]);
+    const currentTurnId = turnOf.get(keys[viewWindow.start] ?? '') ?? null;
+    const currentTurn = anchors.find((entry) => entry.id === currentTurnId) ?? null;
 
     const lastQuestions = [...session.items].reverse().find((item) => item.kind === 'questions');
     const waiting = job.state === 'WAITING_FOR_INPUT';
@@ -51,26 +86,60 @@ export function Transcript({ job, session, live, accessRequests, controller, loa
     const finished = TERMINAL_STATES.includes(job.state);
     const focusId = focus?.id ?? null;
 
-    // Stick to the end while following (live) or while the reader never left it (a finished job opens at its end).
-    useEffect(() => {
-        const content = inner.current;
-        if (!content || typeof ResizeObserver === 'undefined') return;
-        const observer = new ResizeObserver(() => {
+    // Measure only the rows that are in the DOM this frame; a changed height re-stacks once, not on every scroll.
+    useLayoutEffect(() => {
+        const root = inner.current;
+        if (!root) return;
+        const anchor = viewWindow.start;
+        const before = offsetsRef.current[anchor] ?? 0;
+        let changed = false;
+        for (const node of root.querySelectorAll<HTMLElement>('[data-row-key]')) {
+            const key = node.dataset.rowKey;
+            if (!key) continue;
+            const height = node.getBoundingClientRect().height;
+            if (height > 0 && Math.abs((heights.current.get(key) ?? 0) - height) > 0.5) {
+                heights.current.set(key, height);
+                changed = true;
+            }
+        }
+        if (changed) {
+            // Rows above the anchors grew: keep the same row under the reader's eyes instead of jumping.
+            const after = stackRows(keys, heights.current).offsets[anchor] ?? before;
             const el = scroller.current;
-            if (el && stick.current) el.scrollTop = el.scrollHeight;
-        });
-        observer.observe(content);
+            if (el && after !== before) el.scrollTop += after - before;
+            setMeasure((value) => value + 1);
+        }
+    });
+
+    // The scroller reports its own height (side panel, window resize) and the scroll position that picks the window.
+    useEffect(() => {
+        const el = scroller.current;
+        if (!el) return;
+        const read = () => setViewport({ top: el.scrollTop, height: el.clientHeight });
+        read();
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(read);
+        observer.observe(el);
         return () => observer.disconnect();
     }, []);
+
+    // Follow-live (or a reader who never left the bottom) stays at the newest row as blocks and heights arrive.
+    useEffect(() => {
+        const el = scroller.current;
+        if (el && stick.current) el.scrollTop = el.scrollHeight;
+    }, [blocks.length, total]);
+
     useEffect(() => {
         if (live) stick.current = follow;
     }, [follow, live]);
+
     const onScroll = () => {
         const el = scroller.current;
         if (!el) return;
         const near = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
         stick.current = near;
         setAtBottom(near);
+        setViewport({ top: el.scrollTop, height: el.clientHeight });
         if (live && near !== follow) controller.setFollow(near);
     };
     const jump = () => {
@@ -80,17 +149,42 @@ export function Transcript({ job, session, live, accessRequests, controller, loa
         if (live) controller.setFollow(true);
         el.scrollTo({ top: el.scrollHeight, behavior: reducedMotion() ? 'auto' : 'smooth' });
     };
+    const goToRow = (index: number) => {
+        const el = scroller.current;
+        if (!el || index < 0) return;
+        stick.current = false;
+        el.scrollTo({ top: scrollToRow(offsetsRef.current, index), behavior: reducedMotion() ? 'auto' : 'smooth' });
+    };
 
-    // A jump (j/k, a search match, the Files tab): the groups open on this render, so look for the element a moment later.
+    // A jump from j/k, search, Files or a turn picker scrolls the virtual window instead of hunting for a DOM node.
     useEffect(() => {
         if (!focus) return;
         stick.current = false;
-        const go = () => document.getElementById(focus.id)?.scrollIntoView({ block: 'center', behavior: reducedMotion() ? 'auto' : 'smooth' });
-        const timers = [setTimeout(go, 50), setTimeout(go, 300)];
+        const go = () => goToRow(rowOfDomId(blocks, focus.id));
+        const timers = [setTimeout(go, 40), setTimeout(go, 220)];
         return () => timers.forEach(clearTimeout);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [focus]);
 
     const empty = !loading && !session.items.length;
+    const renderBlock = (block: Block) => {
+        if (block.kind === 'reads') return <ReadsGroup key={block.key} tools={block.tools} expand={expand} focusId={focusId} query={query} />;
+        if (block.kind === 'tools') return <ToolGroup key={block.key} tools={block.tools} expand={expand} focusId={focusId} query={query} />;
+        if (block.kind === 'change') return <ChangeRow key={block.key} tool={block.tool} expand={expand} focusId={focusId} query={query} />;
+        if (block.kind === 'phase') {
+            const domId = itemDomId(block.item);
+            return <PhaseDivider key={block.key} item={block.item} phase={block.phase} requests={accessRequests} focused={focusId === domId} domId={domId} />;
+        }
+        const { item } = block;
+        const domId = itemDomId(item);
+        const focused = focusId === domId;
+        if (item.kind === 'text') return <Assistant key={item.key} text={item.text} at={item.at} streaming={streaming && item === last} query={query} focused={focused} domId={domId} collapsible={item !== last} />;
+        if (item.kind === 'reasoning') return <Reasoning key={item.key} text={item.text} live={live && item === last} query={query} focused={focused} domId={domId} />;
+        if (item.kind === 'questions') return <div key={item.key} id={domId} className="scroll-mt-16"><Questions questions={item.questions} form={item.form} answered={item.answered} jobId={job.id} ask={askNow && item === lastQuestions && !item.answered} /></div>;
+        if (item.kind === 'present') return <div key={item.key} id={domId} className={cn('scroll-mt-16 rounded-lg', focused && 'ring-2 ring-primary')}><PresentCard card={item.card} /></div>;
+        return item.kind === 'notice' ? <NoticeRow key={item.key} item={item} requests={accessRequests} query={query} focused={focused} domId={domId} /> : null;
+    };
+
     return (
         <div className={cn('relative flex min-h-0 flex-col overflow-hidden rounded-lg border bg-card', className)}>
             <div className="flex flex-wrap items-center gap-2 border-b p-2">
@@ -150,6 +244,23 @@ export function Transcript({ job, session, live, accessRequests, controller, loa
             <div ref={scroller} onScroll={onScroll} role="log" aria-label="Agent session transcript" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 {/* One shrinkable column: a wide code block or table scrolls inside itself, never the whole chat sideways. */}
                 <div ref={inner} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 p-4">
+                    {anchors.length ? (
+                        <div className="sticky top-0 z-10 -mx-4 -mt-4 flex items-center gap-2 border-b bg-background/95 px-4 py-1.5 backdrop-blur">
+                            <label className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground" htmlFor="transcript-turn">Turn</label>
+                            <select
+                                id="transcript-turn"
+                                className="h-7 min-w-0 flex-1 rounded-md border bg-background px-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                value={currentTurnId ?? ''}
+                                onChange={(event) => goToRow(firstRowOfTurn(keys, turnOf, event.target.value))}
+                                aria-label="Jump to a turn"
+                            >
+                                {anchors.map((anchor) => <option key={anchor.id} value={anchor.id}>{anchor.label}{anchor.endAt ? ` · ${new Date(anchor.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}` : ''}</option>)}
+                            </select>
+                            <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">{currentTurn ? currentTurn.label : ''}</span>
+                            <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">{viewWindow.start + 1}–{viewWindow.end} / {blocks.length}</span>
+                        </div>
+                    ) : null}
+
                     {loading ? (
                         <div className="grid gap-3" role="status" aria-label="Loading the session">
                             <Skeleton className="ml-auto h-16 w-3/4" />
@@ -159,25 +270,17 @@ export function Transcript({ job, session, live, accessRequests, controller, loa
                         </div>
                     ) : null}
                     {!loading && promptShown ? <TaskPrompt prompt={prompt} title={job.issueTitle ?? `Work on ${job.sourceRef}`} /> : null}
-                    {hidden ? <Button size="xs" variant="outline" className="justify-self-center" onClick={() => setLimit(limit + PAGE)}>Show {Math.min(hidden, PAGE)} earlier of {hidden}</Button> : null}
 
-                    {blocks.map((block) => {
-                        if (block.kind === 'reads') return <ReadsGroup key={block.key} tools={block.tools} expand={expand} focusId={focusId} query={query} />;
-                        if (block.kind === 'tools') return <ToolGroup key={block.key} tools={block.tools} expand={expand} focusId={focusId} query={query} />;
-                        if (block.kind === 'change') return <ChangeRow key={block.key} tool={block.tool} expand={expand} focusId={focusId} query={query} />;
-                        if (block.kind === 'phase') {
-                            const domId = itemDomId(block.item);
-                            return <PhaseDivider key={block.key} item={block.item} phase={block.phase} requests={accessRequests} focused={focusId === domId} domId={domId} />;
-                        }
-                        const { item } = block;
-                        const domId = itemDomId(item);
-                        const focused = focusId === domId;
-                        if (item.kind === 'text') return <Assistant key={item.key} text={item.text} at={item.at} streaming={streaming && item === last} query={query} focused={focused} domId={domId} collapsible={item !== last} />;
-                        if (item.kind === 'reasoning') return <Reasoning key={item.key} text={item.text} live={live && item === last} query={query} focused={focused} domId={domId} />;
-                        if (item.kind === 'questions') return <div key={item.key} id={domId} className="scroll-mt-16"><Questions questions={item.questions} form={item.form} answered={item.answered} jobId={job.id} ask={askNow && item === lastQuestions && !item.answered} /></div>;
-                        if (item.kind === 'present') return <div key={item.key} id={domId} className={cn('scroll-mt-16 rounded-lg', focused && 'ring-2 ring-primary')}><PresentCard card={item.card} /></div>;
-                        return item.kind === 'notice' ? <NoticeRow key={item.key} item={item} requests={accessRequests} query={query} focused={focused} domId={domId} /> : null;
-                    })}
+                    <div className="relative" style={{ height: total }} data-window-start={viewWindow.start} data-window-end={viewWindow.end}>
+                        {blocks.slice(viewWindow.start, viewWindow.end).map((block, index) => {
+                            const row = viewWindow.start + index;
+                            return (
+                                <div key={block.key} data-row-key={block.key} className="pb-3" style={{ position: 'absolute', top: offsets[row], left: 0, right: 0 }}>
+                                    {renderBlock(block)}
+                                </div>
+                            );
+                        })}
+                    </div>
 
                     {!loading && !visible.length && session.items.length ? (
                         <p className="py-6 text-center text-sm text-muted-foreground">{mode === 'errors' ? 'No errors in this session.' : 'Nothing to show in this view.'}</p>

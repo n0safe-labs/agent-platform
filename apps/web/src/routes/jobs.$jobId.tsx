@@ -1,25 +1,39 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, createFileRoute } from '@tanstack/react-router';
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Notice } from '@/components/app/kit';
 import { CostChip } from '@/components/costs/cost-chip';
+import { ArtifactPreviewPanel } from '@/components/job/artifact-preview';
+import { ChecksPanel } from '@/components/job/checks-panel';
+import { DependencyGraphPanel } from '@/components/job/dependency-graph';
+import { FlowPanel } from '@/components/job/flow-panel';
 import { JobHeader } from '@/components/job/job-header';
+import { JobTabBar } from '@/components/job/job-tabs';
+import { LogsPanel } from '@/components/job/logs-panel';
+import { CrossAgentTracePanel } from '@/components/job/observability-panels';
 import { QuickActions } from '@/components/job/quick-actions';
 import { Rail, RAIL_TABS, useRailCounts, type RailTab } from '@/components/job/rail';
+import { ReviewFilesPanel } from '@/components/job/review-files-panel';
 import { useJobShortcuts } from '@/components/job/use-shortcuts';
 import { useInbox } from '@/components/session/hitl';
 import { Transcript } from '@/components/session/transcript';
 import { useTranscriptController } from '@/components/session/transcript-controller';
-import { useJobSession, type JobDetail } from '@/components/session/use-job-session';
+import { useJobSession, useNow, type JobDetail } from '@/components/session/use-job-session';
 import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
+import { deriveFiles } from '@/lib/job-view';
+import { tabCount, tabForKey, tabFromSearch, tabSearch, type JobTab } from '@/lib/job-tabs';
+import { TERMINAL_STATES } from '@/lib/format';
+import { checkOutcomes } from '@/components/job/compare/model';
 import { cn } from '@/lib/utils';
 
 export const Route = createFileRoute('/jobs/$jobId')({
+    validateSearch: (search: Record<string, unknown>): { tab?: JobTab } => tabSearch(tabFromSearch(search)),
     head: () => ({ meta: [{ title: 'Job · Agent Platform' }] }),
     component: JobDetailPage,
 });
+
 
 const RAIL_KEY = 'job-rail-collapsed';
 const RAIL_TAB_KEY = 'job-rail-tab';
@@ -48,6 +62,13 @@ type MobileView = 'session' | RailTab;
  */
 function JobDetailPage() {
     const { jobId } = Route.useParams();
+    const { tab: searchTab } = Route.useSearch();
+    const navigate = useNavigate();
+    const tab = searchTab ?? 'overview';
+    const goTab = (next: JobTab) => {
+        if (next === tab) return;
+        void navigate({ to: '/jobs/$jobId', params: { jobId }, search: tabSearch(next), replace: true });
+    };
     const { canWrite } = useAuth();
     const [mounted, setMounted] = useState(false);
     const [collapsed, setCollapsedState] = useState(false);
@@ -75,6 +96,22 @@ function JobDetailPage() {
     const { jobQuery, eventsQuery, session, sessionLive, accessRequests, parent, events, children } = data;
     const controller = useTranscriptController(session, sessionLive);
     const inbox = useInbox(jobId, accessRequests);
+    const now = useNow(data.live || children.some((child) => !TERMINAL_STATES.includes(child.state)));
+
+    // 1-5 switch the job's lens without stealing keys from a field the person is typing in.
+    useEffect(() => {
+        const onKey = (event: KeyboardEvent) => {
+            if (event.defaultPrevented) return;
+            const target = event.target as HTMLElement | null;
+            if (target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"], [role="listbox"]')) return;
+            const next = tabForKey(event.key, event.ctrlKey, event.metaKey, event.altKey);
+            if (!next) return;
+            event.preventDefault();
+            if (next !== tab) void navigate({ to: '/jobs/$jobId', params: { jobId }, search: tabSearch(next), replace: true });
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [jobId, navigate, tab]);
 
     const showSession = () => {
         setMobileView('session');
@@ -125,6 +162,14 @@ function JobDetailPage() {
         }
     };
 
+    const tabCounts = {
+        overview: '' as const,
+        flow: tabCount(children.length),
+        files: tabCount(deriveFiles(session).changed.length),
+        checks: tabCount(checkOutcomes(job).length + 2),
+        logs: tabCount(events.length),
+    };
+
     // One screen: the header stays put and only the transcript and the rail scroll inside their own cards.
     return (
         <div className="flex h-[calc(100dvh-5rem)] flex-col gap-3 overflow-hidden md:h-[calc(100dvh-4rem)]">
@@ -140,6 +185,8 @@ function JobDetailPage() {
                 actions={<QuickActions job={job} session={session} canWrite={canWrite} controller={controller} tellOpen={tellOpen} onTellOpenChange={setTellOpen} helpOpen={helpOpen} onHelpOpenChange={setHelpOpen} />}
             />
 
+            <JobTabBar tab={tab} onTab={goTab} counts={tabCounts} />
+
             {waitingForAccess ? (
                 <Notice tone="warn" title="The agent needs access to more repositories">An administrator must decide before it continues. The requests are in the transcript and under Activity.</Notice>
             ) : job.state === 'WAITING_FOR_INPUT' ? (
@@ -151,19 +198,41 @@ function JobDetailPage() {
                 </Notice>
             ) : null}
 
-            <div className={cn('grid min-h-0 flex-1 gap-4', collapsed ? 'lg:grid-cols-[minmax(0,1fr)_3rem]' : 'lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_26rem]')}>
-                <div ref={transcriptBox} className={cn('min-h-0 min-w-0', mobileView !== 'session' && 'max-lg:hidden')}>
-                    <Transcript job={job} session={session} live={sessionLive} accessRequests={accessRequests} controller={controller} loading={eventsQuery.isLoading} className="h-full min-h-0" />
+            {tab === 'overview' ? (
+                <div className={cn('grid min-h-0 flex-1 gap-4', collapsed ? 'lg:grid-cols-[minmax(0,1fr)_3rem]' : 'lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_26rem]')}>
+                    <div ref={transcriptBox} className={cn('min-h-0 min-w-0', mobileView !== 'session' && 'max-lg:hidden')}>
+                        <Transcript job={job} session={session} live={sessionLive} accessRequests={accessRequests} controller={controller} loading={eventsQuery.isLoading} className="h-full min-h-0" />
+                    </div>
+                    <div className={cn('min-h-0 min-w-0', mobileView === 'session' && 'max-lg:hidden')}>
+                        <Rail job={job} data={data} controller={controller} tab={railTab} onTab={onTab} collapsed={collapsed} onCollapsed={setCollapsed} onOpenSession={showSession} onTell={() => setTellOpen(true)} />
+                    </div>
                 </div>
-                <div className={cn('min-h-0 min-w-0', mobileView === 'session' && 'max-lg:hidden')}>
-                    <Rail job={job} data={data} controller={controller} tab={railTab} onTab={onTab} collapsed={collapsed} onCollapsed={setCollapsed} onOpenSession={showSession} onTell={() => setTellOpen(true)} />
+            ) : (
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 scrollbar-thin">
+                    {tab === 'flow' ? (
+                        <div className="grid gap-6 pb-4">
+                            <DependencyGraphPanel jobId={job.id} />
+                            <CrossAgentTracePanel jobId={job.id} />
+                            <FlowPanel job={job} session={session} live={sessionLive} now={now} controller={controller} events={events} />
+                        </div>
+                    ) : tab === 'files' ? (
+                        <div className="grid gap-6 pb-4">
+                            <ReviewFilesPanel job={job} session={session} controller={controller} />
+                            <ArtifactPreviewPanel jobId={job.id} />
+                        </div>
+                    ) : tab === 'checks' ? (
+                        <div className="pb-4"><ChecksPanel job={job} session={session} /></div>
+                    ) : (
+                        <div className="pb-4"><LogsPanel events={events} /></div>
+                    )}
                 </div>
-            </div>
+            )}
 
-            <MobileBar view={mobileView} onView={(view) => (view === 'session' ? setMobileView('session') : onTab(view))} job={job} data={data} />
+            {tab === 'overview' ? <MobileBar view={mobileView} onView={(view) => (view === 'session' ? setMobileView('session') : onTab(view))} job={job} data={data} /> : null}
         </div>
     );
 }
+
 
 /** The rail's tabs for narrow screens: the bottom row of the job screen, so the page itself never scrolls. */
 function MobileBar({ view, onView, job, data }: { view: MobileView; onView: (view: MobileView) => void; job: Parameters<typeof useRailCounts>[0]; data: Parameters<typeof useRailCounts>[1] }) {

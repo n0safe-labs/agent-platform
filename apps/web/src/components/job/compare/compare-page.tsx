@@ -9,10 +9,11 @@ import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@n0safe-labs/ui/components/shadcn/table';
 import { EmptyState, Notice, PageHeader, SelectField, StatusBadge } from '@/components/app/kit';
 import { RichText } from '@/components/rich-text';
-import { orpc } from '@/lib/api';
+import { apiBaseUrl, orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { duration, FAILURE_LABEL, ROLE_LABEL, stateMeta, STATE_META } from '@/lib/format';
-import { changedFiles, differences, providerLabel, roleNotes, type CompareJob } from './model';
+import { formatUsd } from '@/lib/observability';
+import { changedFiles, checkOutcomes, differences, differencesAcross, providerLabel, roleNotes, type CompareJob } from './model';
 
 export type CompareSelection = { left?: string; right?: string };
 
@@ -27,12 +28,11 @@ function Time({ iso }: { iso: string | null }) {
     return <time dateTime={iso} title={iso}>{new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>;
 }
 
-function CompareRow({ label, left, right }: { label: string; left: ReactNode; right: ReactNode }) {
+function CompareRow({ label, cells, differ = false }: { label: string; cells: ReactNode[]; differ?: boolean }) {
     return (
-        <TableRow>
+        <TableRow className={differ ? 'bg-warning/5' : undefined}>
             <TableHead scope="row" className="w-32 align-top text-xs font-medium tracking-wide text-muted-foreground uppercase">{label}</TableHead>
-            <TableCell className="align-top">{left}</TableCell>
-            <TableCell className="align-top">{right}</TableCell>
+            {cells.map((cell, index) => <TableCell key={index} className="align-top">{cell}</TableCell>)}
         </TableRow>
     );
 }
@@ -48,9 +48,64 @@ function DurationCell({ job }: { job: CompareJob }) {
     return <span className="text-muted-foreground">—</span>;
 }
 
+/** Recorded spend for one column, from the costs API; unpriced models say so instead of pretending zero. */
+function CostCell({ job }: { job: CompareJob }) {
+    const query = useQuery({ ...orpc.costs.job.queryOptions({ input: { jobId: job.id } }), retry: false, staleTime: 60_000 });
+    if (query.isLoading) return <span className="text-muted-foreground">…</span>;
+    const cost = query.data;
+    if (!cost) return <span className="text-muted-foreground">—</span>;
+    if (!cost.priced || cost.costUsd === null) return <span className="text-muted-foreground" title={`${cost.calls} calls · no price configured`}>Unpriced</span>;
+    return <span className="tabular-nums" title={`${cost.calls} calls · ${cost.inputTokens.toLocaleString()} in / ${cost.outputTokens.toLocaleString()} out`}>{formatUsd(cost.costUsd)}</span>;
+}
+
 function FilesCell({ job }: { job: CompareJob }) {
     const files = changedFiles(job);
     return files !== undefined ? `${files} file${files === 1 ? '' : 's'}` : <span className="text-muted-foreground">—</span>;
+}
+
+type DiffSummary = { files: Array<{ path: string; additions: number; deletions: number; status: string }>; total: number };
+
+/** The published file list, loaded per column; the count in `validation` is shown while it loads or when there is none. */
+function ChangedFilesCell({ job }: { job: CompareJob }) {
+    const query = useQuery({
+        queryKey: ['compare', 'diff', job.id],
+        queryFn: async (): Promise<DiffSummary> => {
+            const response = await fetch(`${apiBaseUrl}/agent-jobs/${job.id}/diff`, { credentials: 'include' });
+            if (!response.ok) throw new Error(`Diff failed (${response.status})`);
+            return (await response.json()) as DiffSummary;
+        },
+        retry: false,
+    });
+    const files = query.data?.files ?? [];
+    if (!files.length) return <FilesCell job={job} />;
+    return (
+        <div className="grid max-h-48 gap-0.5 overflow-auto text-xs" aria-label="Changed files">
+            {files.map((file) => (
+                <span key={file.path} className="flex min-w-0 gap-1">
+                    <span className="min-w-0 flex-1 truncate font-mono" title={file.path}>{file.path}</span>
+                    <span className="shrink-0 text-success tabular-nums">+{file.additions}</span>
+                    <span className="shrink-0 text-destructive tabular-nums">−{file.deletions}</span>
+                </span>
+            ))}
+        </div>
+    );
+}
+
+const CHECK_TONE = { passed: 'border-success/40 text-success', failed: 'border-destructive/40 text-destructive', skipped: 'text-muted-foreground', unknown: 'border-warning/40 text-warning' } as const;
+
+function ChecksCell({ job }: { job: CompareJob }) {
+    const checks = checkOutcomes(job);
+    if (!checks.length) return <span className="text-muted-foreground">—</span>;
+    return (
+        <ul className="grid gap-1 text-xs">
+            {checks.map((check) => (
+                <li key={check.name} className="flex items-center gap-1.5">
+                    <Badge variant="outline" className={CHECK_TONE[check.status]}>{check.status}</Badge>
+                    <span className="min-w-0 truncate" title={check.detail}>{check.name}</span>
+                </li>
+            ))}
+        </ul>
+    );
 }
 
 function CommitCell({ job }: { job: CompareJob }) {
@@ -112,20 +167,25 @@ function NotesCell({ job }: { job: CompareJob }) {
 }
 
 /**
- * Side-by-side comparison of two jobs. Selection lives in the URL (`?left=&right=`) so a comparison can be shared;
- * the pickers list the recent jobs, narrowed by repository and state without another request.
+ * Side-by-side comparison of two or three jobs. The two named sides live in the URL (`?left=&right=`); a third is kept in
+ * the URL too (`?third=`) so a three-way comparison survives a reload and a copy.
  */
 export function ComparePage({ left, right, onSelect }: { left?: string | undefined; right?: string | undefined; onSelect: (next: CompareSelection) => void }) {
     const { isMember, isLoading: authLoading } = useAuth();
     const [mounted, setMounted] = useState(false);
     const [repository, setRepository] = useState('');
     const [state, setState] = useState('');
+    const [third, setThird] = useState<string | undefined>(() => {
+        if (typeof window === 'undefined') return undefined;
+        return new URLSearchParams(window.location.search).get('third') ?? undefined;
+    });
     useEffect(() => setMounted(true), []);
     const ready = mounted && isMember;
 
     const list = useQuery({ ...orpc.agentJobs.list.queryOptions({ input: { limit: 100 } }), enabled: ready, refetchInterval: 60_000 });
     const leftQuery = useQuery({ ...orpc.agentJobs.get.queryOptions({ input: { jobId: left ?? '' } }), enabled: ready && Boolean(left), retry: false });
     const rightQuery = useQuery({ ...orpc.agentJobs.get.queryOptions({ input: { jobId: right ?? '' } }), enabled: ready && Boolean(right), retry: false });
+    const thirdQuery = useQuery({ ...orpc.agentJobs.get.queryOptions({ input: { jobId: third ?? '' } }), enabled: ready && Boolean(third), retry: false });
 
     const jobs = list.data?.jobs ?? [];
     const repositories = useMemo(() => [...new Set(jobs.map((job) => job.repositoryFullName))].sort(), [jobs]);
@@ -136,13 +196,29 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
 
     const leftJob = leftQuery.data?.job;
     const rightJob = rightQuery.data?.job;
-    const diffs = useMemo(() => (leftJob && rightJob ? differences(leftJob, rightJob) : []), [leftJob, rightJob]);
+    const thirdJob = thirdQuery.data?.job;
+    const picked = [leftJob, rightJob, thirdJob].filter((job): job is CompareJob => Boolean(job));
+    const diffs = useMemo(
+        () => (picked.length >= 3 ? differencesAcross(picked) : leftJob && rightJob ? differences(leftJob, rightJob) : []),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [leftJob, rightJob, thirdJob],
+    );
+    const stateDiffers = new Set(picked.map((job) => job.state)).size > 1;
+    const providerDiffers = new Set(picked.map((job) => providerLabel(job))).size > 1;
+    const durationDiffers = (() => {
+        const known = picked.flatMap((job) => (typeof job.durationMs === 'number' && job.durationMs > 0 ? [job.durationMs] : []));
+        return known.length === picked.length && known.length > 1 && Math.max(...known) / Math.min(...known) - 1 > 0.25;
+    })();
+    const fileCounts = picked.map(changedFiles);
+    const filesDiffer = fileCounts.every((count) => count !== undefined) && new Set(fileCounts).size > 1;
+    const checkSignature = picked.map((job) => checkOutcomes(job).map((check) => `${check.name}:${check.status}`).join('|'));
+    const checksDiffer = new Set(checkSignature).size > 1;
 
     const optionsFor = (selected: string | undefined) => {
         const entries: Array<{ value: string; label: string }> = pickable.map((job) => ({ value: job.id, label: `${jobName(job)} · ${stateMeta(job).label}` }));
         // A job opened from a shared link may be older than the recent list: keep it selectable instead of blank.
         if (selected && !entries.some((entry) => entry.value === selected)) {
-            const known = selected === left ? leftJob : rightJob;
+            const known = [leftJob, rightJob, thirdJob].find((job) => job?.id === selected);
             entries.unshift({ value: selected, label: known ? `${jobName(known)} · ${stateMeta(known).label}` : selected });
         }
         return entries;
@@ -150,13 +226,21 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
 
     const pick = (side: 'left' | 'right', value: string) =>
         onSelect(side === 'left' ? { left: value || undefined, right } : { left, right: value || undefined });
+    const pickThird = (value: string) => {
+        const next = value || undefined;
+        setThird(next);
+        const url = new URL(window.location.href);
+        if (next) url.searchParams.set('third', next);
+        else url.searchParams.delete('third');
+        window.history.replaceState({}, '', url);
+    };
     const swap = () => onSelect({ left: right, right: left });
 
     return (
         <div className="grid gap-6">
             <PageHeader
                 title="Compare jobs"
-                description="Two jobs side by side: what ran, how long it took, what it changed, and what actually differs."
+                description="Two or three jobs side by side: what ran, how long it took, what it changed, and what actually differs."
                 actions={
                     <Button variant="outline" disabled={!left || !right} onClick={swap}>
                         <ArrowLeftRightIcon />Swap sides
@@ -167,6 +251,7 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
             <div className="flex flex-wrap items-end gap-3">
                 <SelectField className="w-72" label="Left job" value={left ?? ''} options={optionsFor(left)} clearLabel="Choose a job" onChange={(value) => pick('left', String(value))} disabled={!ready} />
                 <SelectField className="w-72" label="Right job" value={right ?? ''} options={optionsFor(right)} clearLabel="Choose a job" onChange={(value) => pick('right', String(value))} disabled={!ready} />
+                <SelectField className="w-72" label="Third job (optional)" value={third ?? ''} options={optionsFor(third)} clearLabel="Compare only two" onChange={(value) => pickThird(String(value))} disabled={!ready} />
                 <SelectField small className="w-52" label="Repository" value={repository} options={repositories.map((fullName) => ({ value: fullName, label: fullName }))} clearLabel="All repositories" onChange={setRepository} />
                 <SelectField small className="w-44" label="State" value={state} options={STATE_OPTIONS} clearLabel="All states" onChange={setState} />
             </div>
@@ -193,22 +278,22 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
                     {!jobs.length
                         ? 'No jobs have run yet. Once one does, it appears here.'
                         : pickable.length
-                          ? 'Choose a job on each side, or open a shared link with ?left=<job id>&right=<job id>.'
+                          ? 'Choose a job on each side, or a third one, or open a shared link with ?left=<job id>&right=<job id>&third=<job id>.'
                           : 'No recent job matches these filters. Try clearing the repository or state filter.'}
                 </EmptyState>
-            ) : leftQuery.isLoading || rightQuery.isLoading ? (
+            ) : leftQuery.isLoading || rightQuery.isLoading || (third && thirdQuery.isLoading) ? (
                 <div className="grid gap-3" aria-busy="true">
                     <Skeleton className="h-8 w-64" /><Skeleton className="h-64" />
                 </div>
-            ) : leftQuery.error || rightQuery.error ? (
-                <Notice tone="err" title="Could not load both jobs">
-                    {leftQuery.error?.message ?? rightQuery.error?.message}
+            ) : leftQuery.error || rightQuery.error || (third && thirdQuery.error) ? (
+                <Notice tone="err" title="Could not load all the jobs">
+                    {leftQuery.error?.message ?? rightQuery.error?.message ?? thirdQuery.error?.message}
                     <div className="mt-2 flex gap-2">
-                        <Button size="sm" variant="outline" onClick={() => { void leftQuery.refetch(); void rightQuery.refetch(); }}>Retry</Button>
+                        <Button size="sm" variant="outline" onClick={() => { void leftQuery.refetch(); void rightQuery.refetch(); void thirdQuery.refetch(); }}>Retry</Button>
                         <Button size="sm" variant="outline" onClick={() => onSelect({})}>Clear the comparison</Button>
                     </div>
                 </Notice>
-            ) : leftJob && rightJob ? (
+            ) : leftJob && rightJob && (!third || thirdJob) ? (
                 <>
                     <Card>
                         <CardHeader>
@@ -236,29 +321,29 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
                                 <TableHeader>
                                     <TableRow>
                                         <TableHead className="w-32">Field</TableHead>
-                                        <TableHead>
-                                            <Link to="/jobs/$jobId" params={{ jobId: leftJob.id }} className="font-medium underline-offset-4 hover:underline">{jobName(leftJob)}</Link>
-                                            <p className="text-xs font-normal text-muted-foreground">{leftJob.sourceRef}</p>
-                                        </TableHead>
-                                        <TableHead>
-                                            <Link to="/jobs/$jobId" params={{ jobId: rightJob.id }} className="font-medium underline-offset-4 hover:underline">{jobName(rightJob)}</Link>
-                                            <p className="text-xs font-normal text-muted-foreground">{rightJob.sourceRef}</p>
-                                        </TableHead>
+                                        {picked.map((job) => (
+                                            <TableHead key={job.id}>
+                                                <Link to="/jobs/$jobId" params={{ jobId: job.id }} className="font-medium underline-offset-4 hover:underline">{jobName(job)}</Link>
+                                                <p className="text-xs font-normal text-muted-foreground">{job.sourceRef}</p>
+                                            </TableHead>
+                                        ))}
                                     </TableRow>
                                 </TableHeader>
                                 <TableBody>
-                                    <CompareRow label="State" left={<StateCell job={leftJob} />} right={<StateCell job={rightJob} />} />
-                                    <CompareRow label="Role" left={<Badge variant="secondary">{ROLE_LABEL[leftJob.role] ?? leftJob.role}</Badge>} right={<Badge variant="secondary">{ROLE_LABEL[rightJob.role] ?? rightJob.role}</Badge>} />
-                                    <CompareRow label="Provider / model" left={providerLabel(leftJob) || '—'} right={providerLabel(rightJob) || '—'} />
-                                    <CompareRow label="Duration" left={<DurationCell job={leftJob} />} right={<DurationCell job={rightJob} />} />
-                                    <CompareRow label="Started" left={<Time iso={leftJob.startedAt} />} right={<Time iso={rightJob.startedAt} />} />
-                                    <CompareRow label="Finished" left={<Time iso={leftJob.finishedAt} />} right={<Time iso={rightJob.finishedAt} />} />
-                                    <CompareRow label="Changed files" left={<FilesCell job={leftJob} />} right={<FilesCell job={rightJob} />} />
-                                    <CompareRow label="Commit" left={<CommitCell job={leftJob} />} right={<CommitCell job={rightJob} />} />
-                                    <CompareRow label="Pull request" left={<PullRequestCell job={leftJob} />} right={<PullRequestCell job={rightJob} />} />
-                                    <CompareRow label="Failure" left={<FailureCell job={leftJob} />} right={<FailureCell job={rightJob} />} />
-                                    <CompareRow label="Result" left={<ResultCell job={leftJob} />} right={<ResultCell job={rightJob} />} />
-                                    <CompareRow label="Role notes" left={<NotesCell job={leftJob} />} right={<NotesCell job={rightJob} />} />
+                                    <CompareRow label="State" differ={stateDiffers} cells={picked.map((job) => <StateCell key={job.id} job={job} />)} />
+                                    <CompareRow label="Role" cells={picked.map((job) => <Badge key={job.id} variant="secondary">{ROLE_LABEL[job.role] ?? job.role}</Badge>)} />
+                                    <CompareRow label="Provider / model" differ={providerDiffers} cells={picked.map((job) => <span key={job.id}>{providerLabel(job) || '—'}</span>)} />
+                                    <CompareRow label="Duration" differ={durationDiffers} cells={picked.map((job) => <DurationCell key={job.id} job={job} />)} />
+                                    <CompareRow label="Cost" cells={picked.map((job) => <CostCell key={job.id} job={job} />)} />
+                                    <CompareRow label="Started" cells={picked.map((job) => <Time key={job.id} iso={job.startedAt} />)} />
+                                    <CompareRow label="Finished" cells={picked.map((job) => <Time key={job.id} iso={job.finishedAt} />)} />
+                                    <CompareRow label="Changed files" differ={filesDiffer} cells={picked.map((job) => <ChangedFilesCell key={job.id} job={job} />)} />
+                                    <CompareRow label="Checks" differ={checksDiffer} cells={picked.map((job) => <ChecksCell key={job.id} job={job} />)} />
+                                    <CompareRow label="Commit" cells={picked.map((job) => <CommitCell key={job.id} job={job} />)} />
+                                    <CompareRow label="Pull request" cells={picked.map((job) => <PullRequestCell key={job.id} job={job} />)} />
+                                    <CompareRow label="Failure" cells={picked.map((job) => <FailureCell key={job.id} job={job} />)} />
+                                    <CompareRow label="Result" cells={picked.map((job) => <ResultCell key={job.id} job={job} />)} />
+                                    <CompareRow label="Role notes" cells={picked.map((job) => <NotesCell key={job.id} job={job} />)} />
                                 </TableBody>
                             </Table>
                         </CardContent>
@@ -266,7 +351,7 @@ export function ComparePage({ left, right, onSelect }: { left?: string | undefin
                 </>
             ) : (
                 <EmptyState icon={<InboxIcon />} title="One of these jobs could not be found">
-                    It may have been removed. Clear the comparison and pick two recent jobs.
+                    It may have been removed. Clear the comparison and pick two or three recent jobs.
                     <div className="mt-2"><Button size="sm" variant="outline" onClick={() => onSelect({})}>Clear the comparison</Button></div>
                 </EmptyState>
             )}
