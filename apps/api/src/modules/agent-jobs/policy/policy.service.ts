@@ -20,6 +20,7 @@ import {
 } from './policy';
 import { CostsService } from '@/modules/costs/costs.service';
 import { routeProvider, type RoutingRule } from './routing';
+import { simulatePolicy, type PolicySimulation, type SimulationJob } from './simulate';
 import type { AgentRole } from '../utils/roles';
 
 /** A place work comes from: a repository or a project on one platform. */
@@ -93,6 +94,14 @@ export class PolicyService {
         };
         await Promise.all(Array.from({ length: Math.min(5, items.length) }, worker));
         return out;
+    }
+
+    /** Dry-run a hypothetical job without writing anything. Omitted project ids mean every overlay (the strictest case). */
+    async simulate(where: WorkScope, job: SimulationJob, projectIds?: readonly string[]): Promise<PolicySimulation> {
+        const base = await this.repositoryPolicy(where);
+        const overlays = await this.projectPolicies.list();
+        const chosen = projectIds === undefined ? overlays : overlays.filter((row) => projectIds.includes(row.projectId));
+        return simulatePolicy(resolvePolicy(base, chosen.map((row) => this.overlayOf(row))), job);
     }
 
     /** Labels of an item, read from its platform. An unreadable item has none (a label requirement then refuses it). */
