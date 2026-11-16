@@ -124,6 +124,7 @@ export const SAMPLES: Record<string, SampleRule> = {
     'skills.bindings': { from: [], build: () => ({ projectScope: 'smoke:project' }) },
     'skills.resolve': { from: [], build: () => ({ projectScope: 'smoke:project' }) },
     'skills.autocomplete': { from: [], build: () => ({ projectScope: 'smoke:project', query: 'release' }) },
+    'assistant.agents': { from: ['assistant.conversations'], build: (b) => { const row = first(b['assistant.conversations'], 'conversations'); return row ? all({ conversationId: str(row.id) }) : undefined; } },
     'promptPreview.forJob': { from: ['agentJobs.list'], build: firstJobId },
     'promptPreview.sections': { from: [], build: () => ({ scope: 'github:smoke/project' }) },
     'runbooks.get': { from: ['runbooks.list'], build: (b) => { const row = first(b['runbooks.list'], 'runbooks'); return row ? all({ scope: str(row.scope), key: str(row.key) }) : undefined; } },
