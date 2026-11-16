@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { Activity, memo, useEffect, useMemo, useState } from 'react';
 import {
     CheckIcon,
     ChevronRightIcon,
@@ -26,6 +26,7 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@n0safe-labs/ui/components/shadcn/collapsible';
 import { duration } from '@/lib/format';
 import { describeTool, groupSummary, toolKind, type Chip, type ToolKind } from '@/lib/tool-view';
+import { usePersistentOpen } from '@/lib/expand-state';
 import { diffStat, toolDomId } from '@/lib/job-view';
 import { explainToolPrompt } from '@/lib/hitl';
 import { CopyButton } from './copy-button';
@@ -183,7 +184,7 @@ function useElapsed(startedAt: string, running: boolean): string {
 }
 
 export const ToolCall = memo(function ToolCall({ tool, expand, variant = 'row', focused = false, query }: { tool: ToolPart; expand: ExpandSignal; variant?: 'row' | 'change'; focused?: boolean; query?: string }) {
-    const [open, setOpen] = useState(false);
+    const [open, setOpen] = usePersistentOpen(`tool:${tool.id}`, false);
     useEffect(() => {
         if (expand.n) setOpen(expand.open);
     }, [expand]);
@@ -197,8 +198,8 @@ export const ToolCall = memo(function ToolCall({ tool, expand, variant = 'row', 
     const { Icon, tone } = KIND_ICON[view.kind];
     const detail = prettyJson(tool.input);
     const expandable = Boolean(detail || tool.output);
-    // Computed only for an open row: parsing a long output costs nothing until someone looks at it.
-    const rich = open ? richOutput(tool, view) : null;
+    // Parsing a long output only happens while the body is open; the hidden body keeps its own state through Activity.
+    const rich = useMemo(() => (open ? richOutput(tool, view) : null), [open, tool, view]);
     const elapsed = useElapsed(tool.startedAt, tool.status === 'running');
     // Say what the call did; the agent's own name for the tool is still there on hover and in the details.
     // A change row shows +/- instead of the generic chips.
@@ -237,8 +238,8 @@ export const ToolCall = memo(function ToolCall({ tool, expand, variant = 'row', 
                 </CollapsibleTrigger>
                 <ExplainStep prompt={explainToolPrompt(tool)} />
             </div>
-            <CollapsibleContent className="min-w-0 max-w-full overflow-hidden">
-                {open ? (
+            <CollapsibleContent forceMount className="min-w-0 max-w-full overflow-hidden">
+                <Activity mode={open ? 'visible' : 'hidden'}>
                     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 px-2 pb-2 pt-1">
                         {view.kind === 'shell' && view.command && !rich ? <CodeBlock title="Command" text={`$ ${view.command}`} /> : null}
                         {view.diff ? <DiffView removed={view.diff.removed} added={view.diff.added} /> : null}
@@ -273,7 +274,7 @@ export const ToolCall = memo(function ToolCall({ tool, expand, variant = 'row', 
                                 : <CodeBlock title="Input" text={detail} />
                         ) : null}
                     </div>
-                ) : null}
+                </Activity>
             </CollapsibleContent>
         </Collapsible>
     );
@@ -284,7 +285,8 @@ export const ToolGroup = memo(function ToolGroup({ tools, expand, focusId, query
     const running = tools.some((tool) => tool.status === 'running');
     const failed = tools.filter(toolFailed).length;
     const total = tools.reduce((sum, tool) => sum + (tool.durationMs ?? 0), 0);
-    const [open, setOpen] = useState(tools.length <= 4);
+    const groupKey = `group:${tools[0]?.id ?? 'empty'}`;
+    const [open, setOpen] = usePersistentOpen(groupKey, tools.length <= 4);
     // A very long run of calls shows its latest ones; the rest is one click away, so the page never fills with hundreds of rows.
     const [shown, setShown] = useState(GROUP_CAP);
     const visible = tools.length > shown ? tools.slice(-shown) : tools;

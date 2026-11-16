@@ -93,23 +93,43 @@ export function Transcript({ job, session, live, accessRequests, controller, loa
         const anchor = viewWindow.start;
         const before = offsetsRef.current[anchor] ?? 0;
         let changed = false;
-        for (const node of root.querySelectorAll<HTMLElement>('[data-row-key]')) {
+        const measureNode = (node: HTMLElement) => {
             const key = node.dataset.rowKey;
-            if (!key) continue;
+            if (!key) return;
             const height = node.getBoundingClientRect().height;
             if (height > 0 && Math.abs((heights.current.get(key) ?? 0) - height) > 0.5) {
                 heights.current.set(key, height);
                 changed = true;
             }
-        }
+        };
+        const nodes = [...root.querySelectorAll<HTMLElement>('[data-row-key]')];
+        for (const node of nodes) measureNode(node);
         if (changed) {
-            // Rows above the anchors grew: keep the same row under the reader's eyes instead of jumping.
+            // Rows above the anchor grew: keep the same row under the reader's eyes instead of jumping.
             const after = stackRows(keys, heights.current).offsets[anchor] ?? before;
             const el = scroller.current;
             if (el && after !== before) el.scrollTop += after - before;
             setMeasure((value) => value + 1);
         }
-    });
+        // Expanded tool details, code blocks and images can grow after the first layout pass; re-stack when they do.
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver((entries) => {
+            let resized = false;
+            for (const entry of entries) {
+                const node = entry.target as HTMLElement;
+                const key = node.dataset.rowKey;
+                if (!key) continue;
+                const height = entry.contentRect.height;
+                if (height > 0 && Math.abs((heights.current.get(key) ?? 0) - height) > 0.5) {
+                    heights.current.set(key, height);
+                    resized = true;
+                }
+            }
+            if (resized) setMeasure((value) => value + 1);
+        });
+        for (const node of nodes) observer.observe(node);
+        return () => observer.disconnect();
+    }, [keys.length, viewWindow.start, viewWindow.end]);
 
     // The scroller reports its own height (side panel, window resize) and the scroll position that picks the window.
     useEffect(() => {
@@ -271,15 +291,16 @@ export function Transcript({ job, session, live, accessRequests, controller, loa
                     ) : null}
                     {!loading && promptShown ? <TaskPrompt prompt={prompt} title={job.issueTitle ?? `Work on ${job.sourceRef}`} /> : null}
 
-                    <div className="relative" style={{ height: total }} data-window-start={viewWindow.start} data-window-end={viewWindow.end}>
-                        {blocks.slice(viewWindow.start, viewWindow.end).map((block, index) => {
-                            const row = viewWindow.start + index;
-                            return (
-                                <div key={block.key} data-row-key={block.key} className="pb-3" style={{ position: 'absolute', top: offsets[row], left: 0, right: 0 }}>
-                                    {renderBlock(block)}
-                                </div>
-                            );
-                        })}
+                    <div className="relative" data-window-start={viewWindow.start} data-window-end={viewWindow.end}>
+                        {viewWindow.start > 0 ? <div aria-hidden="true" style={{ height: offsets[viewWindow.start] ?? 0 }} /> : null}
+                        {blocks.slice(viewWindow.start, viewWindow.end).map((block) => (
+                            <div key={block.key} data-row-key={block.key} className="pb-3">
+                                {renderBlock(block)}
+                            </div>
+                        ))}
+                        {viewWindow.end < blocks.length ? (
+                            <div aria-hidden="true" style={{ height: Math.max(0, total - ((offsets[viewWindow.end - 1] ?? 0) + (sizes[viewWindow.end - 1] ?? 0))) }} />
+                        ) : null}
                     </div>
 
                     {!loading && !visible.length && session.items.length ? (
