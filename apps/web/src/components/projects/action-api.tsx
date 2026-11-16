@@ -1,6 +1,6 @@
 import type { ContractRouterClient } from '@orpc/contract';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
-import { actionsContract } from '@agent-platform/api-contracts/modules/actions';
+import { actionsContract } from '@agent-platform/api-contracts';
 import { client } from '@/lib/api';
 
 /**
