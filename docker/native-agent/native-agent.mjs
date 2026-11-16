@@ -433,7 +433,7 @@ wss.on('connection', (socket) => {
                         runAdvisor: (text) => runReadOnly(ADVISOR_SYSTEM, text, 25),
                         runVerifier: (text) => runReadOnly(VERIFIER_SYSTEM, text, 30),
                         card: (card) => emit('chat/present', { card }),
-                        onProblem: (name, error) => emit('chat/present', { card: { title: `${name === 'advisor' ? 'Advisor' : 'Verifier'} could not run`, tone: 'warning', body: `The run goes on without it. ${String(error?.message ?? error).slice(0, 300)}` } }),
+                        onProblem: (name, error) => emit('chat/present', { card: { key: name, title: `${name === 'advisor' ? 'Advisor' : 'Verifier'} could not run`, tone: 'warning', body: `The run goes on without it. ${String(error?.message ?? error).slice(0, 300)}` } }),
                     });
                     if (String(outcome.summary ?? '').trim() && !outcome.questions?.length) emit('chat/delta', { content: outcome.summary });
                 }

@@ -76,6 +76,8 @@ export function fixPrompt(task, summary, issues) {
 const cut = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 export const advisorCard = (advice) => ({ key: 'advisor', title: 'Advisor: where to start and what to watch', tone: 'info', body: cut(String(advice).trim(), 5500) });
+export const advisorWorkingCard = () => ({ key: 'advisor', title: 'Advisor is reading the code', tone: 'info', body: 'A read-only pass before the main run. It cannot change files.' });
+export const verifierWorkingCard = () => ({ key: 'verifier', title: 'Verifier is checking the result', tone: 'info', body: 'A read-only pass against the task and the diff.' });
 
 export function verdictCard(verdict, outcome) {
     const checklist = verdict.issues.map((issue) => ({ text: `${issue.severity}${issue.file ? ` · ${issue.file}` : ''}: ${issue.what}`, done: outcome === 'fixed' && (issue.severity === 'blocker' || issue.severity === 'major') }));
@@ -100,6 +102,7 @@ export async function runPhases({ task, phases, runMain, runAdvisor, runVerifier
     let prompt = task;
     if (phases.has('advisor')) {
         try {
+            card(advisorWorkingCard());
             const advice = await runAdvisor(advisorPrompt(task));
             if (String(advice ?? '').trim()) {
                 prompt = withAdvice(task, advice);
@@ -116,13 +119,17 @@ export async function runPhases({ task, phases, runMain, runAdvisor, runVerifier
 
     let verdict = null;
     try {
+        card(verifierWorkingCard());
         verdict = parseVerdict(await runVerifier(verifierPrompt(task, result.summary)));
     } catch (error) {
         onProblem('verifier', error);
         return result;
     }
     // A verifier that did not give a usable verdict is not a reason to hold the work back.
-    if (!verdict) return result;
+    if (!verdict) {
+        card({ key: 'verifier', title: 'Verifier returned no verdict', tone: 'info', body: 'The run continues without a verdict.' });
+        return result;
+    }
 
     if (verdict.verdict === 'changes' && blocking(verdict.issues).length) {
         const fixed = await runMain(fixPrompt(prompt, result.summary, verdict.issues));

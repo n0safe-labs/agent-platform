@@ -65,6 +65,7 @@ test('the advisor goes first and its notes reach the run, with a card', async ()
     await runPhases({ ...options, phases: new Set(['advisor']) });
     assert.match(calls.main[0], /Advisor's notes/);
     assert.equal(calls.cards[0].key, 'advisor');
+    assert.equal(calls.cards.at(-1).key, 'advisor');
     assert.equal(calls.verifier, 0);
 });
 
@@ -73,7 +74,7 @@ test('an approving verifier leaves the work as it is, with its minor notes', asy
     const result = await runPhases({ ...options, phases: new Set(['verifier']) });
     assert.match(result.summary, /^Done\.\n\n\*\*Noted by the verifier/);
     assert.equal(calls.main.length, 1);
-    assert.match(calls.cards[0].title, /approved, with notes/);
+    assert.match(calls.cards.at(-1).title, /approved, with notes/);
 });
 
 test('a real problem gets exactly one fix round, and the fixed summary wins', async () => {
@@ -113,7 +114,7 @@ test('a phase that breaks or answers nonsense never holds the work back', async 
 
     const vague = harness({ main: [{ summary: 'Done.' }], verifier: async () => 'Looks fine to me.' });
     assert.equal((await runPhases({ ...vague.options, phases: new Set(['verifier']) })).summary, 'Done.');
-    assert.equal(vague.calls.cards.length, 0);
+    assert.match(vague.calls.cards.at(-1).title, /no verdict/);
 });
 
 test('the fix prompt names only the problems that block', () => {
