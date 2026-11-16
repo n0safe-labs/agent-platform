@@ -30,6 +30,9 @@ import { evalsContract } from './modules/evals';
 import { promptPreviewContract } from './modules/prompt-preview';
 import { deliveryContract } from './modules/delivery';
 import { actionsContract } from './modules/actions';
+import { automationsContract } from './modules/automations';
+import { retentionContract } from './modules/retention';
+import { platformExportContract } from './modules/platform-export';
 import { auditContract } from './modules/audit';
 import { notificationsContract } from './modules/notifications';
 import { runbooksContract } from './modules/runbooks';
@@ -102,6 +105,12 @@ export const appContract = oc.router({
     delivery: deliveryContract,
     /** Contextual actions a person or agent can run on a project or job */
     actions: actionsContract,
+    /** Trigger-to-action rules with caps, dry-run and history */
+    automations: automationsContract,
+    /** Data retention policies and cleanup */
+    retention: retentionContract,
+    /** Redacted configuration export and previewed import */
+    platformExport: platformExportContract,
     /** Audit ledger, team digests and runbooks */
     audit: auditContract,
     notifications: notificationsContract,

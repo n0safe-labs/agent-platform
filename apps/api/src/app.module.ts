@@ -33,6 +33,9 @@ import { ToolCatalogModule } from './modules/tool-catalog/tool-catalog.module';
 import { JobActionsModule } from './modules/job-actions/job-actions.module';
 import { DeliveryModule } from './modules/delivery/delivery.module';
 import { ActionsModule } from './modules/actions/actions.module';
+import { AutomationsModule } from './modules/automations/automations.module';
+import { RetentionModule } from './modules/retention/retention.module';
+import { PlatformExportModule } from './modules/platform-export/platform-export.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { RunbooksModule } from './modules/runbooks/runbooks.module';
@@ -72,6 +75,9 @@ import { HealthController } from './modules/health/health.controller';
         JobActionsModule,
         DeliveryModule,
         ActionsModule,
+        AutomationsModule,
+        RetentionModule,
+        PlatformExportModule,
         AuditModule,
         NotificationsModule,
         RunbooksModule,

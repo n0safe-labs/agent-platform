@@ -6,11 +6,13 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { EmptyState, ListSkeleton, Notice, PageHeader, SelectField, toast } from '@/components/app/kit';
 import { AuditPanel } from '@/components/settings/audit-panel';
+import { AutomationsPanel } from '@/components/settings/automations-panel';
 import { CiInvestigations } from '@/components/settings/ci-investigations';
 import { downloadSettings } from '@/components/settings/export';
 import { countSettings, filterSettingGroups } from '@/components/settings/filter';
 import { NotificationPreferences } from '@/components/settings/notification-preferences';
 import { SettingRow } from '@/components/settings/setting-row';
+import { StoragePanel } from '@/components/settings/storage-panel';
 import { orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { GLOBAL_SCOPE, groupAnchor, visibleGroups, type SettingValue } from '@/lib/settings';
@@ -150,6 +152,8 @@ function SettingsPage() {
                         </ul>
                     </nav>
                     <div className="grid min-w-0 gap-8">
+                        <StoragePanel canWrite={isAdmin} />
+                        <AutomationsPanel />
                         <NotificationPreferences />
                         <div className="grid gap-1 rounded-lg border p-4">
                             <SelectField
