@@ -45,7 +45,20 @@ export type Session = {
 
 // Events that are the agent's own conversation (folded into turns) or data for the summary, not notices.
 const SESSION_EVENT = /^agent\.(turn\.|tool\.|reasoning$|prompt$|usage$|questions$|present$|reflection\.)/;
+/** Telemetry rows are for the Flow/telemetry panels, not the chat transcript. */
+const TELEMETRY_EVENT = /^agent\.(span|retry|breaker|call|budget|tool_audit)$/;
 const AGENT_EVENT = /^agent\.(turn\.|tool\.|reasoning$)/;
+
+/** The built-in agent's own progress notices: plain labels instead of raw event types. */
+const NOTICE_KIND: Record<string, { title: string; tone: NoticeTone }> = {
+    context_compacted: { title: 'Context compacted', tone: 'info' },
+    repeated_call: { title: 'Repeated tool call', tone: 'warn' },
+    repeated_error: { title: 'Repeated error', tone: 'warn' },
+    budget_remaining: { title: 'Step budget remaining', tone: 'warn' },
+    budget_wrap_up: { title: 'Wrapping up', tone: 'warn' },
+    final_steps: { title: 'Final steps', tone: 'info' },
+    self_check: { title: 'Self-check', tone: 'info' },
+};
 
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 const str = (value: unknown): string | undefined => (typeof value === 'string' && value ? value : undefined);
@@ -139,8 +152,20 @@ export function buildSession(events: JobEvent[], live = false): Session {
             if (questions.length) push({ kind: 'questions', key: `q-${event.id}`, at: event.createdAt, questions, answered: false, ...(form ? { form } : {}) });
         } else if (event.type === 'job.input_provided') {
             for (const item of items) if (item.kind === 'questions') item.answered = true;
+        } else if (event.type === 'agent.notice' && payload?.notice) {
+            const notice = payload.notice as { kind?: unknown; text?: unknown; step?: unknown };
+            const kind = typeof notice.kind === 'string' ? notice.kind : '';
+            const text = typeof notice.text === 'string' ? notice.text.trim() : '';
+            if (text) {
+                const label = NOTICE_KIND[kind] ?? 'Agent notice';
+                const previous = items[items.length - 1];
+                const duplicate = previous?.kind === 'notice' && previous.title === label.title && previous.message === text;
+                if (!duplicate) push({ kind: 'notice', key: `n-${event.id}`, at: event.createdAt, event, type: event.type, title: label.title, tone: label.tone, message: text });
+            }
+            continue;
         }
 
+        if (TELEMETRY_EVENT.test(event.type)) continue;
         if (!AGENT_EVENT.test(event.type)) {
             // Everything else that is news to a reader becomes a small marker (debug noise stays in the timeline).
             if (!SESSION_EVENT.test(event.type) && event.level !== 'debug') {

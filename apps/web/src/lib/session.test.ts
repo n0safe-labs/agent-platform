@@ -25,6 +25,28 @@ describe('buildSession', () => {
         expect(session.endedAt).toBe('2026-01-01T00:00:06Z');
     });
 
+    it('keeps telemetry spans out of the transcript', () => {
+        const session = buildSession([
+            event(1, 'agent.span', { kind: 'tool', name: 'read_file', status: 'ok' }),
+            event(2, 'agent.retry', { call: 'chat', attempt: 2 }),
+            event(3, 'job.starting', null),
+        ]);
+        expect(session.items.filter((item) => item.kind === 'notice' && item.type.startsWith('agent.'))).toEqual([]);
+    });
+
+    it('renders agent notices with their label and collapses an identical repeat', () => {
+        const notice = { kind: 'context_compacted', text: 'Context compacted: 40k → 12k tokens', step: 7 };
+        const session = buildSession([
+            event(1, 'agent.notice', { notice }),
+            event(2, 'agent.notice', { notice }),
+            event(3, 'agent.notice', { notice: { kind: 'repeated_error', text: 'The same test failed twice', step: 9 } }),
+        ]);
+        const notices = session.items.filter((item) => item.kind === 'notice');
+        expect(notices).toHaveLength(2);
+        expect(notices[0]).toMatchObject({ title: 'Context compacted', tone: 'info', message: 'Context compacted: 40k → 12k tokens' });
+        expect(notices[1]).toMatchObject({ title: 'Repeated error', tone: 'warn' });
+    });
+
     it('keeps a denied tool denied and ignores a repeated start for the same call', () => {
         const session = buildSession([
             event(1, 'agent.turn.started', { turnId: 't' }),
