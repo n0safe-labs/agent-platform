@@ -282,6 +282,17 @@ export class AgentWorkerService {
         const memory = toggles.memory
             ? await this.memory.retrieveRanked(job, [job.issueTitle, context.issue?.body, job.triggerRequest].filter(Boolean).join('\n'), { limit: 8 }).catch(() => ({ rows: [], omitted: 0, note: '' }))
             : { rows: [], omitted: 0, note: '' };
+        // What was actually offered to the run, bounded, so the job page can show it and link back to the memory.
+        if (memory.rows.length) {
+            await this.events.record(job.id, 'agent.memory_context', {
+                message: `${memory.rows.length} memor${memory.rows.length === 1 ? 'y' : 'ies'} in the prompt: ${memory.rows.map((row) => row.title).join('; ')}`,
+                payload: {
+                    scopes: this.memory.scopesFor(job),
+                    omitted: memory.omitted,
+                    memories: memory.rows.slice(0, 8).map((row) => ({ id: row.id, title: row.title, kind: row.kind, scope: row.scope, pinned: row.pinned })),
+                },
+            });
+        }
         const others = await this.activity.othersFor(job).catch(() => []);
         const heard = await this.activity.messagesFor(job, new Date(Date.now() - 6 * 3_600_000)).catch(() => []);
         const shared = [
@@ -554,6 +565,15 @@ export class AgentWorkerService {
                         level: missingSources.length ? 'warn' : 'info',
                         payload: { sources: wanted.sources, missingSources, hits: hits.length, maxChars: wanted.maxChars },
                     });
+                    // Which pages the excerpt came from, bounded: the job page links back to them.
+                    if (hits.length) {
+                        await this.events.record(job.id, 'agent.knowledge_context', {
+                            message: `Knowledge pages used: ${[...new Set(hits.map((hit) => hit.title))].slice(0, 8).join('; ')}`,
+                            payload: {
+                                pages: hits.slice(0, 8).map((hit) => ({ uri: hit.uri, title: hit.title, url: hit.url ?? null, sourceId: hit.sourceId, sourceName: hit.sourceName })),
+                            },
+                        });
+                    }
                 }
             }
             const configuredHosts = ((await this.settings.getValue<string[]>('web.hosts', projectKey).catch(() => [])) ?? []).map((host) => host.trim()).filter(Boolean);
