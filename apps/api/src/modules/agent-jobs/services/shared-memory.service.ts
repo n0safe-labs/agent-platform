@@ -27,6 +27,12 @@ const CONFLICT_LIMIT = 50;
  */
 export const scopeBoost = (scope: string): number => (scope === GLOBAL_SCOPE ? 1 : scope.startsWith('repo:') ? 1.2 : 1.1);
 
+/** A memory that is a warning about something that went wrong: a pitfall, or words that say so plainly. */
+const FAILURE_WORDS = /\b(?:fail(?:ed|s|ure)?|broke(?:n)?|breaks?|regression|incident|pitfall|trap|blocked|caused|avoid|never|don.t|do not)\b/i;
+export function isFailureMemory(row: Pick<AgentMemoryRow, 'kind' | 'title' | 'body'>): boolean {
+    return row.kind === 'pitfall' || FAILURE_WORDS.test(`${row.title} ${row.body}`);
+}
+
 /* ── Conflicts and cleanup (pure: no database, no clock of their own) ─────────────────────────── */
 
 export type ConflictKind = 'duplicate' | 'contradiction';
@@ -270,6 +276,33 @@ export class SharedMemoryService {
 
     async search(job: Pick<AgentJob, 'sourcePlugin' | 'sourceScope' | 'repositoryFullName' | 'codePlugin'>, query: string, limit = 6): Promise<AgentMemoryRow[]> {
         return await this.retrieve(job, query, limit);
+    }
+
+    /**
+     * Past failures and pitfalls that look like the action a run is about to take, so the runtime can warn before it.
+     * Only memories that share words with the action are returned (a warning nobody's action matches is noise), ranked
+     * like retrieval and bounded. No use is counted: this is a pre-emptive warning, not an offered memory.
+     */
+    async retrieveFailures(
+        job: Pick<AgentJob, 'sourcePlugin' | 'sourceScope' | 'repositoryFullName' | 'codePlugin'>,
+        action: string,
+        limit = 3,
+    ): Promise<AgentMemoryRow[]> {
+        const rows = (await this.memories.forScopes(this.scopesFor(job))).filter(isFailureMemory);
+        if (!rows.length || !action.trim()) return [];
+        return rank(
+            action,
+            rows.map((row) => ({
+                id: row.id,
+                title: row.title,
+                body: row.body,
+                tags: userTags(row.tags),
+                boost: (row.pinned ? 1.3 : 1) * scopeBoost(row.scope) * feedbackBoost(row.tags),
+                at: row.updatedAt,
+                row,
+            })),
+            { limit: Math.max(1, Math.min(10, limit)) },
+        ).map((entry) => entry.doc.row);
     }
 
     /** An agent's note. Refused beyond the per-run cap; merged into an existing memory when it says the same thing. */

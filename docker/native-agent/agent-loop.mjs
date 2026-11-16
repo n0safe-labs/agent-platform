@@ -14,6 +14,12 @@ import { createRepoMapCache, repoMapFingerprint } from './repo-map-cache.mjs';
 import { READ_TOOLS, callToolWithPolicy, readToolRetryConfig } from './retry-policy.mjs';
 import { AssumptionLedger, QuestionBudget, RECORD_ASSUMPTION, buildAssumption, createContractStop, renderContractRemaining, renderContractRepair, renderTaskContract, resolveTaskContract } from './task-contract.mjs';
 import { renderTargetedChecks, runTargetedChecks } from './test-checks.mjs';
+import { checkLoopDecision, failedChecks, renderRemainingChecks, renderTestFixPrompt } from './test-fix.mjs';
+import { describeRepairs, repairToolArguments } from './tool-args.mjs';
+import { compactToolOutput, readToolOutputBudget } from './tool-summary.mjs';
+import { FailureMemory, readFailureMemory } from './failure-memory.mjs';
+import { CostAwareModelChooser, budgetPressure, readCostPolicy } from './cost-policy.mjs';
+import { createRuntimeFeatures } from './runtime-report.mjs';
 import { ToolPolicy } from './tool-policy.mjs';
 import { steeringNote } from './steering.mjs';
 import { canonicalToolName } from './tool-styles.mjs';
@@ -853,7 +859,7 @@ async function mapLimit(items, limit, worker) {
  * @param {{definitions: object[], call: (name: string, args: string) => Promise<{ok: boolean, output: string}>}} options.tools
  * @param {{usage?: (usage: {prompt: number, completion: number, total: number, requests: number}) => void, delta: (text: string) => void, reasoning?: (text: string) => void, toolStart: (id: string, name: string, input: string) => void, toolEnd: (id: string, ok: boolean, output: string) => void, questions?: (questions: string[]) => void}} options.emit
  */
-export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 200, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true, targetedChecks = true, perTurnSummary = true, harness = null, critique = null, dryRun = null, recordPlan = true }) {
+export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 200, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true, targetedChecks = true, perTurnSummary = true, harness = null, critique = null, dryRun = null, recordPlan = true, toolArgRepair = true, toolOutputBudget = null, failureMemory = null, costPolicy = null }) {
     // The task contract is optional. When supplied (explicitly or as an agent-contract fence in the prompt) an empty or
     // unusable one rejects the run; a valid one is rendered into the user prompt and its structured checks become the
     // success contract the loop evaluates at safe boundaries.
@@ -930,6 +936,29 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     let changeSummaryMessage = null;
     let lastSummaryChangeCalls = -1;
     const retryConfig = toolRetry ?? readToolRetryConfig();
+    // Runtime safeguards: argument repair, output summarisation, cost-aware model choice and failure memory. Each reads
+    // its own environment default, so a run gets them without the controller having to pass anything.
+    const runtimeFeatures = createRuntimeFeatures();
+    const outputBudget = toolOutputBudget ?? readToolOutputBudget();
+    // `targetedChecks` may be a function (an injected check runner, useful in tests and for hosts that run checks
+    // differently); anything else keeps the platform's own discovery.
+    const checkRunner = typeof targetedChecks === 'function' ? targetedChecks : targetedChecks ? (state) => runTargetedChecks(state) : null;
+    const failureWarnings = new FailureMemory(Array.isArray(failureMemory) ? failureMemory : readFailureMemory());
+    const costConfig = costPolicy ?? readCostPolicy();
+    const modelChooser = new CostAwareModelChooser(costConfig.enabled ? costConfig : null);
+    let lastRuntimeCard = '';
+    const showRuntimeFeatures = () => {
+        const card = runtimeFeatures.card();
+        if (!card) return;
+        const signature = JSON.stringify(runtimeFeatures.snapshot());
+        if (signature === lastRuntimeCard) return;
+        lastRuntimeCard = signature;
+        present(card);
+    };
+    const recordRuntimeFeature = (kind, value, step = null) => {
+        runtimeFeatures.record(kind, { ...value, step });
+        showRuntimeFeatures();
+    };
     const success = (value) => value === true || value?.satisfied === true;
     const stopInput = contractStop
         ? {
@@ -945,6 +974,9 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     let changeCalls = 0;
     let ranCommand = false;
     let selfChecked = false;
+    let checksRepairUsed = false;
+    let checksReported = false;
+    let remainingChecks = '';
     let lastTodos = null;
     let summarisedAt = -1;
     let currentPhase = null;
@@ -1096,8 +1128,25 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         return true;
     };
 
+    // Arguments are checked, then repaired against the tool's own schema before anything is dispatched. A repaired call
+    // is reported (notice + runtime card + a line in the tool result) and executed once; the model does not see a
+    // repairable mistake as a hard error.
+    const prepareCall = (name, rawArguments, step = null) => {
+        const checked = checkArguments(rawArguments, name || 'the tool');
+        if (checked.error || !toolArgRepair) return checked;
+        const repaired = repairToolArguments(definitions, name, checked.args);
+        if (repaired.error) return { error: `ERROR: ${repaired.error}` };
+        if (!repaired.repairs.length) return { args: repaired.args };
+        recordRuntimeFeature('repair', {
+            tool: name,
+            repairs: repaired.repairs.map((repair) => ({ field: repair.field, kind: repair.kind, ...(repair.from !== undefined ? { from: repair.from } : {}), ...(repair.to !== undefined ? { to: repair.to } : {}) })),
+        }, step);
+        notice({ kind: 'runtime_features', feature: 'tool_args_repaired', tool: name, repairs: repaired.repairs, step });
+        return { args: repaired.args, repairs: repaired.repairs };
+    };
+
     // Shared tail of every ordinary tool call, in call order even when the calls themselves ran in parallel.
-    const finishGeneric = (id, name, checked, outcome, step) => {
+    const finishGeneric = async (id, name, checked, outcome, step) => {
         const canonical = canonicalToolName(name);
         let output = outcome.output;
         if (outcome.ok && canonical === 'read_file') {
@@ -1108,6 +1157,14 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             if (prior?.hash === hash) output = `[unchanged since your last read at step ${prior.step} (${String(outcome.output).length} chars, same content): use that earlier output instead of reading it again]`;
             else readCache.set(key, { step, hash, id });
         }
+        // A large output is summarised before it enters the context; the raw file stays in the workspace.
+        if (outcome.ok && typeof output === 'string' && output.length > outputBudget) {
+            const compacted = await compactToolOutput(workspaceRoot, output, { tool: name, budgetChars: outputBudget });
+            output = compacted.summary;
+            recordRuntimeFeature('summary', { tool: name, chars: compacted.stats.chars, lines: compacted.stats.lines, errors: compacted.stats.errors, ...(compacted.rawPath ? { rawPath: compacted.rawPath } : {}) }, step);
+            notice({ kind: 'runtime_features', feature: 'tool_output_summarised', tool: name, chars: compacted.stats.chars, ...(compacted.rawPath ? { rawPath: compacted.rawPath } : {}), step });
+        }
+        if (checked.repairs?.length) output = `[platform note] your arguments were repaired before this call: ${describeRepairs(checked.repairs)}.\n${output}`;
         const changedBefore = changed.size;
         if (canonical === 'run_command' || canonical === 'run_tests') ranCommand = true;
         if (outcome.ok && canonical === 'todo_write') lastTodos = checked.args.todos ?? checked.args.todoList ?? lastTodos;
@@ -1244,7 +1301,25 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             });
         }
         const phase = phaseModel();
-        const activeModel = phase?.model ?? model;
+        // Cost-aware downgrade: a configured cheaper model may serve a low-risk phase under budget pressure. Quality
+        // phases never switch, and every switch is recorded rather than made silently.
+        const budgetChoice = modelChooser.choose({
+            phase: currentPhase,
+            baseModel: phase?.model ?? model,
+            pressure: budgetPressure({
+                used,
+                tokenBudget: stopController?.tokenBudget ?? 0,
+                elapsedMs: elapsed(),
+                timeBudgetMs: stopController?.timeBudgetMs ?? 0,
+                step,
+                maxSteps,
+            }),
+        });
+        if (budgetChoice.changed) {
+            recordRuntimeFeature('downgrade', { phase: currentPhase, from: phase?.model ?? model, to: budgetChoice.model, reason: budgetChoice.reason }, step);
+            notice({ kind: 'runtime_features', feature: 'model_downgraded', phase: currentPhase, from: phase?.model ?? model, to: budgetChoice.model, reason: budgetChoice.reason, step });
+        }
+        const activeModel = budgetChoice.model;
         const activeGeneration = { ...generation, ...(phase?.temperature !== undefined ? { temperature: phase.temperature } : {}) };
         const result = await ask({ ...generationBody(activeGeneration), ...(lastStep ? { model: activeModel, messages, stream: false } : { model: activeModel, messages, tools: definitions, tool_choice: 'auto', stream: false }) });
         const message = result?.choices?.[0]?.message;
@@ -1277,28 +1352,62 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 await snapshot(step, currentPhase);
                 continue;
             }
-            // Changed some files and never ran anything: run at most two inferred checks (or ask once for tests) before
-            // accepting the answer. The platform never installs anything.
+            // Changed some files and never ran anything: run the inferred targeted checks before accepting the answer.
+            // A failing check buys ONE repair turn with the failing output; the platform never installs anything.
             if (!lastStep && selfCheck && !selfChecked && changed.size && !ranCommand) {
                 selfChecked = true;
                 const files = changed.size;
-                let checksNote = '';
+                let outcome = null;
                 // Checks run only for platform-driven runs (changedFiles is the platform's reporter): the loop has no
                 // other reliable way to know the checkout a bare tools object works in.
-                if (targetedChecks && typeof changedFiles === 'function') {
+                if (checkRunner && typeof changedFiles === 'function') {
                     try {
-                        const outcome = await runTargetedChecks({ root: workspaceRoot, changed: [...changed], env: process.env });
-                        checksNote = renderTargetedChecks(outcome);
-                        if (outcome.results.length) {
-                            ranCommand = true;
-                            notice({ kind: 'targeted_checks', files, ran: outcome.results.length, failed: outcome.results.filter((result) => result.code !== 0).length, confidence: outcome.confidence, skipped: outcome.skipped.length, commands: outcome.results.map((result) => result.command), step });
-                        }
-                    } catch { /* discovery or a check failed: fall back to the normal reminder */ }
+                        outcome = await checkRunner({ root: workspaceRoot, changed: [...changed], env: process.env });
+                    } catch { outcome = null; }
                 }
-                const reminder = checksNote || `You changed ${files} file${files === 1 ? '' : 's'} and ran nothing: run the project's tests (project_commands shows how, run_tests runs them) or say why you cannot, then give your final answer.`;
-                messages.push({ role: 'assistant', content: text }, { role: 'user', content: `[platform note] ${reminder}` });
-                if (!checksNote) notice({ kind: 'self_check', files, text: reminder, step });
-                continue;
+                const results = outcome?.results ?? [];
+                if (results.length) {
+                    ranCommand = true;
+                    const failed = failedChecks(outcome).length;
+                    notice({ kind: 'targeted_checks', files, ran: results.length, failed, confidence: outcome.confidence, skipped: outcome.skipped.length, commands: results.map((result) => result.command), step });
+                    if (checkLoopDecision({ failed, repaired: false, ran: true }) === 'repair') {
+                        checksRepairUsed = true;
+                        recordRuntimeFeature('test_fix', { triggered: true, remaining: failed, commands: results.map((result) => result.command) }, step);
+                        notice({ kind: 'runtime_features', feature: 'test_fix_loop', failed, commands: results.map((result) => result.command), step });
+                        messages.push({ role: 'assistant', content: text }, { role: 'user', content: `[platform note] ${renderTestFixPrompt(outcome)}` });
+                        await snapshot(step, currentPhase);
+                        continue;
+                    }
+                    // The checks passed: tell the model what ran, then let it give its final answer.
+                    messages.push({ role: 'assistant', content: text }, { role: 'user', content: `[platform note] ${renderTargetedChecks(outcome)}` });
+                    await snapshot(step, currentPhase);
+                    continue;
+                }
+                if (!results.length) {
+                    const reminder = `You changed ${files} file${files === 1 ? '' : 's'} and ran nothing: run the project's tests (project_commands shows how, run_tests runs them) or say why you cannot, then give your final answer.`;
+                    messages.push({ role: 'assistant', content: text }, { role: 'user', content: `[platform note] ${reminder}` });
+                    notice({ kind: 'self_check', files, text: reminder, step });
+                    await snapshot(step, currentPhase);
+                    continue;
+                }
+            }
+            // After the one repair turn, run the same checks once more: whatever still fails is stated in the final
+            // answer, never quietly dropped.
+            if (!lastStep && selfCheck && checksRepairUsed && !checksReported && changed.size && typeof changedFiles === 'function') {
+                checksReported = true;
+                let outcome = null;
+                try {
+                    outcome = checkRunner ? await checkRunner({ root: workspaceRoot, changed: [...changed], env: process.env }) : null;
+                } catch { outcome = null; }
+                const results = outcome?.results ?? [];
+                if (results.length) {
+                    ranCommand = true;
+                    const failed = failedChecks(outcome);
+                    remainingChecks = renderRemainingChecks(outcome);
+                    recordRuntimeFeature('test_fix', { triggered: true, remaining: failed.length, commands: results.map((result) => result.command) }, step);
+                    if (failed.length) notice({ kind: 'targeted_checks_remaining', ran: results.length, failed: failed.length, commands: failed.map((result) => result.command), step });
+                    notice({ kind: 'runtime_features', feature: 'test_fix_remaining', remaining: failed.length, step });
+                }
             }
             // Before the final answer: settle the declared acceptance checks once. Unmet, the agent gets one corrective
             // turn; whatever still remains is stated in the final answer, never silently dropped.
@@ -1347,13 +1456,21 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             }
             const outputRemaining = outputValidation.ok ? '' : remainingProblem(outputValidation.problems);
             const remaining = contractRemaining();
-            const summary = (lastStep ? `> Ran out of its step budget (${maxSteps} steps): this is the state it stopped in.\n\n${text}` : text) + (remaining ? `\n\n${remaining}` : '') + outputRemaining + (await platformSections());
+            const summary = (lastStep ? `> Ran out of its step budget (${maxSteps} steps): this is the state it stopped in.\n\n${text}` : text) + (remaining ? `\n\n${remaining}` : '') + outputRemaining + (remainingChecks ? `\n\n${remainingChecks}` : '') + (await platformSections());
             emit.delta(summary);
             return { summary, steps: step, ...(latestPlan ? { plan: latestPlan } : {}), ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}), ...(lastStep ? { budgetExhausted: true, ...(stopController ? { stopped: { reason: 'budget', detail: `the ${maxSteps}-step budget is exhausted`, atStep: step } } : {}) } : {}) };
         }
         // Asked for tools on the wrap-up turn: they are not run, and the run ends as it always did.
         if (lastStep) break;
 
+        // Failure memory: a warning about a similar past failure goes in BEFORE the risky call runs, as the note that
+        // precedes the assistant's tool batch (a tool result cannot be inserted between a call and its result).
+        const warning = failureWarnings.warningsFor(calls.map((call) => ({ name: String(call.function?.name ?? ''), args: parseArguments(call.function?.arguments) })), { step });
+        if (warning) {
+            messages.push({ role: 'user', content: warning.text });
+            recordRuntimeFeature('failure', { ids: warning.matches.map((match) => match.id), reasons: warning.matches.map((match) => match.reason) }, step);
+            notice({ kind: 'runtime_features', feature: 'failure_memory', ids: warning.matches.map((match) => match.id), step });
+        }
         messages.push({ role: 'assistant', content: message.content ?? null, tool_calls: calls });
         // Independent reads/searches in one model response run together (bounded); their results are still consumed in
         // call order below, so the transcript and the model's view are unchanged.
@@ -1363,7 +1480,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             for (const [callIndex, call] of calls.entries()) {
                 const name = String(call.function?.name ?? '');
                 if (!PARALLEL_SAFE.has(canonicalToolName(name))) continue;
-                const checked = checkArguments(call.function?.arguments, name || 'the tool');
+                const checked = prepareCall(name, call.function?.arguments, step);
                 if (checked.error) continue;
                 const verdict = policy ? policy.check({ tool: name, args: checked.args, step }) : { allowed: true };
                 const denied = approvalFor(name) === 'before' ? { allowed: false, output: `BLOCKED BY HARNESS APPROVAL: ${name} needs a person's approval before it runs.` } : verdict;
@@ -1379,16 +1496,16 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                         continue;
                     }
                     // Cassette entries are consumed and written in call order, whatever the wall-clock completion order.
-                    const replayed = cassette ? cassette.replayTool(candidate.name, candidate.call.function?.arguments) : null;
+                    const replayed = cassette ? cassette.replayTool(candidate.name, JSON.stringify(candidate.checked.args)) : null;
                     if (replayed) parallel.set(candidate.callIndex, { id, name: candidate.name, checked: candidate.checked, outcome: replayed });
                     else pendingRuns.push({ ...candidate, id });
                 }
-                await mapLimit(pendingRuns, PARALLEL_LIMIT, async ({ callIndex, call, name, checked, id }) => {
-                    const outcome = await liveTool(name, call.function?.arguments, step);
+                await mapLimit(pendingRuns, PARALLEL_LIMIT, async ({ callIndex, name, checked, id }) => {
+                    const outcome = await liveTool(name, JSON.stringify(checked.args), step);
                     parallel.set(callIndex, { id, name, checked, outcome });
                 });
                 if (cassette && cassette.mode === 'record') {
-                    for (const candidate of pendingRuns) await cassette.recordTool(candidate.name, candidate.call.function?.arguments, parallel.get(candidate.callIndex).outcome);
+                    for (const candidate of pendingRuns) await cassette.recordTool(candidate.name, JSON.stringify(candidate.checked.args), parallel.get(candidate.callIndex).outcome);
                 }
             }
         }
@@ -1399,7 +1516,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             const name = String(call.function?.name ?? '');
             if (parallel.has(callIndex)) {
                 const { checked, outcome } = parallel.get(callIndex);
-                const result = finishGeneric(id, name, checked, outcome, step);
+                const result = await finishGeneric(id, name, checked, outcome, step);
                 batchProductive = batchProductive || result.productive;
                 batchNeedsApproval = batchNeedsApproval || result.needsApproval;
                 const nudge = stuck.record(name, call.function?.arguments, outcome.ok, outcome.output);
@@ -1408,7 +1525,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             }
             emit.toolStart(id, name, clip(redact(call.function?.arguments, apiKey), 2000));
             // Malformed arguments (often a reply cut off mid-JSON) are an error the model can fix, never a crash or a silent {}.
-            const checked = checkArguments(call.function?.arguments, name || 'the tool');
+            const checked = prepareCall(name, call.function?.arguments, step);
             if (checked.error) {
                 emit.toolEnd(id, false, checked.error);
                 messages.push({ role: 'tool', tool_call_id: id, content: checked.error });
@@ -1603,8 +1720,8 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 messages.push({ role: 'tool', tool_call_id: id, content: outcome.ok ? outcome.output : `ERROR: ${outcome.output}` });
                 continue;
             }
-            const outcome = await runTool(name, call.function?.arguments, step);
-            const finished = finishGeneric(id, name, checked, outcome, step);
+            const outcome = await runTool(name, JSON.stringify(checked.args), step);
+            const finished = await finishGeneric(id, name, checked, outcome, step);
             batchProductive = batchProductive || finished.productive;
             batchNeedsApproval = batchNeedsApproval || finished.needsApproval;
             const nudge = stuck.record(name, call.function?.arguments, outcome.ok, outcome.output);

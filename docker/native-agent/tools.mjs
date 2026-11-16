@@ -10,10 +10,15 @@ import { MAX_COMMAND_BUFFER_BYTES, MAX_COMMAND_OUTPUT_BYTES, runCommandBounded, 
 import { coverageDeltaReport, DEFAULT_BASELINE_FILES, parseCoverageBaseline, parseCoveragePercent } from './coverage.mjs';
 import { defaultCoverageCommand, defaultTestCommand, discoverProjectCommands, readGuidelines, readSkill, renderProjectCommands } from './project-info.mjs';
 import { parseTestOutput, rawTail } from './test-parsers.mjs';
-import { buildRepoMap, changedPathsFromStatus, createCache, definitionsInText, importSpecifierMap, isTestPath, moduleSpecifiersFor, readWorkspaceFiles, referencesInText, selectTests } from './repo-intel.mjs';
+import { buildRepoMap, changedPathsFromStatus, createCache, importSpecifierMap, isTestPath, moduleSpecifiersFor, readWorkspaceFiles, referencesInText, selectTests } from './repo-intel.mjs';
 import { applyHunks, parsePatch, PatchError } from './patch.mjs';
 import { importsInSource, SymbolPatternError, symbolMatcher } from './code-search.mjs';
 import { formatJsonValue, JsonQueryError, parseJsonPath, queryJson } from './json-query.mjs';
+import { outlineLanguage, outlineSource } from './symbols.mjs';
+import { createSymbolIndex, gitCommit, readSymbolIndexConfig } from './symbol-index.mjs';
+
+// The outline engine lives in symbols.mjs so the symbol index and the tools share one implementation.
+export { outlineLanguage, outlineSource } from './symbols.mjs';
 
 const MAX_OUTPUT = 20_000;
 const MAX_READ_BYTES = 400_000;
@@ -97,86 +102,6 @@ const intArg = (value, name, { min = 1, max = 1_000_000, fallback } = {}) => {
     return value;
 };
 
-const OUTLINE_LANGUAGES = {
-    js: ['js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'mts', 'cts'],
-    py: ['py', 'pyi'],
-    go: ['go'],
-    java: ['java', 'kt', 'scala'],
-    cs: ['cs'],
-    rb: ['rb'],
-    rs: ['rs'],
-    php: ['php'],
-};
-const MODS = '(?:(?:public|private|protected|internal|static|abstract|final|sealed|partial|override|virtual|async|synchronized|readonly|open|data|default|native)\\s+)';
-const OUTLINE_RULES = {
-    js: [
-        ['class', /^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)/],
-        ['function', /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)/],
-        ['function', /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::\s*[^=]+)?=>/],
-        ['type', /^\s*(?:export\s+)?(?:declare\s+)?(?:interface|type|enum)\s+([A-Za-z_$][\w$]*)/],
-        ['export', /^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)/],
-        ['export', /^\s*export\s+default\s+(?!class|function|async)([A-Za-z_$][\w$]*)/],
-        ['method', /^\s{2,}(?:(?:public|private|protected|static|async|override|get|set|readonly)\s+)*([A-Za-z_$#][\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::\s*[^{;=]+)?\{\s*$/],
-    ],
-    py: [
-        ['class', /^\s*class\s+([A-Za-z_]\w*)/],
-        ['function', /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)/],
-    ],
-    go: [
-        ['function', /^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)/],
-        ['type', /^\s*type\s+([A-Za-z_]\w*)\s+(?:struct|interface)/],
-        ['type', /^type\s+([A-Za-z_]\w*)\s/],
-    ],
-    java: [
-        ['class', new RegExp(`^\\s*${MODS}*(?:class|interface|enum|record|object|trait)\\s+([A-Za-z_]\\w*)`)],
-        ['function', new RegExp(`^\\s*${MODS}+(?:<[^>]+>\\s*)?[\\w<>\\[\\],.? ]+?\\s+([A-Za-z_]\\w*)\\s*\\([^;]*$`)],
-        ['function', /^\s*(?:override\s+)?(?:private\s+|protected\s+|internal\s+)?fun\s+(?:<[^>]+>\s*)?(?:[\w.]+\.)?([A-Za-z_]\w*)/],
-        ['function', /^\s*(?:override\s+)?def\s+([A-Za-z_]\w*)/],
-    ],
-    cs: [
-        ['class', new RegExp(`^\\s*${MODS}*(?:class|interface|enum|record|struct)\\s+([A-Za-z_]\\w*)`)],
-        ['function', new RegExp(`^\\s*${MODS}+(?:<[^>]+>\\s*)?[\\w<>\\[\\],.? ]+?\\s+([A-Za-z_]\\w*)\\s*\\([^;]*$`)],
-    ],
-    rb: [
-        ['class', /^\s*(?:class|module)\s+([\w:]+)/],
-        ['function', /^\s*def\s+((?:self\.)?[A-Za-z_]\w*[?!=]?)/],
-    ],
-    rs: [
-        ['function', /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_]\w*)/],
-        ['type', /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:struct|enum|trait|union|mod|type)\s+([A-Za-z_]\w*)/],
-        ['impl', /^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+([^{]+?)\s*\{?\s*$/],
-    ],
-    php: [
-        ['class', /^\s*(?:abstract\s+|final\s+)?(?:class|interface|trait|enum)\s+([A-Za-z_]\w*)/],
-        ['function', /^\s*(?:(?:public|private|protected|static|abstract|final)\s+)*function\s+&?([A-Za-z_]\w*)/],
-    ],
-};
-const NOT_SYMBOLS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'else', 'function', 'with', 'do', 'try', 'new', 'await', 'typeof', 'throw', 'foreach', 'when', 'using', 'lock']);
-
-export function outlineLanguage(file) {
-    const ext = path.extname(String(file)).slice(1).toLowerCase();
-    return Object.keys(OUTLINE_LANGUAGES).find((language) => OUTLINE_LANGUAGES[language].includes(ext)) ?? null;
-}
-
-/** Symbols of a source text by regex heuristics: [{line, kind, name, text}] in file order. Not a parser: a map, not a promise. */
-export function outlineSource(text, language) {
-    const rules = OUTLINE_RULES[language];
-    if (!rules) return [];
-    const out = [];
-    const lines = String(text).split('\n');
-    for (let index = 0; index < lines.length && out.length < 500; index++) {
-        const line = lines[index];
-        if (line.length > 400) continue;
-        for (const [kind, pattern] of rules) {
-            const match = pattern.exec(line);
-            if (!match || NOT_SYMBOLS.has(match[1])) continue;
-            // An exported arrow function matches both the function and the export rule: first rule wins.
-            out.push({ line: index + 1, kind, name: match[1], text: line.trimEnd() });
-            break;
-        }
-    }
-    return out;
-}
 
 /** Tools that change files: not offered to a read-only run (a review, a triage). */
 export const WRITE_TOOLS = ['write_file', 'replace_in_file', 'delete_file', 'move_file', 'apply_edits', 'apply_patch', 'synthesize_test'];
@@ -447,6 +372,13 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
     const readCache = createCache({ limit: 300 });
     const searchCache = createCache({ limit: 100 });
     const MAX_TEST_CANDIDATES = 400;
+    // Symbols are cached by commit and reused across `outline`/`find_symbol`: one parse per file per commit per run.
+    const symbolIndexConfig = readSymbolIndexConfig(env);
+    let symbolIndexPromise = null;
+    const symbolIndex = () => {
+        symbolIndexPromise ??= gitCommit(root).then((commit) => createSymbolIndex({ root, commit, ...symbolIndexConfig }));
+        return symbolIndexPromise;
+    };
 
     const symbolName = (value) => {
         if (typeof value !== 'string' || !/^[A-Za-z_$][\w$.-]{0,119}$/.test(value.trim())) throw new ToolError('name must be an identifier (letters, digits, _ $ . -), at most 120 characters');
@@ -692,7 +624,7 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             if (stat.size > MAX_READ_BYTES) throw new ToolError(`File is ${stat.size} bytes; too large to outline`);
             const text = await fs.readFile(resolved, 'utf8');
             if (text.includes('\0')) throw new ToolError('Binary file');
-            const symbols = outlineSource(text, language);
+            const symbols = await (await symbolIndex()).symbolsOf(relative, text, { size: stat.size, mtimeMs: stat.mtimeMs });
             if (!symbols.length) return `${relative}: no symbols found (${text.split('\n').length} lines)`;
             const indentOf = (line) => (/^\s*/.exec(line)[0].replace(/\t/g, '    ').length >> 1);
             return truncate(`${relative} (${text.split('\n').length} lines)\n${symbols.map((symbol) => `${symbol.line}: ${'  '.repeat(Math.min(indentOf(symbol.text), 6))}${symbol.kind} ${symbol.name}`).join('\n')}`);
@@ -792,7 +724,7 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             const text = await fs.readFile(resolved, 'utf8');
             if (text.includes('\0')) throw new ToolError('Binary file');
             const imports = importsInSource(text, language);
-            const symbols = outlineSource(text, language);
+            const symbols = await (await symbolIndex()).symbolsOf(relative, text, { size: stat.size, mtimeMs: stat.mtimeMs });
             const total = text.split('\n').length;
             if (!imports.length && !symbols.length) return `${relative}: no imports or symbols found (${total} lines)`;
             const importsBlock = imports.length ? `imports (${imports.length}):\n${imports.map((entry) => `  ${entry.line}: ${entry.text.trim().slice(0, 200)}`).join('\n')}` : 'imports (0)';
@@ -874,20 +806,12 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             const stat = await fs.stat(resolved).catch(() => null);
             if (!stat) throw new ToolError('No such path');
             const files = stat.isDirectory() ? await readWorkspaceFiles(root, { start: relative }) : await singleFile(relative);
-            const hits = [];
-            let matchedFiles = 0;
-            for (const file of files) {
-                const found = definitionsInText(file.text, definitionName);
-                if (!found.length) continue;
-                matchedFiles += 1;
-                for (const hit of found) {
-                    hits.push(`${file.relative}:${hit.line}: ${hit.text.trim().slice(0, 300)}`);
-                    if (hits.length >= 60) break;
-                }
-                if (hits.length >= 60) break;
-            }
+            const index = await symbolIndex();
+            await index.refresh(files);
+            const hits = await index.find(definitionName, { limit: 60, prefix: stat.isDirectory() ? (relative === '.' ? '' : relative) : relative });
             if (!hits.length) return `No likely definition of ${name} in ${files.length} code file${files.length === 1 ? '' : 's'} under ${relative}. Try find_references or search with a broader pattern.`;
-            return truncate(`likely definitions of ${name} (${hits.length}${hits.length >= 60 ? '+' : ''} in ${matchedFiles} file${matchedFiles === 1 ? '' : 's'}; regex heuristics):\n${hits.join('\n')}`);
+            const matchedFiles = new Set(hits.map((hit) => hit.path)).size;
+            return truncate(`likely definitions of ${name} (${hits.length}${hits.length >= 60 ? '+' : ''} in ${matchedFiles} file${matchedFiles === 1 ? '' : 's'}; regex heuristics, symbol cache):\n${hits.map((hit) => `${hit.path}:${hit.line}: ${hit.text.trim().slice(0, 300)}`).join('\n')}`);
         },
 
         async find_references(args) {
