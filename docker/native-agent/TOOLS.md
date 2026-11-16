@@ -8,7 +8,7 @@ file tools are renamed (`tool-styles.mjs`); the tools below that are not in a st
 
 | Variable | Meaning |
 | --- | --- |
-| `AGENT_READ_ONLY=1` | no file-changing tools (`write_file`, `replace_in_file`, `delete_file`, `move_file`, `apply_edits`, `synthesize_test`) and no executing tools (`run_tests`, `coverage_delta`) |
+| `AGENT_READ_ONLY=1` | no file-changing tools (`write_file`, `replace_in_file`, `delete_file`, `move_file`, `apply_edits`, `apply_patch`, `synthesize_test`) and no executing tools (`run_tests`, `coverage_delta`) |
 | `AGENT_TOOLS` | comma list narrowing the base tools (internal names) |
 | `AGENT_TOOL_STYLE` | `native` / `claude` / `opencode` / `vscode` |
 | `AGENT_TEST_ENVS` | JSON array of registered test environments (`env-policy.mjs`); `AGENT_TESTING=1` = localhost sandbox only |
@@ -54,6 +54,7 @@ file tools are renamed (`tool-styles.mjs`); the tools below that are not in a st
 | `find_files` | `pattern`, `path?` | 200 paths max |
 | `write_file`, `replace_in_file`, `delete_file`, `move_file` | see definitions | not offered when read-only; `.scope` is read-only |
 | `apply_edits` | `path`, `edits[{old,new}]` (max 50) | several exact replacements in one file, atomic: applied in order, each `old` must match exactly once at that point; on failure nothing is written and the message names the edit (`edit 2 of 3 failed: ...`). Confined like `replace_in_file`; not offered when read-only |
+| `apply_patch` | `patch`, `dry_run?` | a unified diff (`git diff` / `diff -u`) applied inside the workspace by `patch.mjs` (`---`/`+++`/`@@`, new files via `--- /dev/null`, deletions via `+++ /dev/null`). Every file and hunk is verified before anything is written (all or none); a hunk whose context no longer matches is a clear error, not a fuzzy write. `dry_run=true` previews. Limits: 500000 patch characters, 50 files, 500 hunks, each target at most 400000 bytes. Not offered when read-only |
 | `run_command` | `command`, `timeout_seconds?` | the one escape hatch; environment without credentials |
 | `git_status`, `git_diff` | `path?`, `stat_only?` | read-only |
 | `todo_write` | `todos[]` | live checklist |
@@ -71,6 +72,9 @@ match `^[A-Za-z0-9][A-Za-z0-9._/@~^+-]*$` and not contain `..`; paths always com
 | `git_blame` | `path`, `start?`, `end?` | at most 400 lines (default first 200) |
 | `read_many_files` | `paths[]` (max 12), `max_chars_each?` (200-20000, default 4000) | `=== path ===` sections; per-file errors inline |
 | `outline` | `path` | `line: kind name` for js/ts, py, go, java/kt/scala, cs, rb, rs, php (regex heuristics, 500 symbols max) |
+| `file_outline` | `path` | the same symbol vocabulary as `outline` plus the file's import/require lines: an `imports (N)` section and a `symbols (N)` section, both `line: ...`. Regex heuristics (`code-search.mjs`), no parser; 200 imports max |
+| `symbol_search` | `pattern`, `path?`, `kind?` (`any`/`definition`/`reference`), `max_results?` (1-200, default 80) | a regex (ripgrep syntax, no lookaround) evaluated in-process, never through a shell. `definition` anchors declaration forms (function/class/const/def/func/type...), `reference` matches whole tokens, `any` is the raw pattern. Repo-relative `path:line: text`, 5 hits per file, 400-character lines, 300-character pattern; paths through `confine()` |
+| `json_query` | `path`, `json_path?` (default `$`), `max_chars?` (200-20000, default 4000) | one value from a JSON file by dot/bracket path (`$.items[1].name`, `nested["odd key"]`). Pretty-printed; cut at `max_chars` with a marker. Invalid JSON, a missing key (the existing keys are listed), an out-of-range index or a non-object step is a clear error; the file is capped at 400000 bytes |
 
 ### Project awareness (`project-info.mjs`, `test-parsers.mjs`)
 

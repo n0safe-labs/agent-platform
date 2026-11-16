@@ -10,9 +10,14 @@ import { coverageDeltaReport, DEFAULT_BASELINE_FILES, parseCoverageBaseline, par
 import { defaultCoverageCommand, defaultTestCommand, discoverProjectCommands, readGuidelines, readSkill, renderProjectCommands } from './project-info.mjs';
 import { parseTestOutput, rawTail } from './test-parsers.mjs';
 import { buildRepoMap, changedPathsFromStatus, createCache, definitionsInText, importSpecifierMap, isTestPath, moduleSpecifiersFor, readWorkspaceFiles, referencesInText, selectTests } from './repo-intel.mjs';
+import { applyHunks, parsePatch, PatchError } from './patch.mjs';
+import { importsInSource, SymbolPatternError, symbolMatcher } from './code-search.mjs';
+import { formatJsonValue, JsonQueryError, parseJsonPath, queryJson } from './json-query.mjs';
 
 const MAX_OUTPUT = 20_000;
 const MAX_READ_BYTES = 400_000;
+const MAX_PATCH_CHARS = 512_000;
+const MAX_PATCH_FILES = 50;
 
 export function truncate(text, limit = MAX_OUTPUT) {
     return headTail(text, limit);
@@ -186,7 +191,7 @@ export function outlineSource(text, language) {
 }
 
 /** Tools that change files: not offered to a read-only run (a review, a triage). */
-export const WRITE_TOOLS = ['write_file', 'replace_in_file', 'delete_file', 'move_file', 'apply_edits', 'synthesize_test'];
+export const WRITE_TOOLS = ['write_file', 'replace_in_file', 'delete_file', 'move_file', 'apply_edits', 'apply_patch', 'synthesize_test'];
 /** Not offered to a read-only run although they change no file: they execute the project's code. */
 export const EXECUTION_TOOLS = ['run_tests', 'coverage_delta'];
 
@@ -297,8 +302,26 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             parameters: { type: 'object', properties: { paths: { type: 'array', items: { type: 'string' }, maxItems: 12 }, max_chars_each: { type: 'integer' } }, required: ['paths'] },
         },
         {
+            name: 'json_query',
+            description: 'Read one value from a JSON file by path: $.a.b[0], .items[1].name or items.name. Output is pretty-printed JSON, cut at max_chars (200-20000, default 4000). A missing file, invalid JSON, a missing key or an out-of-range index is a clear error, not an empty result.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    path: { type: 'string', description: 'The JSON file, relative to the workspace.' },
+                    json_path: { type: 'string', description: 'Dot/bracket path, default $ (the whole document).' },
+                    max_chars: { type: 'integer' },
+                },
+                required: ['path'],
+            },
+        },
+        {
             name: 'outline',
             description: 'The symbols of a source file with line numbers (classes, functions, methods, types, exports) for js/ts, py, go, java/kt, cs, rb, rs and php. Heuristic, not a parser. Cheaper than reading the whole file.',
+            parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+        },
+        {
+            name: 'file_outline',
+            description: 'A source file read as a skeleton: its import lines plus classes, functions, methods and types with line numbers (js/ts, py, go, java/kt, cs, rb, rs, php). Regex heuristics, no parser. Use it to orient in an unfamiliar file before reading it.',
             parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
         },
         {
@@ -308,6 +331,15 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
                 type: 'object',
                 properties: { path: { type: 'string' }, edits: { type: 'array', maxItems: 50, items: { type: 'object', properties: { old: { type: 'string' }, new: { type: 'string' } }, required: ['old', 'new'] } } },
                 required: ['path', 'edits'],
+            },
+        },
+        {
+            name: 'apply_patch',
+            description: 'Apply a unified diff (git diff / diff -u output) inside the workspace. Every file and hunk is checked first and nothing is written if any hunk does not match, so it is all or none. Handles new files (--- /dev/null) and deletions (+++ /dev/null). Returns the per-file summary (+added -removed). Pass dry_run=true to preview without writing. Limits: 500000 characters of patch, 50 files.',
+            parameters: {
+                type: 'object',
+                properties: { patch: { type: 'string', description: 'The unified diff text.' }, dry_run: { type: 'boolean', description: 'Preview only: verify and summarise, write nothing.' } },
+                required: ['patch'],
             },
         },
         {
@@ -375,6 +407,20 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             name: 'find_references',
             description: 'Find uses of one identifier in code files (whole-word, bounded). Returns path:line and the line, including the definition line when it matches. Use it to judge the blast radius of a rename; impact_analysis follows imports instead.',
             parameters: { type: 'object', properties: { name: { type: 'string', description: 'Identifier to find, e.g. parseConfig.' }, path: { type: 'string', description: 'Directory or file to search (default: the workspace).' } }, required: ['name'] },
+        },
+        {
+            name: 'symbol_search',
+            description: 'Search code files with a regular expression (ripgrep syntax, no lookaround) and get repo-relative path:line hits. kind="definition" matches declaration forms (function/class/const/def/func/type...), kind="reference" matches whole-token uses, kind="any" (default) matches the raw pattern. Bounded: at most max_results (default 80, max 200), 5 hits per file, 300-character lines.',
+            parameters: {
+                type: 'object',
+                properties: {
+                    pattern: { type: 'string', description: 'Regular expression, for example "loadConfig|parse[A-Z]".' },
+                    path: { type: 'string', description: 'Directory or file to search (default: the workspace).' },
+                    kind: { type: 'string', enum: ['any', 'definition', 'reference'] },
+                    max_results: { type: 'integer', description: '1-200, default 80.' },
+                },
+                required: ['pattern'],
+            },
         },
         {
             name: 'impact_analysis',
@@ -683,6 +729,148 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             }
             await fs.writeFile(resolved, text);
             return `Applied ${total} edit${total === 1 ? '' : 's'} to ${relative}`;
+        },
+
+        async apply_patch(args) {
+            if (typeof args.patch !== 'string' || !args.patch.trim()) throw new ToolError('patch must be a unified diff (--- / +++ / @@ lines)');
+            if (args.patch.length > MAX_PATCH_CHARS) throw new ToolError(`patch is ${args.patch.length} characters; the limit is ${MAX_PATCH_CHARS}. Split it into smaller patches`);
+            const guard = (fn) => {
+                try {
+                    return fn();
+                } catch (error) {
+                    if (error instanceof PatchError) throw new ToolError(error.message);
+                    throw error;
+                }
+            };
+            const files = guard(() => parsePatch(args.patch));
+            if (files.length > MAX_PATCH_FILES) throw new ToolError(`patch touches ${files.length} files; the limit is ${MAX_PATCH_FILES}`);
+            const hunks = files.reduce((sum, file) => sum + file.hunks.length, 0);
+            if (hunks > 500) throw new ToolError(`patch has ${hunks} hunks; the limit is 500`);
+
+            // Verify every file before writing any of them: a bad hunk leaves the workspace untouched.
+            const planned = [];
+            for (const file of files) {
+                const deleting = file.newPath === null;
+                const creating = file.oldPath === null;
+                const input = deleting ? file.oldPath : file.newPath;
+                const { resolved, relative } = await confine(root, input, { write: true });
+                let original = '';
+                if (creating) {
+                    if (await fs.lstat(resolved).then(() => true, () => false)) throw new ToolError(`${relative} already exists; a new-file patch cannot overwrite it`);
+                } else {
+                    const stat = await fs.stat(resolved).catch(() => null);
+                    if (!stat?.isFile()) throw new ToolError(`${relative}: no such file`);
+                    if (stat.size > MAX_READ_BYTES) throw new ToolError(`${relative} is ${stat.size} bytes; too large to read before patching`);
+                    original = await fs.readFile(resolved, 'utf8');
+                    if (original.includes('\0')) throw new ToolError(`${relative} is a binary file`);
+                }
+                const result = guard(() => applyHunks(original, file.hunks));
+                if (deleting && result.text.trim() !== '') throw new ToolError(`${relative}: the patch does not remove the whole file`);
+                planned.push({ relative, resolved, text: result.text, added: result.added, removed: result.removed, creating, deleting, hunks: file.hunks.length });
+            }
+            const seen = new Set();
+            for (const entry of planned) {
+                if (seen.has(entry.relative)) throw new ToolError(`${entry.relative} appears in more than one file section; combine its hunks under one ---/+++ header`);
+                seen.add(entry.relative);
+            }
+
+            const added = planned.reduce((sum, entry) => sum + entry.added, 0);
+            const removed = planned.reduce((sum, entry) => sum + entry.removed, 0);
+            const dryRun = args.dry_run === true;
+            if (!dryRun) {
+                for (const entry of planned) {
+                    if (entry.deleting) {
+                        await fs.rm(entry.resolved);
+                        continue;
+                    }
+                    await fs.mkdir(path.dirname(entry.resolved), { recursive: true });
+                    await fs.writeFile(entry.resolved, entry.text);
+                }
+            }
+            const lines = planned.map((entry) => `  ${entry.relative}: +${entry.added} -${entry.removed} (${entry.hunks} hunk${entry.hunks === 1 ? '' : 's'}${entry.creating ? ', new file' : ''}${entry.deleting ? ', deleted' : ''})`);
+            const headline = dryRun
+                ? `Patch preview (dry run, nothing written): ${planned.length} file(s), +${added} -${removed}. Call again without dry_run to apply.`
+                : `Applied patch: ${planned.length} file(s), +${added} -${removed}.`;
+            return truncate([headline, ...lines].join('\n'));
+        },
+
+        async file_outline(args) {
+            const { resolved, relative } = await confine(root, args.path);
+            const stat = await fs.stat(resolved).catch(() => null);
+            if (!stat?.isFile()) throw new ToolError('Not a file');
+            const language = outlineLanguage(relative);
+            if (!language) throw new ToolError('No outline for this file type (supported: js/ts, py, go, java/kt, cs, rb, rs, php); use read_file or search');
+            if (stat.size > MAX_READ_BYTES) throw new ToolError(`File is ${stat.size} bytes; too large to outline`);
+            const text = await fs.readFile(resolved, 'utf8');
+            if (text.includes('\0')) throw new ToolError('Binary file');
+            const imports = importsInSource(text, language);
+            const symbols = outlineSource(text, language);
+            const total = text.split('\n').length;
+            if (!imports.length && !symbols.length) return `${relative}: no imports or symbols found (${total} lines)`;
+            const importsBlock = imports.length ? `imports (${imports.length}):\n${imports.map((entry) => `  ${entry.line}: ${entry.text.trim().slice(0, 200)}`).join('\n')}` : 'imports (0)';
+            const symbolsBlock = symbols.length ? `symbols (${symbols.length}):\n${symbols.map((symbol) => `  ${symbol.line}: ${symbol.kind} ${symbol.name}`).join('\n')}` : 'symbols (0)';
+            return truncate(`${relative} (${total} lines)\n${importsBlock}\n${symbolsBlock}`);
+        },
+
+        async symbol_search(args) {
+            const kind = args.kind ?? 'any';
+            if (!['any', 'definition', 'reference'].includes(kind)) throw new ToolError('kind must be any, definition or reference');
+            const max = intArg(args.max_results, 'max_results', { min: 1, max: 200, fallback: 80 });
+            let matcher;
+            try {
+                matcher = symbolMatcher(args.pattern, kind);
+            } catch (error) {
+                if (error instanceof SymbolPatternError) throw new ToolError(error.message);
+                throw error;
+            }
+            const { resolved, relative } = await confine(root, args.path ?? '.');
+            const stat = await fs.stat(resolved).catch(() => null);
+            if (!stat) throw new ToolError('No such path');
+            const files = stat.isDirectory() ? await readWorkspaceFiles(root, { start: relative, maxFiles: 1_500 }) : await singleFile(relative);
+            const hits = [];
+            let matchedFiles = 0;
+            let scanned = 0;
+            for (const file of files) {
+                scanned += 1;
+                let inFile = 0;
+                const lines = file.text.split('\n');
+                for (let index = 0; index < lines.length && inFile < 5; index++) {
+                    const line = lines[index];
+                    if (line.length > 400 || !matcher.test(line)) continue;
+                    hits.push(`${file.relative}:${index + 1}: ${line.trim().slice(0, 300)}`);
+                    inFile += 1;
+                    if (hits.length >= max) break;
+                }
+                if (inFile) matchedFiles += 1;
+                if (hits.length >= max) break;
+            }
+            if (!hits.length) return `No ${kind === 'any' ? 'match' : `${kind} match`} for /${args.pattern}/ in ${scanned} code file${scanned === 1 ? '' : 's'} under ${relative}.`;
+            return truncate(`${hits.length}${hits.length >= max ? '+' : ''} ${kind === 'any' ? 'match' : `${kind} match`}${hits.length === 1 ? '' : 'es'} for /${args.pattern}/ (${matchedFiles} file${matchedFiles === 1 ? '' : 's'}, ${scanned} scanned; regex heuristic):\n${hits.join('\n')}`);
+        },
+
+        async json_query(args) {
+            const { resolved, relative } = await confine(root, args.path);
+            const stat = await fs.stat(resolved).catch(() => null);
+            if (!stat?.isFile()) throw new ToolError('Not a file');
+            if (stat.size > MAX_READ_BYTES) throw new ToolError(`${relative} is ${stat.size} bytes; too large to read (limit ${MAX_READ_BYTES})`);
+            const text = await fs.readFile(resolved, 'utf8');
+            if (text.includes('\0')) throw new ToolError('Binary file');
+            let document;
+            try {
+                document = JSON.parse(text);
+            } catch (error) {
+                throw new ToolError(`${relative} is not valid JSON: ${error.message}`);
+            }
+            const limit = intArg(args.max_chars, 'max_chars', { min: 200, max: 20_000, fallback: 4000 });
+            const requested = args.json_path ?? '$';
+            try {
+                const segments = parseJsonPath(requested);
+                const value = queryJson(document, segments);
+                return truncate(`${relative} ${requested || '$'}:\n${formatJsonValue(value, limit)}`);
+            } catch (error) {
+                if (error instanceof JsonQueryError) throw new ToolError(`${relative}: ${error.message}`);
+                throw error;
+            }
         },
 
         async repo_map(args) {
