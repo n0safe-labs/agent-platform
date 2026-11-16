@@ -90,6 +90,29 @@ export function removeSavedView(list: SavedView[], id: string): SavedView[] {
     return list.filter((view) => view.id !== id);
 }
 
+export type JobViewMode = 'tree' | 'flat';
+
+const VIEW_KEY = 'ap-job-list-view-mode';
+
+/** The tree/flat choice follows this browser, like the saved views. */
+export function readViewMode(): JobViewMode {
+    if (typeof window === 'undefined') return 'tree';
+    try {
+        return window.localStorage.getItem(VIEW_KEY) === 'flat' ? 'flat' : 'tree';
+    } catch {
+        return 'tree';
+    }
+}
+
+export function writeViewMode(mode: JobViewMode): void {
+    if (typeof window === 'undefined') return;
+    try {
+        window.localStorage.setItem(VIEW_KEY, mode);
+    } catch {
+        /* storage blocked */
+    }
+}
+
 /** One line for the tooltip: only the filters that narrow the table are named. */
 export function describeSavedView(view: Omit<SavedView, 'id' | 'name'>): string {
     return [

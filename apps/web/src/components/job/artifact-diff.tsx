@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ChevronRightIcon, FileDiffIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { apiBaseUrl } from '@/lib/api';
+import { DiffNav, CopyPath, PatchView } from './diff-view';
 
 interface DiffFile {
     path: string;
@@ -20,11 +21,10 @@ interface DiffStats {
     reason: string | null;
 }
 
-/** The change a job produced: per-file stats, and its bounded patch on demand. */
+/** The change a job produced: per-file stats, and each file's patch on demand with prev/next. */
 export function ArtifactDiff({ jobId }: { jobId: string }) {
     const [stats, setStats] = useState<DiffStats | null>(null);
     const [open, setOpen] = useState<string | null>(null);
-    const [patches, setPatches] = useState<Record<string, string>>({});
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -43,21 +43,11 @@ export function ArtifactDiff({ jobId }: { jobId: string }) {
 
     if (error || !stats?.files.length) return null;
 
-    const show = async (path: string) => {
-        if (open === path) {
-            setOpen(null);
-            return;
-        }
-        setOpen(path);
-        if (patches[path]) return;
-        try {
-            const response = await fetch(`${apiBaseUrl}/agent-jobs/${jobId}/diff/files?path=${encodeURIComponent(path)}`, { credentials: 'include' });
-            if (!response.ok) throw new Error(`Patch failed (${response.status})`);
-            const data = (await response.json()) as { patch: string; truncated: boolean };
-            setPatches((current) => ({ ...current, [path]: data.truncated ? `${data.patch}\n… (truncated)` : data.patch }));
-        } catch (cause) {
-            setPatches((current) => ({ ...current, [path]: cause instanceof Error ? cause.message : 'Patch unavailable' }));
-        }
+    const files = stats.files;
+    const openIndex = open ? files.findIndex((file) => file.path === open) : -1;
+    const move = (delta: -1 | 1) => {
+        const next = files[openIndex + delta];
+        if (next) setOpen(next.path);
     };
 
     return (
@@ -67,15 +57,25 @@ export function ArtifactDiff({ jobId }: { jobId: string }) {
                 <span className="font-normal normal-case tracking-normal">· {stats.total} file{stats.total === 1 ? '' : 's'} <span className="text-success">+{stats.additions}</span> <span className="text-destructive">−{stats.deletions}</span>{stats.truncated ? ' · patch truncated' : ''}</span>
             </h3>
             <ul className="grid gap-0.5 rounded-md border p-1">
-                {stats.files.map((file) => (
+                {files.map((file) => (
                     <li key={file.path}>
-                        <button type="button" className="flex w-full min-w-0 items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted/60" onClick={() => void show(file.path)} aria-expanded={open === file.path}>
-                            <ChevronRightIcon className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${open === file.path ? 'rotate-90' : ''}`} aria-hidden="true" />
-                            <span className="min-w-0 flex-1 truncate font-mono text-xs" title={file.path}>{file.path}</span>
-                            <Badge variant="outline" className="font-normal">{file.status}</Badge>
-                            {file.binary ? <span className="text-xs text-muted-foreground">binary</span> : <span className="shrink-0 text-xs tabular-nums"><span className="text-success">+{file.additions}</span> <span className="text-destructive">−{file.deletions}</span></span>}
-                        </button>
-                        {open === file.path ? <pre className="mt-1 max-h-80 overflow-auto rounded bg-muted/40 p-2 text-[11px] leading-relaxed">{patches[file.path] ?? 'Loading…'}</pre> : null}
+                        <div className="flex min-w-0 items-center gap-1">
+                            <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted/60" onClick={() => setOpen(open === file.path ? null : file.path)} aria-expanded={open === file.path}>
+                                <ChevronRightIcon className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${open === file.path ? 'rotate-90' : ''}`} aria-hidden="true" />
+                                <span className="min-w-0 flex-1 truncate font-mono text-xs" title={file.path}>{file.path}</span>
+                                <Badge variant="outline" className="font-normal">{file.status}</Badge>
+                                {file.binary ? <span className="text-xs text-muted-foreground">binary</span> : <span className="shrink-0 text-xs tabular-nums"><span className="text-success">+{file.additions}</span> <span className="text-destructive">−{file.deletions}</span></span>}
+                            </button>
+                            <CopyPath path={file.path} />
+                        </div>
+                        {open === file.path ? (
+                            <div className="mt-1 grid gap-1">
+                                <div className="flex justify-end">
+                                    <DiffNav index={openIndex} total={files.length} onPrev={() => move(-1)} onNext={() => move(1)} />
+                                </div>
+                                <PatchView jobId={jobId} path={file.path} />
+                            </div>
+                        ) : null}
                     </li>
                 ))}
             </ul>

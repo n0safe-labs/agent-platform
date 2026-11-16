@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import type { InferContractRouterOutputs } from '@orpc/contract';
 import type { AppContract } from '@agent-platform/api-contracts';
-import { BellIcon, BookmarkIcon, DownloadIcon, ExternalLinkIcon, GitForkIcon, InboxIcon, LinkIcon, MoreHorizontalIcon, SearchIcon, SparklesIcon, XIcon } from 'lucide-react';
+import { BellIcon, BookmarkIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, GitForkIcon, InboxIcon, LinkIcon, MoreHorizontalIcon, SearchIcon, SparklesIcon, XIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
@@ -20,7 +20,8 @@ import { ListBulkActions } from '@/components/job/list-bulk-actions';
 import { orpc, invalidateRouters } from '@/lib/api';
 import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
-import { byRole, jobsToCsv, readSavedViews, removeSavedView, toggleAll, toggleId, writeSavedViews, type SavedView } from '@/lib/job-list';
+import { byRole, jobsToCsv, readSavedViews, readViewMode, removeSavedView, toggleAll, toggleId, writeSavedViews, writeViewMode, type JobViewMode, type SavedView } from '@/lib/job-list';
+import { nestJobs, type JobTreeRow } from '@/lib/job-tree';
 import { announceWatchChange, onWatchChange, readWatched, unwatchJob, writeWatched, type WatchedJob } from '@/lib/job-watch';
 import { FAILURE_LABEL, ROLE_LABEL, STATE_META, stateMeta, TERMINAL_STATES, TRIGGER_LABEL, duration, relativeTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -58,8 +59,11 @@ function JobsPage() {
     const [saved, setSaved] = useState<SavedView[]>([]);
     const [saveOpen, setSaveOpen] = useState(false);
     const [watched, setWatched] = useState<WatchedJob[]>([]);
+    const [mode, setMode] = useState<JobViewMode>('tree');
+    const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
     useEffect(() => setSaved(readSavedViews()), []);
+    useEffect(() => setMode(readViewMode()), []);
     useEffect(() => {
         const sync = () => setWatched(readWatched());
         sync();
@@ -109,7 +113,21 @@ function JobsPage() {
     const total = jobs.data?.total ?? 0;
     // The API has no role filter: the role narrows the rows already loaded on this page.
     const shown = byRole(jobs.data?.jobs ?? [], role);
+    // Tree mode nests children under the parents on this page; filters, sort and pagination still decide the rows.
+    const rows: JobTreeRow<JobRow>[] = mode === 'tree'
+        ? nestJobs(shown, collapsed)
+        : shown.map((job) => ({ job, depth: 0, childCount: 0, parentOutside: false }));
     const filtered = Boolean(state || repository || query || role);
+    const changeMode = (next: JobViewMode) => {
+        setMode(next);
+        writeViewMode(next);
+    };
+    const toggleCollapse = (id: string) => setCollapsed((current) => {
+        const next = new Set(current);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+    });
 
     // A different filter or page makes the previous ticks meaningless.
     useEffect(() => setSelected([]), [state, repository, role, query, sort, offset]);
@@ -273,6 +291,10 @@ function JobsPage() {
                             options={[{ value: 'createdAt', label: 'Newest first' }, { value: 'updatedAt', label: 'Recently updated' }]}
                             onChange={(value) => { setSort((value || 'createdAt') as 'createdAt' | 'updatedAt'); setOffset(0); }}
                         />
+                        <ToggleGroup type="single" variant="outline" value={mode} onValueChange={(value) => value && changeMode(value as JobViewMode)} aria-label="List layout">
+                            <ToggleGroupItem value="tree" className="h-8 px-2 text-xs" title="Nest sub-agents under their parent">Tree</ToggleGroupItem>
+                            <ToggleGroupItem value="flat" className="h-8 px-2 text-xs" title="One row per job">Flat</ToggleGroupItem>
+                        </ToggleGroup>
                         <Button size="sm" variant="outline" disabled={!shown.length} onClick={exportCsv} title="Download the jobs shown here as CSV">
                             <DownloadIcon /><span className="hidden lg:inline">Export</span>
                         </Button>
@@ -303,7 +325,10 @@ function JobsPage() {
                                 onCompare={() => void navigate({ to: '/job-compare', search: { left: selected[0], right: selected[1] } })}
                             />
                             <JobsTable
-                                jobs={shown}
+                                rows={rows}
+                                tree={mode === 'tree'}
+                                collapsed={collapsed}
+                                onToggleCollapse={toggleCollapse}
                                 childCounts={childCounts}
                                 watchedIds={watchedIds}
                                 selected={selected}
@@ -331,8 +356,11 @@ function JobsPage() {
     );
 }
 
-function JobsTable({ jobs, childCounts, watchedIds, selected, allSelected, someSelected, onToggle, onToggleAll }: {
-    jobs: JobRow[];
+function JobsTable({ rows, tree, collapsed, onToggleCollapse, childCounts, watchedIds, selected, allSelected, someSelected, onToggle, onToggleAll }: {
+    rows: JobTreeRow<JobRow>[];
+    tree: boolean;
+    collapsed: Set<string>;
+    onToggleCollapse: (id: string) => void;
     childCounts: Map<string, number>;
     watchedIds: Set<string>;
     selected: string[];
@@ -363,10 +391,13 @@ function JobsTable({ jobs, childCounts, watchedIds, selected, allSelected, someS
                 </TableRow>
             </TableHeader>
             <TableBody>
-                {jobs.map((job) => {
+                {rows.map((row) => {
+                    const job = row.job;
                     const meta = stateMeta(job);
                     const open = () => void navigate({ to: '/jobs/$jobId', params: { jobId: job.id } });
                     const failed = job.state === 'FAILED' || job.state === 'TIMED_OUT';
+                    const isCollapsed = collapsed.has(job.id);
+                    const count = tree ? row.childCount : (childCounts.get(job.id) ?? 0);
                     return (
                         <TableRow
                             key={job.id}
@@ -403,17 +434,46 @@ function JobsTable({ jobs, childCounts, watchedIds, selected, allSelected, someS
                                 ) : null}
                             </TableCell>
                             <TableCell className="max-w-[40ch] whitespace-normal align-top">
-                                <p className="flex items-center gap-2 font-medium">
-                                    <span className="truncate">{job.issueTitle ?? `${job.targetType === 'pull_request' ? 'Pull request' : 'Issue'} ${job.sourceRef}`}</span>
-                                    {watchedIds.has(job.id) ? <BellIcon className="size-3.5 shrink-0 text-info" aria-label="Watched" /> : null}
-                                    {job.parentJobId ? <Badge variant="secondary" className="shrink-0 gap-1 font-normal"><GitForkIcon className="size-3" />Sub-agent</Badge> : null}
-                                    {childCounts.get(job.id) ? <Badge variant="outline" className="shrink-0 font-normal" title="Sub-agents it started">{childCounts.get(job.id)} sub-agent{childCounts.get(job.id) === 1 ? '' : 's'}</Badge> : null}
-                                </p>
-                                <p className="truncate text-xs text-muted-foreground" title={`${job.sourceRef}${job.agentProvider ? ` · ${job.agentProvider} ${job.agentModel ?? ''}` : ''}`}>
-                                    {job.sourceRef}{job.targetType === 'pull_request' ? ' · pull/merge request' : ''}
-                                    {job.agentProvider ? ` · ${job.agentProvider}${job.agentModel ? ` ${job.agentModel}` : ''}` : ''}
-                                    {job.sourcePlugin !== job.codePlugin || job.sourceScope !== job.repositoryFullName ? ` → code in ${job.codePlugin}: ${job.repositoryFullName}` : ''}
-                                </p>
+                                <div style={{ paddingLeft: row.depth * 16 }}>
+                                    <div className="flex items-center gap-2">
+                                        {tree && count ? (
+                                            <Button
+                                                size="icon-sm"
+                                                variant="ghost"
+                                                className="size-5 shrink-0"
+                                                aria-label={isCollapsed ? `Expand sub-agents of ${job.issueTitle ?? job.sourceRef}` : `Collapse sub-agents of ${job.issueTitle ?? job.sourceRef}`}
+                                                aria-expanded={!isCollapsed}
+                                                onClick={(event) => { event.stopPropagation(); onToggleCollapse(job.id); }}
+                                                onKeyDown={(event) => event.stopPropagation()}
+                                            >
+                                                <ChevronRightIcon className={cn('size-3.5 transition-transform', !isCollapsed && 'rotate-90')} />
+                                            </Button>
+                                        ) : null}
+                                        <p className="flex min-w-0 flex-1 items-center gap-2 font-medium">
+                                            <span className="truncate">{job.issueTitle ?? `${job.targetType === 'pull_request' ? 'Pull request' : 'Issue'} ${job.sourceRef}`}</span>
+                                            {watchedIds.has(job.id) ? <BellIcon className="size-3.5 shrink-0 text-info" aria-label="Watched" /> : null}
+                                            {job.parentJobId && !row.parentOutside ? <Badge variant="secondary" className="shrink-0 gap-1 font-normal"><GitForkIcon className="size-3" />Sub-agent</Badge> : null}
+                                            {row.parentOutside && job.parentJobId ? (
+                                                <Link
+                                                    to="/jobs/$jobId"
+                                                    params={{ jobId: job.parentJobId }}
+                                                    className="shrink-0 rounded-full border border-warning/50 bg-warning/10 px-2 py-0.5 text-[11px] font-normal text-warning hover:underline"
+                                                    title={`Parent job ${job.parentJobId}`}
+                                                    onClick={(event) => event.stopPropagation()}
+                                                    onKeyDown={(event) => event.stopPropagation()}
+                                                >
+                                                    Parent outside this page
+                                                </Link>
+                                            ) : null}
+                                            {count ? <Badge variant="outline" className="shrink-0 font-normal" title="Sub-agents it started">{count} sub-agent{count === 1 ? '' : 's'}</Badge> : null}
+                                        </p>
+                                    </div>
+                                    <p className="truncate text-xs text-muted-foreground" title={`${job.sourceRef}${job.agentProvider ? ` · ${job.agentProvider} ${job.agentModel ?? ''}` : ''}`}>
+                                        {job.sourceRef}{job.targetType === 'pull_request' ? ' · pull/merge request' : ''}
+                                        {job.agentProvider ? ` · ${job.agentProvider}${job.agentModel ? ` ${job.agentModel}` : ''}` : ''}
+                                        {job.sourcePlugin !== job.codePlugin || job.sourceScope !== job.repositoryFullName ? ` → code in ${job.codePlugin}: ${job.repositoryFullName}` : ''}
+                                    </p>
+                                </div>
                             </TableCell>
                             <TableCell className="align-top"><Badge variant="secondary">{ROLE_LABEL[job.role] ?? job.role}</Badge></TableCell>
                             <TableCell className="align-top">
