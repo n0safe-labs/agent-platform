@@ -17,6 +17,8 @@ import {
     type PluginHttpResponse,
     type PlatformPlugin,
     type PlatformHealthReport,
+    type PlatformPermissionRequest,
+    type PlatformWorkSearchHit,
     type RegistrationStart,
     type WebhookDelivery,
     type WorkSourceFacet,
@@ -32,7 +34,7 @@ import { GithubGateway } from './github.gateway';
 import { GithubOperationsService } from './github-operations.service';
 import { GithubOAuthService } from './github-oauth.service';
 import { GithubSpeaker } from './github-speaker.service';
-import { DEFAULT_APP_EVENTS, DEFAULT_APP_PERMISSIONS, appSettingsUrl, assessApp } from './manifest';
+import { DEFAULT_APP_EVENTS, DEFAULT_APP_PERMISSIONS, appAccessFor, appSettingsUrl, assessApp } from './manifest';
 import { parseGithubWebhook } from './webhook-parser';
 
 const SPEAKER_STATE_COOKIE = 'gh_speaker_state';
@@ -114,6 +116,43 @@ export class GithubPlatformPlugin implements PlatformPlugin, OnModuleInit {
             listPeople: () => this.botService.people(),
             verifyPerson: (_ctx, id) => this.botService.verifyPerson(Number(id)),
             listWorkItems: (_ctx, scope, kind) => this.botService.workItems(scope, kind),
+            // Bounded on purpose: the search API is global to the installation and rate limited. Up to five repositories.
+            search: async (_ctx, input) => {
+                const query = input.query.trim();
+                if (!query) return { items: [], notes: [] };
+                const limit = Math.min(Math.max(1, input.limit ?? 10), 20);
+                const raw = await this.github.getStatus();
+                const repositories = raw.repositories.slice(0, 5);
+                const notes = raw.repositories.length > repositories.length ? [`Searched the first ${repositories.length} of ${raw.repositories.length} repositories.`] : [];
+                const items: PlatformWorkSearchHit[] = [];
+                for (const repository of repositories) {
+                    if (items.length >= limit) break;
+                    try {
+                        const octokit = await this.github.installationClient(repository.installationId);
+                        const response = await octokit.rest.search.issuesAndPullRequests({
+                            q: `${query.replace(/["\\]/g, ' ')} repo:${repository.fullName}`,
+                            per_page: Math.min(limit, 10),
+                            sort: 'updated',
+                            order: 'desc',
+                        });
+                        for (const hit of response.data.items) {
+                            items.push({
+                                scope: repository.fullName,
+                                number: hit.number,
+                                title: hit.title,
+                                url: hit.html_url,
+                                kind: hit.pull_request ? 'pull_request' : 'issue',
+                                state: hit.state ?? null,
+                                updatedAt: hit.updated_at ?? null,
+                            });
+                        }
+                    } catch (error) {
+                        // A refused search (missing permission) or a paused installation: say so and try the next repository.
+                        notes.push(`${repository.fullName}: ${error instanceof Error ? error.message : String(error)}`);
+                    }
+                }
+                return { items: items.slice(0, limit), notes };
+            },
             listLabels: (_ctx, scope) => this.botService.listLabels(scope),
             ensureLabels: (_ctx, scope) => this.botService.ensureLabels(scope),
             listProjects: () => this.botService.listProjects(),
@@ -230,6 +269,53 @@ export class GithubPlatformPlugin implements PlatformPlugin, OnModuleInit {
             permissions: { granted, gaps },
             notes: raw.app ? [] : ['The App itself could not be read from GitHub; permissions are unknown.'],
         };
+    }
+
+    async permissionRequest(_ctx: PluginContext, scope?: string | null): Promise<PlatformPermissionRequest> {
+        const raw = await this.github.getStatus().catch(() => null);
+        if (!raw?.configured) {
+            return {
+                scope: scope ?? null,
+                granted: [],
+                gaps: [{ permission: 'GitHub App', effect: 'the bot cannot act at all until the App is connected' }],
+                steps: [{ title: 'Connect the App', detail: 'Register or connect the GitHub App on the Platforms page.', url: null }],
+                notes: ['GitHub is not connected on this platform yet.'],
+            };
+        }
+        const access = appAccessFor(raw.app?.features ?? []);
+        const rank: Record<string, number> = { read: 1, write: 2, admin: 3 };
+        const gaps = Object.entries(access.permissions)
+            .filter(([name, wanted]) => (rank[raw.app?.permissions?.[name] ?? ''] ?? 0) < (rank[wanted] ?? 0))
+            .map(([name, wanted]) => ({ permission: `${name}: ${wanted}`, effect: `the App needs ${wanted} access for this` }));
+        const granted = Object.entries(raw.app?.permissions ?? {})
+            .filter(([, value]) => Boolean(value))
+            .map(([key, value]) => `${key}: ${value}`);
+        const settings = raw.app?.settingsUrl ?? 'https://github.com/settings/apps';
+        const steps = [
+            { title: 'Open the App permissions', detail: 'Open the App settings, then Permissions & events.', url: settings },
+            {
+                title: 'Grant the missing permissions',
+                detail: gaps.length ? `Set ${gaps.map((gap) => gap.permission.split(':')[0]).join(', ')} to the level shown.` : 'Nothing is missing at the account level.',
+                url: settings,
+            },
+            {
+                title: 'Approve the change on the installation',
+                detail: 'GitHub asks the owner to approve new permissions before the App can use them.',
+                url: 'https://github.com/settings/installations',
+            },
+            ...(scope
+                ? [
+                      {
+                          title: `Check ${scope}`,
+                          detail: raw.repositories.some((repository) => repository.fullName === scope)
+                              ? 'The App already sees this repository.'
+                              : 'Add this repository to the App installation; without it nothing here can be read or written.',
+                          url: settings,
+                      },
+                  ]
+                : []),
+        ];
+        return { scope: scope ?? null, granted, gaps, steps, notes: raw.app ? [] : ['The App itself could not be read; permissions are unknown.'] };
     }
 
     async startRegistration(_ctx: PluginContext, input: { botName: string; owner?: string; features?: string[] }): Promise<RegistrationStart> {

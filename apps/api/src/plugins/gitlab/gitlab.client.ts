@@ -226,8 +226,13 @@ export class GitlabClient {
         return this.request(`/projects/${GitlabClient.id(path)}/${kind}/${iid}`, { allow404: true });
     }
 
-    createIssue(path: string, title: string, description: string): Promise<{ iid: number; web_url: string }> {
-        return this.request(`/projects/${GitlabClient.id(path)}/issues`, { method: 'POST', body: { title, description } });
+    /** Instance-wide issue search; each hit carries its project reference (`group/project#12`). */
+    searchIssues(query: string, limit: number): Promise<Array<{ iid: number; title: string; web_url: string; state?: string; updated_at?: string; references?: { full?: string } }>> {
+        return this.request(`/search?scope=issues&search=${encodeURIComponent(query)}&per_page=${Math.min(Math.max(1, limit), 20)}`);
+    }
+
+    createIssue(path: string, title: string, description: string, labels?: string[]): Promise<{ iid: number; web_url: string }> {
+        return this.request(`/projects/${GitlabClient.id(path)}/issues`, { method: 'POST', body: { title, description, ...(labels?.length ? { labels: labels.join(',') } : {}) } });
     }
 
     openMergeRequestFrom(path: string, sourceBranch: string): Promise<Array<{ iid: number; web_url: string }>> {

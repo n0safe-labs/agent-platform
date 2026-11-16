@@ -12,6 +12,7 @@ import {
     type HostStatus,
     type PlatformPlugin,
     type PlatformHealthReport,
+    type PlatformPermissionRequest,
     type PlatformOperations,
     type PluginContext,
     type PluginHttpResponse,
@@ -145,6 +146,28 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
             listScopes: (ctx) => this.listScopes(ctx),
             listPeople: (ctx) => this.listPeople(ctx),
             listWorkItems: (ctx, scope, kind) => this.listWorkItems(ctx, scope, kind),
+            search: async (ctx, input) => {
+                const { client, creds } = await this.client(ctx);
+                const limit = Math.min(Math.max(1, input.limit ?? 10), 20);
+                // The term is quoted and stripped of quotes/backslashes: a query never becomes JQL syntax.
+                const term = input.query.trim().replace(/["\\]/g, ' ');
+                const issues = await client.search(`text ~ "${term}" ORDER BY updated DESC`, ['summary', 'status', 'updated'], limit);
+                return {
+                    items: issues.slice(0, limit).map((issue) => {
+                        const split = splitKey(issue.key);
+                        return {
+                            scope: split?.scope ?? '',
+                            number: split?.number ?? 0,
+                            title: String(issue.fields.summary ?? issue.key),
+                            url: `${creds.siteUrl}/browse/${issue.key}`,
+                            kind: 'issue' as const,
+                            state: (issue.fields.status as { name?: string } | undefined)?.name ?? null,
+                            updatedAt: (issue.fields.updated as string | undefined) ?? null,
+                        };
+                    }),
+                    notes: [],
+                };
+            },
             listLabels: async (ctx) => (await this.client(ctx)).client.labels(),
             // Projects carry policy overlays. `id` is the project KEY, exactly like `listScopes`, so an overlay saved
             // for a ticket's project matches the scope people actually see.
@@ -175,6 +198,19 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
                 const { client, creds } = await this.client(ctx);
                 const id = await client.addComment(`${scope}-${number}`, markdownToAdf(body));
                 return { url: `${creds.siteUrl}/browse/${scope}-${number}?focusedCommentId=${id}` };
+            },
+            // Jira is where the issue type and the priority actually exist, so the dashboard asks for them.
+            createIssue: async (ctx, scope, input) => {
+                const { client, creds } = await this.client(ctx);
+                const types = await client.issueTypes(scope);
+                const wanted = input.type?.trim().toLowerCase();
+                const type = wanted ? types.find((entry) => entry.name.toLowerCase() === wanted && !entry.subtask) : pickIssueType(types);
+                if (!type) throw new JiraError(`Project ${scope} has no issue type ${input.type ? `named “${input.type}”` : 'the bot can create'}`, 400);
+                const created = await client.createIssue(scope, type.id, input.title.slice(0, 250), markdownToAdf(input.body), {
+                    ...(input.priority ? { priority: input.priority } : {}),
+                    ...(input.labels?.length ? { labels: input.labels } : {}),
+                });
+                return { number: issueNumberOf(created.key), url: `${creds.siteUrl}/browse/${created.key}` };
             },
         };
     }
@@ -271,6 +307,29 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
         } catch (error) {
             return { auth: { ok: false, message: error instanceof Error ? error.message : String(error) }, permissions: { granted: [], gaps: [] }, notes: [] };
         }
+    }
+
+    async permissionRequest(ctx: PluginContext, scope?: string | null): Promise<PlatformPermissionRequest> {
+        const report = await this.health(ctx);
+        const { creds } = await this.client(ctx).catch(() => ({ creds: { siteUrl: 'https://your-company.atlassian.net' } as JiraCredentials }));
+        const projectUrl = scope ? `${creds.siteUrl}/jira/software/projects/${encodeURIComponent(scope)}/settings/access` : `${creds.siteUrl}/secure/admin/globalpermissions`;
+        return {
+            scope: scope ?? null,
+            granted: report.permissions.granted,
+            gaps: report.permissions.gaps,
+            steps: [
+                { title: 'Check the bot account permissions', detail: 'Open the Jira permission helper for the bot account and the project.', url: projectUrl },
+                {
+                    title: 'Add the bot to the project role',
+                    detail: scope
+                        ? `In the ${scope} project, add the bot to a role with Browse Projects, Create Issues, Add Comments, Transition Issues and Edit Issues.`
+                        : 'Add the bot to a project role with Browse Projects, Create Issues, Add Comments, Transition Issues and Edit Issues.',
+                    url: projectUrl,
+                },
+                { title: 'Register the webhook', detail: 'Register this dashboard’s webhook address in Jira (System, Webhooks) with the secret token; without it the bot never hears about new tickets.', url: `${creds.siteUrl}/secure/admin/WebHookAdmin!default.jspa` },
+            ],
+            notes: report.notes,
+        };
     }
 
     async sync(ctx: PluginContext) {

@@ -176,8 +176,20 @@ export class JiraClient {
         return project.issueTypes ?? [];
     }
 
-    async createIssue(projectKey: string, issueTypeId: string, summary: string, description: AdfDoc): Promise<{ id: string; key: string }> {
-        return await this.request('/rest/api/3/issue', { method: 'POST', body: { fields: { project: { key: projectKey }, issuetype: { id: issueTypeId }, summary, description } } });
+    async createIssue(projectKey: string, issueTypeId: string, summary: string, description: AdfDoc, extra: { priority?: string; labels?: string[] } = {}): Promise<{ id: string; key: string }> {
+        return await this.request('/rest/api/3/issue', {
+            method: 'POST',
+            body: {
+                fields: {
+                    project: { key: projectKey },
+                    issuetype: { id: issueTypeId },
+                    summary,
+                    description,
+                    ...(extra.priority ? { priority: { name: extra.priority } } : {}),
+                    ...(extra.labels?.length ? { labels: extra.labels } : {}),
+                },
+            },
+        });
     }
 
     async labels(): Promise<string[]> {

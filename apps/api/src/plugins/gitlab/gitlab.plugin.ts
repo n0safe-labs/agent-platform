@@ -12,6 +12,7 @@ import {
     type ExistingBotConnector,
     type HostStatus,
     type PlatformHealthReport,
+    type PlatformPermissionRequest,
     type PlatformPlugin,
     type PlatformPullRequestReview,
     type PlatformOperations,
@@ -140,6 +141,27 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
             listPeople: (ctx) => this.listPeople(ctx),
             verifyPerson: (ctx, id) => this.verifyPerson(ctx, id),
             listWorkItems: (ctx, scope, kind) => this.listWorkItems(ctx, scope, kind),
+            search: async (ctx, input) => {
+                const { client } = await this.client(ctx);
+                const limit = Math.min(Math.max(1, input.limit ?? 10), 20);
+                const hits = await client.searchIssues(input.query.trim(), limit);
+                return {
+                    items: hits.slice(0, limit).map((hit) => {
+                        const reference = hit.references?.full ?? '';
+                        const hash = reference.lastIndexOf('#');
+                        return {
+                            scope: hash > 0 ? reference.slice(0, hash) : '',
+                            number: hash > 0 ? Number(reference.slice(hash + 1)) : hit.iid,
+                            title: hit.title,
+                            url: hit.web_url,
+                            kind: 'issue' as const,
+                            state: hit.state ?? null,
+                            updatedAt: hit.updated_at ?? null,
+                        };
+                    }),
+                    notes: hits.some((hit) => !hit.references?.full) ? ['Some results did not say which project they belong to.'] : [],
+                };
+            },
             listLabels: async (ctx, scope) => (await (await this.client(ctx)).client.labels(scope)).map((label) => label.name),
             ensureLabels: (ctx, scope) => this.ensureLabels(ctx, scope),
         };
@@ -224,6 +246,11 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
                 const note = await client.createNote(scope, 'issues', number, body);
                 return { url: `${creds.baseUrl}/${scope}/-/issues/${number}#note_${note.id}` };
             },
+            createIssue: async (ctx, scope, input) => {
+                const { client } = await this.client(ctx);
+                const created = await client.createIssue(scope, input.title.slice(0, 250), input.body, input.labels);
+                return { number: created.iid, url: created.web_url };
+            },
         };
     }
 
@@ -306,6 +333,24 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
         } catch (error) {
             return { auth: { ok: false, message: error instanceof Error ? error.message : String(error) }, permissions: { granted: [], gaps: [] }, notes: [] };
         }
+    }
+
+    async permissionRequest(ctx: PluginContext, scope?: string | null): Promise<PlatformPermissionRequest> {
+        const report = await this.health(ctx);
+        const base = (await this.credentials(ctx))?.baseUrl?.replace(/\/+$/, '') ?? 'https://gitlab.com';
+        const tokenUrl = `${base}/-/user_settings/personal_access_tokens`;
+        const projectUrl = scope ? `${base}/${scope}/-/project_members` : `${base}/dashboard/projects`;
+        return {
+            scope: scope ?? null,
+            granted: report.permissions.granted,
+            gaps: report.permissions.gaps,
+            steps: [
+                { title: 'Check the access token scopes', detail: 'The token needs the `api` scope; GitLab does not report scopes, so a missing one only shows up as a 403 on the first write.', url: tokenUrl },
+                { title: 'Give the bot a role on the project', detail: scope ? `In ${scope}, add the bot as Developer (or above).` : 'Add the bot as Developer (or above) on every project it works in.', url: projectUrl },
+                { title: 'Register the webhook', detail: 'Add this dashboard’s webhook address to the project (or group) with the secret token and the Issues, Comments and Merge request events.', url: scope ? `${base}/${scope}/-/hooks` : `${base}/dashboard/hooks` },
+            ],
+            notes: report.notes,
+        };
     }
 
     async sync(ctx: PluginContext) {

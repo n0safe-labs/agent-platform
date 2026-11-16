@@ -142,4 +142,13 @@ export class LinearClient {
         const data = await this.query<{ issueLabels: { nodes: Array<{ name: string }> } }>(`query { issueLabels(first: 250) { nodes { name } } }`);
         return data.issueLabels.nodes.map((label) => label.name);
     }
+
+    /** Bounded workspace-wide issue search; each hit carries its team key in the identifier (`ENG-12`). */
+    async searchIssues(term: string, limit: number): Promise<Array<{ identifier: string; title: string; url: string; updatedAt: string; state?: { name?: string } | null }>> {
+        const data = await this.query<{ searchIssues: { nodes: Array<{ identifier: string; title: string; url: string; updatedAt: string; state?: { name?: string } | null }> } }>(
+            `query($term: String!, $first: Int!) { searchIssues(term: $term, first: $first) { nodes { identifier title url updatedAt state { name } } } }`,
+            { term, first: Math.min(Math.max(1, limit), 20) },
+        );
+        return data.searchIssues.nodes;
+    }
 }

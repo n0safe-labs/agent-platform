@@ -10,6 +10,7 @@ import {
     type ExistingBotConnector,
     type HostStatus,
     type PlatformPlugin,
+    type PlatformPermissionRequest,
     type PluginContext,
     type PluginHttpResponse,
     type WebhookDelivery,
@@ -114,6 +115,26 @@ export class LinearPlatformPlugin implements PlatformPlugin, OnModuleInit {
             listScopes: (ctx) => this.listScopes(ctx),
             listPeople: (ctx) => this.listPeople(ctx),
             listWorkItems: (ctx, scope) => this.listWorkItems(ctx, scope),
+            search: async (ctx, input) => {
+                const { client } = await this.client(ctx);
+                const limit = Math.min(Math.max(1, input.limit ?? 10), 20);
+                const hits = await client.searchIssues(input.query.trim(), limit);
+                return {
+                    items: hits.slice(0, limit).map((hit) => {
+                        const split = splitIdentifier(hit.identifier);
+                        return {
+                            scope: split?.key ?? '',
+                            number: split?.number ?? 0,
+                            title: hit.title,
+                            url: hit.url,
+                            kind: 'issue' as const,
+                            state: hit.state?.name ?? null,
+                            updatedAt: hit.updatedAt ?? null,
+                        };
+                    }),
+                    notes: [],
+                };
+            },
             listLabels: async (ctx) => (await this.client(ctx)).client.labels(),
         };
     }
@@ -171,6 +192,33 @@ export class LinearPlatformPlugin implements PlatformPlugin, OnModuleInit {
             repositories: [],
             scopes,
         };
+    }
+
+    /** Linear API keys carry workspace-wide rights; the wizard says what the account still has to be allowed to do. */
+    async permissionRequest(ctx: PluginContext, scope?: string | null): Promise<PlatformPermissionRequest> {
+        try {
+            const { client } = await this.client(ctx);
+            const viewer = await client.viewer();
+            return {
+                scope: scope ?? null,
+                granted: [`API key of ${viewer.displayName || viewer.name}`],
+                gaps: [],
+                steps: [
+                    { title: 'Create or rotate the API key', detail: 'Linear, Settings, API: a personal API key with read and write access.', url: 'https://linear.app/settings/api' },
+                    { title: 'Let the bot see the team', detail: scope ? `Make sure the bot’s account is a member of ${scope} and its issues.` : 'Make sure the bot’s account is a member of every team it should work on.', url: 'https://linear.app/settings/members' },
+                    { title: 'Register the webhook', detail: 'Settings, API, Webhooks: Issues and Comments, with this dashboard’s address and the signing secret.', url: 'https://linear.app/settings/api' },
+                ],
+                notes: ['Linear API keys are workspace-scoped; the API does not report finer-grained scopes.'],
+            };
+        } catch (error) {
+            return {
+                scope: scope ?? null,
+                granted: [],
+                gaps: [{ permission: 'Linear API key', effect: 'the bot cannot read or write anything' }],
+                steps: [{ title: 'Connect Linear', detail: 'Add a personal API key and a webhook secret on the Platforms page.', url: 'https://linear.app/settings/api' }],
+                notes: [error instanceof Error ? error.message : String(error)],
+            };
+        }
     }
 
     async sync(ctx: PluginContext) {
