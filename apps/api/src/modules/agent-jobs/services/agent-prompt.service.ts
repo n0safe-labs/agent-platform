@@ -66,6 +66,8 @@ export interface PromptContext {
     capabilities?: { secrets: readonly string[]; webOff: boolean; granted: { hosts: readonly string[]; steps: number; minutes: number; secrets: readonly string[]; approvals: readonly string[] } } | null;
     /** `context`: what the team attached to the environments (notes, linked knowledge, best matches), already rendered. */
     testing?: { environments: string; focus?: string | null; chosen?: string | null; context?: string | null } | null;
+    /** Sections a project switched off for this run (memory, knowledge, environments, extensions): said plainly, not silently dropped. */
+    disabledSections?: readonly string[];
 }
 
 export function buildAgentPrompt(context: PromptContext): string {
@@ -89,6 +91,15 @@ export function buildAgentPrompt(context: PromptContext): string {
         lines.push(`Base: ${context.baseRef}${context.baseSha ? ` @ ${context.baseSha}` : ''}`);
     }
     lines.push('');
+
+    if (context.disabledSections?.length) {
+        lines.push(
+            '## Sections switched off for this project',
+            '',
+            `This project turned off: ${context.disabledSections.join(', ')}. Do not expect them and do not ask for them; work with what you are given.`,
+            '',
+        );
+    }
 
     const ticket = context.ticket;
     if (ticket && (ticket.epic || ticket.parent || ticket.boards?.length || ticket.labels?.length)) {

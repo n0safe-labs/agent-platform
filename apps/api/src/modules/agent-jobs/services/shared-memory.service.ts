@@ -5,6 +5,7 @@ import { AgentMemoriesRepository } from '../repositories/agent-memories.reposito
 import type { AgentMemoryRow } from '@/config/drizzle/schema';
 import { rank } from '../utils/retrieval';
 import { jaccard, tokenize } from '../utils/similarity';
+import { estimateTokens, MEMORY_TOKEN_BUDGET, omittedNote, selectWithinBudget } from '@/modules/prompt-preview/prompt-preview.logic';
 
 /** The scope names. `global` is only ever written by people. */
 export const GLOBAL_SCOPE = 'global';
@@ -13,6 +14,12 @@ export const repositoryScope = (job: Pick<AgentJob, 'codePlugin' | 'repositoryFu
 
 /** A new memory that says nearly the same as an existing one updates it instead of piling up. */
 const SAME = 0.8;
+
+/**
+ * Where a memory was learned is part of how much it applies here: a fact about this repository beats one about the whole
+ * organisation when both match the ticket. `global` stays at 1 so a person's organization-wide rule is not buried.
+ */
+export const scopeBoost = (scope: string): number => (scope === GLOBAL_SCOPE ? 1 : scope.startsWith('repo:') ? 1.2 : 1.1);
 
 export interface UserMemoryInput {
     scope: string;
@@ -37,14 +44,39 @@ export class SharedMemoryService {
 
     /** The memories most relevant to this text for this job. Counts a use for each, so unused ones show up in the dashboard. */
     async retrieve(job: Pick<AgentJob, 'sourcePlugin' | 'sourceScope' | 'repositoryFullName' | 'codePlugin'>, text: string, limit = 5): Promise<AgentMemoryRow[]> {
+        return (await this.retrieveRanked(job, text, { limit })).rows;
+    }
+
+    /**
+     * The memories worth the prompt's token budget, best first: a pinned one is always offered, then lexical match, with
+     * scope and recency weighing in. What does not fit is dropped with an explicit note instead of silently vanishing.
+     */
+    async retrieveRanked(
+        job: Pick<AgentJob, 'sourcePlugin' | 'sourceScope' | 'repositoryFullName' | 'codePlugin'>,
+        text: string,
+        options: { limit?: number; budgetTokens?: number } = {},
+    ): Promise<{ rows: AgentMemoryRow[]; omitted: number; note: string }> {
+        const limit = Math.max(1, options.limit ?? 8);
         const rows = await this.memories.forScopes(this.scopesFor(job));
-        const found = rank(
+        const ranked = rank(
             text,
-            rows.map((row) => ({ id: row.id, title: row.title, body: row.body, tags: row.tags, boost: row.pinned ? 1.5 : 1, at: row.updatedAt, row })),
+            rows.map((row) => ({
+                id: row.id,
+                title: row.title,
+                body: row.body,
+                tags: row.tags,
+                boost: (row.pinned ? 1.5 : 1) * scopeBoost(row.scope),
+                at: row.updatedAt,
+                row,
+            })),
             { limit },
         ).map((entry) => entry.doc.row);
-        await this.memories.bumpUses(found.map((row) => row.id)).catch(() => undefined);
-        return found;
+        // A person pinned a memory to be seen on every run of its scope, even when the ticket's words do not match it.
+        const pinned = rows.filter((row) => row.pinned).sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+        const offered = [...pinned, ...ranked.filter((row) => !pinned.some((entry) => entry.id === row.id))].slice(0, limit);
+        const { kept, omitted } = selectWithinBudget(offered, { budgetTokens: options.budgetTokens ?? MEMORY_TOKEN_BUDGET, tokensOf: (row) => estimateTokens(`${row.title} ${row.body}`) + 8 });
+        await this.memories.bumpUses(kept.map((row) => row.id)).catch(() => undefined);
+        return { rows: kept, omitted: omitted.length, note: omittedNote(omitted.length, 'memory', 'memories') };
     }
 
     async search(job: Pick<AgentJob, 'sourcePlugin' | 'sourceScope' | 'repositoryFullName' | 'codePlugin'>, query: string, limit = 6): Promise<AgentMemoryRow[]> {

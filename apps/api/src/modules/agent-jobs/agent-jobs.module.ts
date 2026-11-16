@@ -63,10 +63,18 @@ import { CiFollowUpService } from './services/ci-followup.service';
 import { CiInvestigationService } from './services/ci-investigation.service';
 import { InsightsModule } from '@/modules/insights/insights.module';
 import { CostsModule } from '@/modules/costs/costs.module';
+import { PromptPreviewModule } from '@/modules/prompt-preview/prompt-preview.module';
 import { HarnessExecutorModule } from '@/modules/harness-executor/harness-executor.module';
 import { SkillsModule } from '@/modules/skills/skills.module';
 import { EvalsModule } from '@/modules/evals/evals.module';
 import { OrchestratorController } from './controllers/orchestrator.controller';
+import { JobArtifactsController } from './controllers/job-artifacts.controller';
+import { JobDiffController } from './controllers/job-diff.controller';
+import { JobBestOfNController } from './controllers/job-best-of-n.controller';
+import { AgentArtifactsService } from './orchestration/artifact-store.service';
+import { JobDiffService } from './orchestration/job-diff.service';
+import { BestOfNJobsService } from './orchestration/best-of-n-jobs.service';
+import { OrphanCleanupService } from './orchestration/orphan-cleanup.service';
 
 /**
  * Agent Jobs (FEATURE)
@@ -76,7 +84,7 @@ import { OrchestratorController } from './controllers/orchestrator.controller';
  * cross-repo scoping, sub-agents, SSE streaming.
  */
 @Module({
-    imports: [AgentRuntimeModule, McpModule, SettingsModule, ExtensionsModule, KnowledgeModule, InsightsModule, CostsModule, HarnessExecutorModule, SkillsModule, forwardRef(() => EvalsModule)],
+    imports: [AgentRuntimeModule, McpModule, SettingsModule, ExtensionsModule, KnowledgeModule, InsightsModule, CostsModule, PromptPreviewModule, HarnessExecutorModule, SkillsModule, forwardRef(() => EvalsModule)],
     controllers: [
         AgentJobsController,
         CodeHostController,
@@ -94,6 +102,9 @@ import { OrchestratorController } from './controllers/orchestrator.controller';
         EnvironmentsController,
         ReviewsController,
         CapabilitiesController,
+        JobArtifactsController,
+        JobDiffController,
+        JobBestOfNController,
     ],
     providers: [
         AgentJobsRepository,
@@ -139,6 +150,10 @@ import { OrchestratorController } from './controllers/orchestrator.controller';
         CapabilitiesService,
         CiFollowUpService,
         CiInvestigationService,
+        AgentArtifactsService,
+        JobDiffService,
+        BestOfNJobsService,
+        OrphanCleanupService,
     ],
     exports: [AgentJobsService, AgentJobsRepository, ReviewsService, EnvironmentsService, CapabilitiesService, SharedMemoryService, OrchestratorService, ActivityService],
 })
