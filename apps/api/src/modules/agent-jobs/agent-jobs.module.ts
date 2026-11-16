@@ -71,10 +71,18 @@ import { OrchestratorController } from './controllers/orchestrator.controller';
 import { JobArtifactsController } from './controllers/job-artifacts.controller';
 import { JobDiffController } from './controllers/job-diff.controller';
 import { JobBestOfNController } from './controllers/job-best-of-n.controller';
+import { JobObservabilityController } from './controllers/job-observability.controller';
 import { AgentArtifactsService } from './orchestration/artifact-store.service';
 import { JobDiffService } from './orchestration/job-diff.service';
 import { BestOfNJobsService } from './orchestration/best-of-n-jobs.service';
 import { OrphanCleanupService } from './orchestration/orphan-cleanup.service';
+import { JobBranchingService } from './orchestration/job-branching.service';
+import { JobDependenciesService } from './orchestration/job-dependencies.service';
+import { DependencyWatcherService } from './orchestration/dependency-watcher.service';
+import { CrossAgentTraceService } from './telemetry/cross-agent-trace.service';
+import { FailureAutopsyService } from './telemetry/failure-autopsy.service';
+import { CostBreakerService } from './telemetry/cost-breaker.service';
+import { CostBreakerWatcherService } from './telemetry/cost-breaker-watcher.service';
 
 /**
  * Agent Jobs (FEATURE)
@@ -105,6 +113,7 @@ import { OrphanCleanupService } from './orchestration/orphan-cleanup.service';
         JobArtifactsController,
         JobDiffController,
         JobBestOfNController,
+        JobObservabilityController,
     ],
     providers: [
         AgentJobsRepository,
@@ -154,6 +163,13 @@ import { OrphanCleanupService } from './orchestration/orphan-cleanup.service';
         JobDiffService,
         BestOfNJobsService,
         OrphanCleanupService,
+        CrossAgentTraceService,
+        FailureAutopsyService,
+        JobBranchingService,
+        JobDependenciesService,
+        DependencyWatcherService,
+        CostBreakerService,
+        CostBreakerWatcherService,
     ],
     exports: [AgentJobsService, AgentJobsRepository, ReviewsService, EnvironmentsService, CapabilitiesService, SharedMemoryService, OrchestratorService, ActivityService],
 })

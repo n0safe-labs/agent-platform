@@ -11,6 +11,7 @@ import type { TranscriptController } from '@/components/session/transcript-contr
 import { useNow, type JobDetail, type JobSessionData } from '@/components/session/use-job-session';
 import { KeyValue } from '@/components/app/kit';
 import { derivePlan, deriveFiles } from '@/lib/job-view';
+import { useAuth } from '@/lib/auth';
 import { TERMINAL_STATES, relativeTime, TRIGGER_LABEL } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ActivityPanel } from './activity-panel';
@@ -21,6 +22,7 @@ import { FilesPanel } from './files-panel';
 import { FlowPanel } from './flow-panel';
 import { JobDock } from './job-dock';
 import { PlanPanel } from './plan-panel';
+import { BranchPanel, CostBreakerPanel, CrossAgentTracePanel, FailureAutopsyPanel, JobDependenciesPanel } from './observability-panels';
 import { Tip } from './tip';
 
 export type RailTab = 'overview' | 'inbox' | 'flow' | 'plan' | 'files' | 'activity' | 'agents' | 'panels' | 'debug';
@@ -91,6 +93,7 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
     className?: string;
 }) {
     const { session, events, accessRequests, children, sessionLive, live } = data;
+    const { canWrite } = useAuth();
     const { panels, counts } = useRailCounts(job, data);
     const anyLive = live || children.some((child) => !TERMINAL_STATES.includes(child.state));
     const now = useNow(anyLive);
@@ -126,6 +129,8 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 scrollbar-thin">
                     <TabsContent value="overview" className="grid gap-5">
                         <JobOutcome job={job} session={session} live={sessionLive} onOpenSession={onOpenSession} onTell={onTell} />
+                        <FailureAutopsyPanel jobId={job.id} state={job.state} />
+                        <CostBreakerPanel jobId={job.id} state={job.state} canWrite={canWrite} />
                         <details className="rounded-md border px-3 py-2 text-sm">
                             <summary className="flex cursor-pointer items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground"><LayoutPanelLeftIcon className="size-3.5" />Details</summary>
                             <div className="pt-2"><Details job={job} /></div>
@@ -139,12 +144,19 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                             <ReviewCommentsPanel jobId={job.id} />
                         </div>
                     </TabsContent>
-                    <TabsContent value="flow"><FlowPanel job={job} session={session} live={sessionLive} now={now} controller={controller} events={events} /></TabsContent>
+                    <TabsContent value="flow">
+                        <div className="grid gap-5">
+                            <CrossAgentTracePanel jobId={job.id} />
+                            <BranchPanel job={job} events={events} />
+                            <FlowPanel job={job} session={session} live={sessionLive} now={now} controller={controller} events={events} />
+                        </div>
+                    </TabsContent>
                     <TabsContent value="plan"><PlanPanel job={job} session={session} controller={controller} /></TabsContent>
                     <TabsContent value="files"><FilesPanel session={session} job={job} controller={controller} /></TabsContent>
                     <TabsContent value="activity"><ActivityPanel job={job} session={session} events={events} requests={accessRequests} now={now} /></TabsContent>
                     <TabsContent value="agents">
                         <div className="grid gap-5">
+                            <JobDependenciesPanel jobId={job.id} canWrite={canWrite} />
                             <AgentTree job={job} parent={data.parent} children={children} events={events} />
                             <SubAgentsPanel children={children} session={session} now={now} renderSession={(child) => <ChildSession childId={child.id} />} />
                         </div>
