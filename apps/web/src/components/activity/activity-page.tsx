@@ -9,6 +9,9 @@ import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { EmptyState, PageHeader } from '@/components/app/kit';
+import { useAuth } from '@/lib/auth';
+import { LiveTakeover } from './live-takeover';
+import { TeamDigests } from './team-digests';
 import { PageError, PageLoading } from '@/components/app/states';
 import { orpc } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
@@ -27,6 +30,7 @@ const KINDS: Array<{ value: Kind; label: string; icon: ReactNode }> = [
 
 /** Notification centre: everything that failed, stalled or is overdue, newest first, with a way to each page. */
 export function ActivityPage() {
+    const { isAdmin } = useAuth();
     const activity = useQuery({ ...orpc.insights.activity.queryOptions({ input: { limit: 60 } }), refetchInterval: 30_000 });
     const [kind, setKind] = useState<Kind | 'all'>('all');
     const data = activity.data as ActivityData | undefined;
@@ -36,6 +40,9 @@ export function ActivityPage() {
     return (
         <div className="grid gap-6">
             <PageHeader title="Activity" description="Failed jobs, paused or failed workflows, waiting approvals and schedules whose next run is overdue. Newest first." />
+
+            <LiveTakeover />
+            <TeamDigests canSend={isAdmin} />
 
             {activity.isLoading ? (
                 <PageLoading rows={4} />

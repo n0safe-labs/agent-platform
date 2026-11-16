@@ -11,6 +11,7 @@ import { PromptPreviewController } from './prompt-preview.controller';
 import { PromptPreviewService } from './prompt-preview.service';
 import { PromptSectionsRepository } from './prompt-sections.repository';
 import { PromptSectionsService } from './prompt-sections.service';
+import { McpDiscoveryService } from './mcp-discovery.service';
 
 /**
  * Prompt preview (FEATURE): what a job will be told before it runs, the section toggles a project sets, and the token
@@ -30,7 +31,8 @@ import { PromptSectionsService } from './prompt-sections.service';
         SharedMemoryService,
         EnvironmentsService,
         PromptPreviewService,
+        McpDiscoveryService,
     ],
-    exports: [PromptPreviewService, PromptSectionsService],
+    exports: [PromptPreviewService, PromptSectionsService, McpDiscoveryService],
 })
 export class PromptPreviewModule {}
