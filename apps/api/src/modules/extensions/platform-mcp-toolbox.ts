@@ -313,6 +313,27 @@ export const PLATFORM_TOOLS: readonly ToolSpec[] = [
         write: false,
     },
     {
+        name: 'actions_list',
+        description: 'List the contextual actions this project and repository can run (learn, refresh knowledge, security review, tests, triage, retries), with why any is unavailable. Use it before action_run.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        sensitivity: 'free',
+        write: false,
+    },
+    {
+        name: 'action_run',
+        description:
+            'Run one action from actions_list for this job\'s own project and repository. It starts an ordinary agent job (or retries failed jobs); it never reaches another project. ' +
+            `Actions that write project knowledge or retry work need a person's approval. ${NEEDS_APPROVAL}`,
+        inputSchema: {
+            type: 'object',
+            properties: { action: str('Action id from actions_list'), variables: { type: 'object', description: 'Optional action variables (pullRequest, focus, notes…)' } },
+            required: ['action'],
+            additionalProperties: false,
+        },
+        sensitivity: 'sometimes',
+        write: true,
+    },
+    {
         name: 'delivery_status',
         description: 'Read this repository\'s delivery summaries: release readiness, security fixes, pull-request previews and changesets, with the job behind each.',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -344,7 +365,7 @@ export const PLATFORM_TOOLS: readonly ToolSpec[] = [
 export const OPERATIONS_TOOLS: readonly string[] = [
     'jobs_list', 'job_get', 'job_children', 'job_retry', 'job_cancel', 'job_pause', 'job_resume', 'job_steer', 'job_priority',
     'workflows_list', 'workflow_get', 'workflow_start', 'workflow_tick', 'workflow_decide',
-    'schedules_list', 'schedule_run', 'playbooks_list', 'playbook_run', 'learn_repository', 'delivery_status', 'security_fix_create', 'capabilities_list',
+    'schedules_list', 'schedule_run', 'playbooks_list', 'playbook_run', 'learn_repository', 'actions_list', 'action_run', 'delivery_status', 'security_fix_create', 'capabilities_list',
 ];
 
 export const toolSpec = (name: string): ToolSpec | undefined => PLATFORM_TOOLS.find((tool) => tool.name === name);
@@ -411,7 +432,7 @@ export function describeToolbox(job: { role: string; policySnapshot?: Record<str
     if (sensitive.length) {
         lines.push(
             '',
-            'Sensitive actions need a person\'s approval first: ' + sensitive.map((tool) => (tool.sensitivity === 'approval' ? `\`${tool.name}\`` : `\`${tool.name}\` (outside the defaults: ${tool.name === 'knowledge_write' ? 'team or other sources' : tool.name === 'ticket_comment' ? 'other tickets' : 'another job or project'})`)).join(', ') + '.',
+            'Sensitive actions need a person\'s approval first: ' + sensitive.map((tool) => (tool.sensitivity === 'approval' ? `\`${tool.name}\`` : `\`${tool.name}\` (outside the defaults: ${tool.name === 'knowledge_write' ? 'team or other sources' : tool.name === 'ticket_comment' ? 'other tickets' : tool.name === 'action_run' ? 'actions that write knowledge or retry work' : 'another job or project'})`)).join(', ') + '.',
             'When one answers `needs_approval`, stop and end your turn with `request_capability` of kind `action` (tool and target as given); after the decision the same call works.',
         );
     }

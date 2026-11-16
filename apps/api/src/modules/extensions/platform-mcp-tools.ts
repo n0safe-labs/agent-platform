@@ -120,6 +120,11 @@ export interface OpsPorts {
         status(): Promise<OpsDeliveryStatus>;
         createSecurityFix(input: { alertSource: 'dependabot' | 'code_scanning' | 'secret_scanning'; alertNumber: number }): Promise<{ id: string; jobId: string | null; created: boolean }>;
     } | null;
+    /** The contextual action registry, already scope-locked to this job's project and repository. */
+    actions?: {
+        list(): Promise<Array<{ id: string; label: string; description: string; requiresApproval: boolean; availability: 'available' | 'unavailable'; why: string | null }>>;
+        run(action: string, variables: Record<string, string>): Promise<{ jobId: string | null; jobIds: string[]; created: boolean | null }>;
+    } | null;
 }
 
 /** What the tools need from the rest of the platform. Implemented over the real services; faked in tests. */
@@ -714,6 +719,39 @@ export async function runPlatformTool(name: string, args: Record<string, unknown
             await ports.usage('security_fix_create', target);
             await ports.performed('security_fix_create', target, fix.created ? `started fix job ${fix.jobId}` : 'the alert already had a fix record');
             return done(fix.created ? `Started a fix job for ${source} alert #${alert}${fix.jobId ? `: ${fix.jobId}` : ''}.` : `That alert already has a fix record${fix.jobId ? ` and job ${fix.jobId}` : ''}; nothing new was started.`);
+        }
+        case 'actions_list': {
+            const ops = ports.ops?.actions;
+            if (!ops) return noOps('Action');
+            const rows = await ops.list();
+            await ports.usage('actions_list');
+            if (!rows.length) return done('No action is available for this project right now.');
+            return done(
+                `${UNTRUSTED}\nThis job's project and repository only:\n${rows
+                    .map((row) => `- ${row.id} [${row.availability}]${row.requiresApproval ? ' (needs approval)' : ''}: ${row.label} — ${row.description}${row.why ? ` (${row.why})` : ''}`)
+                    .join('\n')}`,
+            );
+        }
+        case 'action_run': {
+            const ops = ports.ops?.actions;
+            if (!ops) return noOps('Action');
+            const id = text(args.action, 60);
+            if (!id) return fail('action is required (see actions_list)');
+            const action = (await ops.list()).find((row) => row.id === id);
+            if (!action) return fail(`No action ${id} exists for this project (see actions_list)`);
+            if (action.availability !== 'available') return fail(`${action.label} is not available: ${action.why ?? 'its requirements are not met'}`);
+            if (action.requiresApproval && !actionGranted(await ports.grants(), 'action_run', action.id)) return needsApproval('action_run', action.id, `Running ${action.label}`);
+            const variables: Record<string, string> = {};
+            if (args.variables && typeof args.variables === 'object' && !Array.isArray(args.variables)) {
+                for (const [key, value] of Object.entries(args.variables as Record<string, unknown>).slice(0, 30)) {
+                    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') variables[key] = String(value).slice(0, 4000);
+                }
+            }
+            const result = await ops.run(action.id, variables);
+            await ports.usage('action_run', action.id);
+            if (action.requiresApproval) await ports.performed('action_run', action.id, `ran ${action.label}`);
+            const jobs = result.jobIds.length ? `job${result.jobIds.length === 1 ? '' : 's'} ${result.jobIds.join(', ')}` : 'nothing to start';
+            return done(`${action.label}: ${jobs}${result.created === false ? ' (an identical run already existed)' : ''}.`);
         }
         case 'capabilities_list': {
             await ports.usage('capabilities_list');

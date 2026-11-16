@@ -301,7 +301,7 @@ export class PlatformMcpService {
     private async opsFor(job: AgentJob): Promise<OpsPorts> {
         const actor = `agent:${job.id}`;
         const project = projectOf(job);
-        const [jobsService, control, runner, documents, scheduleService, readiness, fixes, previews, changesets, playbooksService] = await Promise.all([
+        const [jobsService, control, runner, documents, scheduleService, readiness, fixes, previews, changesets, playbooksService, actionsService] = await Promise.all([
             this.optional(() => import('../agent-jobs/services/agent-jobs.service').then((m) => m.AgentJobsService)),
             this.optional(() => import('../agent-jobs/services/agent-job-control.service').then((m) => m.AgentJobControlService)),
             this.optional(() => import('../workflow-runner/workflow-runner.service').then((m) => m.WorkflowRunnerService)),
@@ -312,6 +312,7 @@ export class PlatformMcpService {
             this.optional(() => import('../delivery/delivery.services').then((m) => m.PreviewEnvironmentsService)),
             this.optional(() => import('../delivery/delivery.services').then((m) => m.ChangesetsService)),
             this.optional(() => import('../playbooks/playbooks.service').then((m) => m.PlaybooksService)),
+            this.optional(() => import('@/modules/actions/actions.service').then((m) => m.ActionsService)),
         ]);
 
         const asJob = (row: AgentJob): OpsJob => ({
@@ -457,6 +458,16 @@ export class PlatformMcpService {
                       run: async (id, variables) => {
                           const result = await playbooksService.run({ playbookId: id, variables, actor });
                           return { jobId: result.jobId, created: result.created };
+                      },
+                  }
+                : null,
+            actions: actionsService
+                ? {
+                      // Scope-locked: the agent's own project and repository, whatever it asks for.
+                      list: async () => (await actionsService.list({ project, repository: job.repositoryFullName })).actions,
+                      run: async (action, variables) => {
+                          const result = await actionsService.run({ action: action as never, project, repository: job.repositoryFullName, variables }, actor);
+                          return { jobId: result.jobId, jobIds: result.jobIds, created: result.created };
                       },
                   }
                 : null,

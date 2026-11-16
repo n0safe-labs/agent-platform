@@ -13,6 +13,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@n0safe-labs/ui/components/shadcn/tabs';
 import { EmptyState, ListSkeleton, Notice, PageHeader, SelectField, StatusBadge, SwitchField, clip, toast } from '@/components/app/kit';
 import { OverlaysTab } from '@/components/project-policies';
+import { ProjectActions } from '@/components/projects/action-menu';
+import { ProjectHealthCell } from '@/components/projects/health-cell';
 import { ProjectEditor } from '@/components/projects/editor';
 import { LearnRepository } from '@/components/projects/learn-repository';
 import { keyOf, type Target } from '@/components/projects/types';
@@ -172,6 +174,7 @@ function ProjectsPage() {
                                         <TableHead>Work and triggers</TableHead>
                                         <TableHead>Other repositories</TableHead>
                                         <TableHead>Enabled</TableHead>
+                                        <TableHead>Health</TableHead>
                                         <TableHead className="w-0"><span className="sr-only">Actions</span></TableHead>
                                     </TableRow>
                                 </TableHeader>
@@ -211,6 +214,10 @@ function ProjectsPage() {
                                                     />
                                                 </TableCell>
                                                 <TableCell>
+                                                    <ProjectHealthCell project={`${target.platform}:${target.id}`} />
+                                                </TableCell>
+                                                <TableCell>
+                                                    {canWrite ? <ProjectActions project={`${target.platform}:${target.id}`} repository={config.repositoryFullName} label={target.label} /> : null}
                                                     <Button size="icon-sm" variant="ghost" aria-label={`Learn ${target.label}`} title="Learn this repository into notes and memories" disabled={learn.isPending} onClick={() => learnNow(config.repositoryFullName)}><BrainIcon /></Button>
                                                     <DropdownMenu>
                                                         <DropdownMenuTrigger asChild>
