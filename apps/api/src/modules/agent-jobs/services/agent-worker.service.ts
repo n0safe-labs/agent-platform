@@ -20,11 +20,14 @@ import { REVIEW_CHECK_NAME } from '../utils/review-findings';
 import { buildAgentPrompt } from './agent-prompt.service';
 import { CodeGateways, WorkGateways } from './repository-gateway';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
-import { applySnapshot } from '../policy/policy';
-import { narrowTools, presetTools, toolPresetOf } from '../utils/tool-presets';
+import { applySnapshot, restrictionsOf } from '../policy/policy';
+import { applyToolRules, narrowTools, presetTools, toolPresetOf } from '../utils/tool-presets';
 import { effortSettingOf, resolveEffort } from '../utils/task-effort';
 import { renderSharedContext } from '../utils/shared-context';
 import { SharedMemoryService } from './shared-memory.service';
+import { PromptSectionsService } from '@/modules/prompt-preview/prompt-sections.service';
+import { readRepositoryInstructions } from '@/modules/prompt-preview/repository-instructions';
+import { disabledSections, estimateTokens, SECTION_LABEL, TOTAL_TOKEN_WARN } from '@/modules/prompt-preview/prompt-preview.logic';
 import { ActivityService } from './activity.service';
 import { AgentSideEffectsService } from './agent-side-effects.service';
 import { applyOverrides, autonomyOf, subjectOf, type AutonomyMode, type SettingsOverrides } from '../utils/scoped-settings';
@@ -169,6 +172,7 @@ export class AgentWorkerService {
         private readonly access: ProjectAccessService,
         private readonly links: PlatformLinksService,
         private readonly memory: SharedMemoryService,
+        private readonly promptSections: PromptSectionsService,
         private readonly activity: ActivityService,
         private readonly sideEffects: AgentSideEffectsService,
         private readonly capabilities: CapabilitiesService,
@@ -262,11 +266,19 @@ export class AgentWorkerService {
         const autonomy: AutonomyMode = forced === 'autonomous' || forced === 'interactive' ? forced : (context.overrides.autonomy ?? autonomyOf(baseConfig));
         const autonomous = autonomy === 'autonomous';
         // What the rest of the platform knows that this ticket does not say. Best effort: it never stops a run from starting.
-        const memories = await this.memory.retrieve(job, [job.issueTitle, context.issue?.body, job.triggerRequest].filter(Boolean).join('\n'), 5).catch(() => []);
+        const toggles = await this.promptSections.forJob(job).catch(() => ({ memory: true, knowledge: true, environments: true, extensions: true }));
+        const memory = toggles.memory
+            ? await this.memory.retrieveRanked(job, [job.issueTitle, context.issue?.body, job.triggerRequest].filter(Boolean).join('\n'), { limit: 8 }).catch(() => ({ rows: [], omitted: 0, note: '' }))
+            : { rows: [], omitted: 0, note: '' };
         const others = await this.activity.othersFor(job).catch(() => []);
         const heard = await this.activity.messagesFor(job, new Date(Date.now() - 6 * 3_600_000)).catch(() => []);
-        const shared = renderSharedContext({ memories: memories.map((row) => ({ kind: row.kind, title: row.title, body: row.body, scope: row.scope, pinned: row.pinned })), others, messages: heard });
-        const sharing = { comments: true, memory: true, coordination: true };
+        const shared = [
+            renderSharedContext({ memories: memory.rows.map((row) => ({ kind: row.kind, title: row.title, body: row.body, scope: row.scope, pinned: row.pinned })), others, messages: heard }),
+            memory.note,
+        ]
+            .filter(Boolean)
+            .join('\n');
+        const sharing = { comments: true, memory: toggles.memory, coordination: true };
         // How much care this task deserves: a pinned level, or an assessment of the ticket. It decides the advisor and verifier phases.
         const effort = resolveEffort(effortSettingOf(config), {
             title: job.issueTitle ?? context.issue?.title,
@@ -437,6 +449,18 @@ export class AgentWorkerService {
             }
             // What a person or a rule granted this job (more web, steps, time, credentials, tools, a bigger worker).
             const granted = await this.capabilities.effective(job).catch(() => NO_GRANTS);
+            // What the project's policy now narrows on top of the harness and the settings (tools, web, capabilities).
+            const restrictions = restrictionsOf(job.policySnapshot);
+            await this.capabilities.noteExpired(job).catch(() => undefined);
+            const grantedTools = granted.tools.filter((name) => !restrictions.blockedTools.includes(name));
+            const refusedTools = granted.tools.filter((name) => restrictions.blockedTools.includes(name));
+            if (refusedTools.length) {
+                await this.events.record(job.id, 'agent.tool_refused', {
+                    level: 'warn',
+                    message: `Not using ${refusedTools.join(', ')}: the project's tool policy blocks ${refusedTools.length === 1 ? 'it' : 'them'}`,
+                    payload: { tools: refusedTools },
+                });
+            }
             // The web: off unless the operator turned it on, or a person granted hosts to this job.
             // Web, explore and search come from the central settings store (project overrides, then global, then the environment default).
             const projectKey = `${job.sourcePlugin}:${jobScope}`;
@@ -467,6 +491,12 @@ export class AgentWorkerService {
                 webHosts = [...new Set([...(webMode === 'allowlist' ? configuredHosts : []), ...granted.hosts])];
                 webMode = 'allowlist';
             }
+            // A board's host allow-list narrows what the settings and grants allow. It never turns the web on by itself.
+            if (restrictions.allowedWebHosts.length && webMode !== 'off') {
+                const limit = new Set(restrictions.allowedWebHosts);
+                webHosts = webHosts.length ? webHosts.filter((host) => limit.has(host.toLowerCase())) : [...restrictions.allowedWebHosts];
+                webMode = 'allowlist';
+            }
             if (native) {
                 toolEnv.AGENT_WEB_MODE = webMode;
                 if (webMode === 'allowlist' && webHosts.length) toolEnv.AGENT_WEB_HOSTS = webHosts.join(',');
@@ -484,7 +514,9 @@ export class AgentWorkerService {
             const preset = presetTools(toolPresetOf(config));
             if (preset.readOnly) toolEnv.AGENT_READ_ONLY = '1';
             const allowedTools = narrowTools(toolEnv.AGENT_TOOLS ? toolEnv.AGENT_TOOLS.split(',') : null, preset.tools);
-            if (allowedTools) toolEnv.AGENT_TOOLS = allowedTools.join(',');
+            // The project's own allow/deny lists come last: they can only narrow what the harness and the preset left.
+            const ruledTools = applyToolRules(allowedTools, { allowed: restrictions.allowedTools, blocked: restrictions.blockedTools }, NATIVE_TOOLS);
+            if (ruledTools) toolEnv.AGENT_TOOLS = ruledTools.join(',');
             // A test run may reach the environments the team registered (and only those); the worker enforces it again per request.
             const reviewTarget = parseReviewTarget(job.target);
             const reviewOptions = reviewRequestOf(job.target);
@@ -511,9 +543,11 @@ export class AgentWorkerService {
                 ? [
                       { ...this.platformMcp.serverFor(job) },
                       ...(await this.mcp.enabledForWorkers().catch(() => [])),
-                      ...(await this.mcp.namedForWorkers(granted.tools).catch(() => [])),
+                      ...(await this.mcp.namedForWorkers(grantedTools).catch(() => [])),
                   ]
                       .filter((server, index, all) => all.findIndex((other) => other.name === server.name) === index)
+                      // The platform's own server is not a project tool; every other name may be refused by the deny list.
+                      .filter((server) => server.name === 'platform' || !restrictions.blockedTools.includes(server.name))
                       .filter((server) => server.name === 'platform' || !hasProjectMcp || projectMcp[server.name]?.enabled !== false && Object.hasOwn(projectMcp, server.name))
                       .map((server) => {
                           const headers = server.name === 'platform' ? null : headersOf(server.name);
@@ -700,6 +734,9 @@ export class AgentWorkerService {
                 }
             }
             const environmentContext = testing ? await this.environments.contextFor(job, testEnvironments).catch(() => '') : '';
+            // The repository's own instructions, discovered from the checkout the worker now has. The native agent reads
+            // them itself, so it gets a pointer instead of a second copy of the text.
+            const repositoryInstructions = await readRepositoryInstructions(this.runtime, handle.workerId, { nativeReads: native });
             const prompt =
                 job.prompt ??
                 buildAgentPrompt({
@@ -715,6 +752,8 @@ export class AgentWorkerService {
                     extraInstruction: job.triggerRequest,
                     scopeCheckouts: seed.scopeCheckouts,
                     projectInstructions: config?.instructions,
+                    instructionsFromRepo: repositoryInstructions.text || null,
+                    disabledSections: disabledSections(toggles).map((name) => SECTION_LABEL[name]),
                     repositories: seed.checkouts.map((c) => ({
                         repository: c.grant.repository,
                         platform: c.grant.codePlugin === job.codePlugin ? '' : c.grant.codePlugin,
@@ -733,11 +772,11 @@ export class AgentWorkerService {
                     change: change ? { patch: change.patch, baseSha: change.baseSha, headSha: change.headSha, truncated: change.truncated } : null,
                     target: reviewTarget ? { instruction: targetInstruction(reviewTarget), commits: rangeCommits, ...(stored.body ? { document: { title: stored.title, body: stored.body } } : {}) } : null,
                     web: native && webMode !== 'off' ? { mode: webMode, hosts: webHosts.slice(0, 30), search: Boolean(searchUrl) } : null,
-                    extensions: native ? await this.promptContext.forJob(job).catch(() => []) : [],
-                    platformTools: native,
+                    extensions: native && toggles.extensions ? await this.promptContext.forJob(job).catch(() => []) : [],
+                    platformTools: native && toggles.knowledge,
                     toolbox: native ? describeToolbox({ role: job.role, policySnapshot: job.policySnapshot }) : undefined,
                     capabilities: native ? { secrets: await this.capabilities.requestableSecrets(), webOff: webMode === 'off', granted: { hosts: granted.hosts, steps: granted.steps, minutes: granted.minutes, secrets: granted.secrets, approvals: granted.approvals } } : null,
-                    testing: testing ? { environments: renderEnvironments(testEnvironments), focus: reviewOptions.focus, chosen: reviewOptions.environment, context: environmentContext } : null,
+                    testing: testing && toggles.environments ? { environments: renderEnvironments(testEnvironments), focus: reviewOptions.focus, chosen: reviewOptions.environment, context: environmentContext } : null,
                     spawn:
                         config?.createSubAgents && config.createIssues
                             ? {
@@ -756,6 +795,17 @@ export class AgentWorkerService {
                 message: 'Instructions sent to the agent',
                 payload: { prompt: prompt.slice(0, 20_000) },
             });
+            // Before the run: an oversized prompt is a warning on the job (and in the preview), never a silent context loss.
+            const promptTokens = estimateTokens(prompt);
+            if (promptTokens > TOTAL_TOKEN_WARN) {
+                await this.events
+                    .record(job.id, 'agent.prompt_oversized', {
+                        level: 'warn',
+                        message: `The instructions are about ${promptTokens} tokens (over ${TOTAL_TOKEN_WARN}); trim a section or switch one off before the next run.`,
+                        payload: { tokens: promptTokens, limit: TOTAL_TOKEN_WARN },
+                    })
+                    .catch(() => undefined);
+            }
 
             // Control runs beside the session: pause/resume one way, the agent's checkpoints the other. A host that does not
             // advertise it costs the run nothing, and an older worker keeps running exactly as it did.

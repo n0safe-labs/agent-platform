@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applySnapshot, checkEligibility, policyFromConfig, resolvePolicy, rolesFor, type EffectivePolicy, type ProjectOverlay } from './policy';
+import { applySnapshot, checkEligibility, policyFromConfig, resolvePolicy, restrictionsOf, rolesFor, type EffectivePolicy, type ProjectOverlay } from './policy';
 
 const base = (patch: Partial<EffectivePolicy> = {}): EffectivePolicy => ({ ...policyFromConfig({ enabled: true, roles: ['issue_solver', 'code_reviewer', 'issue_triage'] }), ...patch });
 const overlay = (projectId: string, overrides: ProjectOverlay['overrides'], enabled = true): ProjectOverlay => ({ projectId, title: `Board ${projectId}`, enabled, overrides });
@@ -116,6 +116,39 @@ describe('rolesFor', () => {
         expect(rolesFor(base(), 'issue')).toEqual(['issue_solver', 'issue_triage']);
     });
 });
+
+describe('tool, web and capability restrictions', () => {
+    it('intersects allow-lists and accumulates deny-lists', () => {
+        const out = resolvePolicy(
+            base({ allowedTools: ['read_file', 'write_file', 'run_command'], blockedTools: ['delete_file'], allowedWebHosts: ['pypi.org', 'npmjs.com'], allowedCapabilities: ['web_host', 'budget'] }),
+            [
+                overlay('a', { allowedTools: ['read_file', 'search'], blockedTools: ['run_command'], allowedWebHosts: ['NPMJS.com'], allowedCapabilities: ['web_host'] }),
+                overlay('b', { blockedTools: ['write_file'] }),
+            ],
+        );
+        expect(out.allowedTools).toEqual(['read_file']);
+        expect(out.blockedTools).toEqual(['delete_file', 'run_command', 'write_file']);
+        expect(out.allowedWebHosts).toEqual(['npmjs.com']);
+        expect(out.allowedCapabilities).toEqual(['web_host']);
+    });
+
+    it('a project cannot widen an allow-list the repository set, and disjoint lists allow nothing', () => {
+        expect(resolvePolicy(base({ allowedTools: ['read_file'] }), [overlay('a', { allowedTools: ['read_file', 'write_file', 'run_command'] })]).allowedTools).toEqual(['read_file']);
+        expect(resolvePolicy(base({ allowedTools: ['read_file'] }), [overlay('a', { allowedTools: ['run_command'] })]).allowedTools).toEqual(['\u0000none']);
+    });
+
+    it('reads restrictions out of a stored snapshot, ignoring junk', () => {
+        expect(restrictionsOf({ allowedTools: ['read_file', 3, ''], blockedTools: ['run_command'], allowedWebHosts: ['PyPI.org'], allowedCapabilities: ['web_host'] })).toEqual({
+            allowedTools: ['read_file'],
+            blockedTools: ['run_command'],
+            allowedWebHosts: ['pypi.org'],
+            allowedCapabilities: ['web_host'],
+        });
+        expect(restrictionsOf(null)).toEqual({ allowedTools: [], blockedTools: [], allowedWebHosts: [], allowedCapabilities: [] });
+        expect(restrictionsOf({ allowedTools: 'read_file' }).allowedTools).toEqual([]);
+    });
+});
+
 
 describe('applySnapshot', () => {
     const config = { publishDraftPr: true, createIssues: true, createSubAgents: true, maxSubAgents: 5 };

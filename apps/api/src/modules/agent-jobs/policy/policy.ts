@@ -42,6 +42,13 @@ export interface EffectivePolicy {
     /** Files a job may change: when `allowedPaths` is set only those, and never `blockedPaths`. See paths.ts. */
     allowedPaths: string[];
     blockedPaths: string[];
+    /** Native tools the run may use (empty = any). The deny list also refuses MCP servers by name. */
+    allowedTools: string[];
+    blockedTools: string[];
+    /** Outbound hostnames the run may reach (empty = inherit the web settings). */
+    allowedWebHosts: string[];
+    /** Capability kinds the run may ask for (empty = any). */
+    allowedCapabilities: string[];
     /** Also react to replies on threads the bot already works on, without a new mention. */
     followReplies: boolean;
     /** Projects whose overlays were applied (for display and audit). */
@@ -76,6 +83,13 @@ export interface ProjectOverrides {
     /** Extra paths no job may touch (added to the repository's). */
     blockedPaths?: string[];
     followReplies?: boolean;
+    /** Narrow the native toolbox (intersection). The deny list also refuses MCP servers by name. */
+    allowedTools?: string[];
+    blockedTools?: string[];
+    /** Narrow the outbound hosts of the web (intersection with the project's list). */
+    allowedWebHosts?: string[];
+    /** Narrow which capability kinds may be asked for (intersection). */
+    allowedCapabilities?: string[];
 }
 
 export interface ProjectOverlay {
@@ -110,6 +124,10 @@ export interface RepositoryPolicyInput {
     allowedPaths?: string[] | null;
     blockedPaths?: string[] | null;
     followReplies?: boolean | null;
+    allowedTools?: string[] | null;
+    blockedTools?: string[] | null;
+    allowedWebHosts?: string[] | null;
+    allowedCapabilities?: string[] | null;
 }
 
 const isRole = (value: string): value is AgentRole => (AGENT_ROLES as readonly string[]).includes(value);
@@ -143,6 +161,10 @@ export function policyFromConfig(config: RepositoryPolicyInput | null | undefine
         allowedModels: config?.allowedModels ?? [],
         allowedPaths: config?.allowedPaths ?? [],
         blockedPaths: config?.blockedPaths ?? [],
+        allowedTools: config?.allowedTools ?? [],
+        blockedTools: config?.blockedTools ?? [],
+        allowedWebHosts: (config?.allowedWebHosts ?? []).map((host) => host.trim().toLowerCase()).filter(Boolean),
+        allowedCapabilities: config?.allowedCapabilities ?? [],
         followReplies: config?.followReplies ?? false,
         appliedProjects: [],
         routedBy: null,
@@ -188,6 +210,10 @@ export function resolvePolicy(base: EffectivePolicy, overlays: ProjectOverlay[])
         if (o.allowedProviders?.length) policy.allowedProviders = narrow(policy.allowedProviders, o.allowedProviders);
         if (o.allowedModels?.length) policy.allowedModels = narrow(policy.allowedModels, o.allowedModels);
         if (o.blockedPaths?.length) policy.blockedPaths = uniq([...policy.blockedPaths, ...o.blockedPaths]);
+        if (o.allowedTools?.length) policy.allowedTools = narrow(policy.allowedTools, o.allowedTools);
+        if (o.blockedTools?.length) policy.blockedTools = uniq([...policy.blockedTools, ...o.blockedTools]);
+        if (o.allowedWebHosts?.length) policy.allowedWebHosts = narrow(policy.allowedWebHosts, o.allowedWebHosts.map((host) => host.trim().toLowerCase()));
+        if (o.allowedCapabilities?.length) policy.allowedCapabilities = narrow(policy.allowedCapabilities, o.allowedCapabilities);
         if (o.followReplies === false) policy.followReplies = false;
         if (o.followUp && FOLLOW_UP_RANK[o.followUp] < FOLLOW_UP_RANK[policy.followUp]) policy.followUp = o.followUp;
         // Provider and model are choices, not permissions: the first project (by id) that picks one decides.
@@ -264,6 +290,28 @@ export function checkEligibility(policy: EffectivePolicy, subject: Subject, role
         return { ok: false, code: 'role', reason: `The policy does not allow this kind of work on ${subject.kind === 'pull_request' ? 'pull requests' : 'issues'}${where}` };
     }
     return { ok: true };
+}
+
+/**
+ * The narrowing a stored policy snapshot carries for tools, the web and capabilities. Older snapshots have none; values are
+ * re-checked here because the snapshot is stored JSON.
+ */
+export function restrictionsOf(snapshot: Record<string, unknown> | null | undefined): {
+    allowedTools: string[];
+    blockedTools: string[];
+    allowedWebHosts: string[];
+    allowedCapabilities: string[];
+} {
+    const strings = (value: unknown, lower = false) =>
+        Array.isArray(value)
+            ? [...new Set(value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0).map((entry) => (lower ? entry.trim().toLowerCase() : entry.trim())))].slice(0, 100)
+            : [];
+    return {
+        allowedTools: strings(snapshot?.allowedTools),
+        blockedTools: strings(snapshot?.blockedTools),
+        allowedWebHosts: strings(snapshot?.allowedWebHosts, true),
+        allowedCapabilities: strings(snapshot?.allowedCapabilities),
+    };
 }
 
 /**

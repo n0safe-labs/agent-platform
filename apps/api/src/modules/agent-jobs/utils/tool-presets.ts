@@ -31,3 +31,36 @@ export function narrowTools(harness: readonly string[] | null | undefined, prese
     const shared = h.filter((name) => p.includes(name));
     return shared.length ? shared : [...p];
 }
+
+/** A project's tool allow/deny lists (from the policy snapshot). Empty means no restriction. */
+export interface ToolRules {
+    allowed?: readonly string[];
+    blocked?: readonly string[];
+}
+
+/** The worker's list parser treats an empty or invalid `AGENT_TOOLS` as "everything", so denying all must name nothing real. */
+const NO_TOOLS = ['none'] as const;
+
+const TOOL_NAME = /^[a-z][a-z0-9_]*$/;
+
+/**
+ * The tools a project's allow/deny lists leave, on top of what the harness and preset already narrowed. Null means the rules
+ * say nothing (the caller keeps what it had). A list that shares nothing with the current set wins: a safety setting is never
+ * traded away, exactly like a preset.
+ */
+export function applyToolRules(tools: readonly string[] | null | undefined, rules: ToolRules, all: readonly string[]): string[] | null {
+    const allowed = [...new Set((rules.allowed ?? []).filter((name) => TOOL_NAME.test(name)))];
+    const blocked = new Set((rules.blocked ?? []).filter((name) => TOOL_NAME.test(name)));
+    const restrictive = (rules.allowed ?? []).length > 0 || blocked.size > 0;
+    if (!restrictive) return tools ? [...tools] : null;
+    // An allow-list of only the "nothing is allowed" sentinel (or junk) means no tool at all.
+    if ((rules.allowed ?? []).length > 0 && !allowed.length) return [...NO_TOOLS];
+    const base = tools?.length ? [...tools] : [...all];
+    let kept = base;
+    if (allowed.length) {
+        const shared = base.filter((name) => allowed.includes(name));
+        kept = shared.length ? shared : allowed;
+    }
+    kept = kept.filter((name) => !blocked.has(name));
+    return kept.length ? kept : [...NO_TOOLS];
+}

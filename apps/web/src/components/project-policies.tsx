@@ -3,12 +3,13 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { Link } from '@tanstack/react-router';
 import type { InferContractRouterOutputs } from '@orpc/contract';
 import type { AppContract } from '@agent-platform/api-contracts';
+import { CAPABILITY_KINDS, policyConflicts } from '@agent-platform/api-contracts';
 import { LayoutGridIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@n0safe-labs/ui/components/shadcn/table';
 import { ConfirmDialog, CheckboxGroup, EmptyState, Field, ListSkeleton, LoadingButton, Notice, StatusBadge, SwitchField, SelectField, toast } from '@/components/app/kit';
-import { AllowedAiFields, FOLLOW_UP_OPTIONS, INHERIT, KIND_OPTIONS, LabelPicker, ProviderFields, ROLE_OPTIONS } from '@/components/policy-fields';
+import { AllowedAiFields, CapabilityPolicyFields, FOLLOW_UP_OPTIONS, INHERIT, KIND_OPTIONS, LabelPicker, LinesField, ProviderFields, ROLE_OPTIONS, ToolPolicyFields } from '@/components/policy-fields';
 import { BLOCK_PRESETS, PathList } from '@/components/typed/path-list';
 import { Section } from '@/components/projects/section';
 import { orpc, invalidateRouters } from '@/lib/api';
@@ -38,6 +39,10 @@ function summarize(policy: NonNullable<Project['policy']>): string[] {
     if (o.monthlyJobLimit) out.push(`${o.monthlyJobLimit} jobs/month max`);
     if (o.allowedProviders?.length || o.allowedModels?.length) out.push('Limited AI choices');
     if (o.blockedPaths?.length) out.push(`${o.blockedPaths.length} blocked path${o.blockedPaths.length === 1 ? '' : 's'}`);
+    if (o.allowedTools?.length) out.push(`${o.allowedTools.length} allowed tool${o.allowedTools.length === 1 ? '' : 's'}`);
+    if (o.blockedTools?.length) out.push(`${o.blockedTools.length} blocked tool${o.blockedTools.length === 1 ? '' : 's'}`);
+    if (o.allowedWebHosts?.length) out.push(`${o.allowedWebHosts.length} web host${o.allowedWebHosts.length === 1 ? '' : 's'}`);
+    if (o.allowedCapabilities?.length) out.push(`${o.allowedCapabilities.length} way${o.allowedCapabilities.length === 1 ? '' : 's'} to ask for more`);
     if (o.followReplies === false) out.push('No reply follow-up');
     return out;
 }
@@ -110,6 +115,9 @@ function OverlayDialog({ project, onClose }: { project: Project; onClose: () => 
     const enabledRepos = (configs.data?.repositories ?? []).filter((repo) => repo.enabled).map((repo) => repo.repositoryFullName);
     const labelQueries = useQueries({ queries: enabledRepos.map((name) => orpc.codeHost.labels.queryOptions({ input: { repositoryFullName: name } })) });
     const labels = [...new Set(labelQueries.flatMap((query) => query.data?.labels ?? []))];
+    // The native toolbox, so the allow/deny lists offer real names and the conflict check knows them.
+    const catalogue = useQuery(orpc.toolCatalog.list.queryOptions({ input: {} }));
+    const nativeTools = (catalogue.data?.tools ?? []).filter((tool) => tool.source === 'native');
 
     const [enabled, setEnabled] = useState(project.policy?.enabled ?? true);
     const [roles, setRoles] = useState<string[]>(o.roles ?? [...ALL_ROLES]);
@@ -130,6 +138,10 @@ function OverlayDialog({ project, onClose }: { project: Project; onClose: () => 
     const [allowedProviders, setAllowedProviders] = useState<string[]>(o.allowedProviders ?? []);
     const [allowedModels, setAllowedModels] = useState<string[]>(o.allowedModels ?? []);
     const [blockedPaths, setBlockedPaths] = useState<string[]>(o.blockedPaths ?? []);
+    const [allowedTools, setAllowedTools] = useState<string[]>(o.allowedTools ?? []);
+    const [blockedTools, setBlockedTools] = useState<string[]>(o.blockedTools ?? []);
+    const [allowedWebHosts, setAllowedWebHosts] = useState<string[]>(o.allowedWebHosts ?? []);
+    const [allowedCapabilities, setAllowedCapabilities] = useState<string[]>(o.allowedCapabilities ?? []);
     const [followReplies, setFollowReplies] = useState(o.followReplies !== false);
 
     const done = (message: string) => ({
@@ -159,9 +171,16 @@ function OverlayDialog({ project, onClose }: { project: Project; onClose: () => 
         if (allowedProviders.length) overrides.allowedProviders = allowedProviders;
         if (allowedModels.length) overrides.allowedModels = allowedModels;
         if (blockedPaths.length) overrides.blockedPaths = blockedPaths;
+        if (allowedTools.length) overrides.allowedTools = allowedTools;
+        if (blockedTools.length) overrides.blockedTools = blockedTools;
+        if (allowedWebHosts.length) overrides.allowedWebHosts = allowedWebHosts;
+        if (allowedCapabilities.length) overrides.allowedCapabilities = allowedCapabilities;
         if (!followReplies) overrides.followReplies = false;
         return overrides;
     };
+
+    // Checked before saving, with the same rule the server applies, so a contradiction is caught while editing.
+    const conflicts = policyConflicts(build(), { tools: nativeTools.map((tool) => tool.id), capabilities: CAPABILITY_KINDS });
 
     return (
         <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -222,6 +241,30 @@ function OverlayDialog({ project, onClose }: { project: Project; onClose: () => 
                             />
                         </div>
 
+                        <Section title="Tools, the web and requests">
+                            <ToolPolicyFields
+                                allowed={allowedTools}
+                                blocked={blockedTools}
+                                onAllowed={setAllowedTools}
+                                onBlocked={setBlockedTools}
+                                tools={nativeTools.map((tool) => tool.id)}
+                            />
+                            <LinesField
+                                label="Web hosts it may reach"
+                                hint="When set, only these hosts (and the project's own list) stay reachable. Empty = the project's web settings."
+                                value={allowedWebHosts}
+                                onChange={setAllowedWebHosts}
+                                placeholder="pypi.org"
+                            />
+                            <CapabilityPolicyFields value={allowedCapabilities} onChange={setAllowedCapabilities} />
+                            <p className="text-xs text-muted-foreground">
+                                Effective here: {allowedTools.length ? `tools ${allowedTools.join(', ')}` : 'every tool the project allows'}
+                                {blockedTools.length ? `; never ${blockedTools.join(', ')}` : ''}
+                                {allowedWebHosts.length ? `; web ${allowedWebHosts.join(', ')}` : ''}
+                                {allowedCapabilities.length ? `; may ask for ${allowedCapabilities.join(', ')}` : ''}.
+                            </p>
+                        </Section>
+
                         <AllowedAiFields
                             providers={allowedProviders}
                             models={allowedModels}
@@ -232,6 +275,13 @@ function OverlayDialog({ project, onClose }: { project: Project; onClose: () => 
                         <PathList label="Never touch these paths" hint="Added to the project's blocked paths." value={blockedPaths} onChange={setBlockedPaths} presets={BLOCK_PRESETS} />
                     </fieldset>
                 </div>
+                {conflicts.length ? (
+                    <Notice tone="warn" title="Fix these before saving">
+                        <ul className="list-disc pl-5 text-sm">
+                            {conflicts.map((conflict) => <li key={`${conflict.field}:${conflict.value}`}>{conflict.message}</li>)}
+                        </ul>
+                    </Notice>
+                ) : null}
                 <DialogFooter className="sm:justify-between">
                     {project.policy ? (
                         <ConfirmDialog title="Remove this overlay?" description="The project's settings apply again." confirmLabel="Remove overlay" destructive onConfirm={() => remove.mutate({ projectId: project.id })}>
@@ -240,7 +290,7 @@ function OverlayDialog({ project, onClose }: { project: Project; onClose: () => 
                     ) : <span />}
                     <div className="flex gap-2">
                         <Button variant="ghost" onClick={onClose}>Cancel</Button>
-                        <LoadingButton loading={save.isPending} disabled={!roles.length || !kinds.length} onClick={() => save.mutate({ projectId: project.id, enabled, overrides: build() })}>Save</LoadingButton>
+                        <LoadingButton loading={save.isPending} disabled={!roles.length || !kinds.length || conflicts.length > 0} onClick={() => save.mutate({ projectId: project.id, enabled, overrides: build() })}>Save</LoadingButton>
                     </div>
                 </DialogFooter>
             </DialogContent>

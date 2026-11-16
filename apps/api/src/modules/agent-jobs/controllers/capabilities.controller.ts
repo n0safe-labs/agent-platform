@@ -81,6 +81,12 @@ export class CapabilitiesController {
     @RequireRole('admin')
     @Implement(capabilitiesContract.revoke)
     revoke() {
-        return implement(capabilitiesContract.revoke).handler(async ({ input }) => ({ revoked: await this.capabilities.revoke(input.id) }));
+        return implement(capabilitiesContract.revoke).handler(async ({ input }) => ({ revoked: await this.capabilities.revoke(input.id, actorLabel()) }));
+    }
+
+    @RequireRole('admin')
+    @Implement(capabilitiesContract.exportGrants)
+    exportGrants() {
+        return implement(capabilitiesContract.exportGrants).handler(async () => await this.capabilities.exportGrants());
     }
 }

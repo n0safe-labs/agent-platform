@@ -106,6 +106,53 @@ export function LabelPicker({ label, hint: help, labels, value, onChange, disabl
     );
 }
 
+export const CAPABILITY_KIND_LABELS: Record<string, string> = {
+    web_host: 'Web hosts',
+    budget: 'More steps or minutes',
+    secret: 'A credential',
+    tool: 'An MCP tool server',
+    approval: "A person's approval",
+    resources: 'A bigger worker',
+    action: 'A sensitive platform action',
+};
+
+/** The board's own allow and deny lists for the agent's toolbox. The deny list also matches MCP server names. */
+export function ToolPolicyFields({ allowed, blocked, onAllowed, onBlocked, tools }: {
+    allowed: string[]; blocked: string[]; onAllowed: (value: string[]) => void; onBlocked: (value: string[]) => void; tools: string[];
+}) {
+    return (
+        <>
+            <Field label="Tools it may use" hint="Empty = every tool the project allows. The run gets only these (the harness and preset still narrow).">
+                <CheckboxGroup options={tools.map((name) => ({ value: name, label: name }))} value={allowed} onChange={onAllowed} empty="No tool catalogue available." />
+            </Field>
+            <Field label="Tools it never uses" hint="Wins over the allow list. An MCP server with that name is refused too.">
+                <TagInput
+                    value={blocked}
+                    onChange={onBlocked}
+                    suggestions={tools}
+                    placeholder="Add a tool or an MCP server"
+                    emptyLabel="Nothing blocked"
+                    validate={(text) => (/^[A-Za-z0-9._-]{1,64}$/.test(text) ? null : 'Use a tool name or an MCP server name')}
+                    aria-label="Tools it never uses"
+                />
+            </Field>
+        </>
+    );
+}
+
+/** Which capability kinds agents on this board may ask for. Empty = whatever the project's rules already allow. */
+export function CapabilityPolicyFields({ value, onChange }: { value: string[]; onChange: (value: string[]) => void }) {
+    return (
+        <Field label="What agents may ask for" hint="Narrows the project's rules. Empty = every kind.">
+            <CheckboxGroup
+                options={Object.entries(CAPABILITY_KIND_LABELS).map(([kind, label]) => ({ value: kind, label }))}
+                value={value}
+                onChange={onChange}
+            />
+        </Field>
+    );
+}
+
 /** One value per line (paths, model ids). The text is kept as typed; the list is parsed on every change. */
 export function LinesField({ label, hint: help, value, onChange, placeholder, disabled, rows = 3 }: {
     label: ReactNode; hint?: ReactNode; value: string[]; onChange: (value: string[]) => void; placeholder?: string; disabled?: boolean; rows?: number;

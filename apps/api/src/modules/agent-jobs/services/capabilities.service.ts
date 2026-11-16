@@ -11,6 +11,8 @@ import { UsageService } from '@/modules/extensions/usage.service';
 import { ExtensionEventsService } from '@/modules/extensions/extension-events.service';
 import { projectScope } from './shared-memory.service';
 import { continuationNote, describeCapability, effectiveFrom, judge, NO_GRANTS, parseKinds, type AutoContext, type CapabilityAsk, type CapabilityPayload, type Effective } from '../utils/capability-requests';
+import { restrictionsOf } from '../policy/policy';
+import { grantsCsv } from '../policy/grant-audit';
 
 const WEEK_MS = 7 * 24 * 3_600_000;
 /** Only for one job: what a decision about a single run (an approval, more room, a bigger worker) cannot sensibly outlive. */
@@ -76,7 +78,13 @@ export class CapabilitiesService {
     ): Promise<{ pending: AgentCapabilityRequestRow[]; approved: AgentCapabilityRequestRow[]; denied: AgentCapabilityRequestRow[] }> {
         const context: AutoContext = { autoKinds: await this.autoKinds(projectScope(job)), secrets: await this.requestableSecrets(), tools: await this.mcp.requestableNames().catch((): string[] => []), autonomous: options.autonomous };
         const scope = projectScope(job);
-        const verdicts = asked.map((ask) => ({ ask, verdict: judge(ask, context) }));
+        // A project may limit which kinds of capability its agents may ask for; a restricted ask is refused, not queued.
+        const allowedKinds = restrictionsOf(job.policySnapshot).allowedCapabilities;
+        const verdicts = asked.map((ask) =>
+            allowedKinds.length && !allowedKinds.includes(ask.kind)
+                ? { ask, verdict: { decision: 'deny' as const, reason: `this project does not allow ${ask.kind} requests` } }
+                : { ask, verdict: judge(ask, context) },
+        );
         const rows = await this.repository.createRequests(
             verdicts.map(({ ask, verdict }) => ({
                 jobId: job.id,
@@ -123,6 +131,13 @@ export class CapabilitiesService {
         // A credential must exist, and a tool must still be requestable, at the moment of approval too.
         if (input.approve && existing.kind === 'secret' && !(await this.requestableSecrets()).includes(String((existing.payload as CapabilityPayload).name))) throw new ConflictException('That credential is not requestable: add it to AGENT_REQUESTABLE_SECRETS first');
         if (input.approve && existing.kind === 'tool' && !(await this.mcp.requestableNames().catch((): string[] => [])).includes(String((existing.payload as CapabilityPayload).server))) throw new ConflictException('That tool server is not available to request');
+        if (input.approve) {
+            // The job's own policy may have narrowed further since the ask: approving it would only be ignored when the run starts.
+            const job = await this.jobsRepository.findById(existing.jobId).catch(() => null);
+            const restrictions = restrictionsOf(job?.policySnapshot);
+            if (restrictions.allowedCapabilities.length && !restrictions.allowedCapabilities.includes(existing.kind)) throw new ConflictException(`This project does not allow ${existing.kind} requests`);
+            if (existing.kind === 'tool' && restrictions.blockedTools.includes(String((existing.payload as CapabilityPayload).server))) throw new ConflictException('That tool server is blocked by this project’s tool policy');
+        }
         const decided = await this.repository.decide(id, { status: input.approve ? 'approved' : 'denied', decidedBy: actor, duration: input.approve ? duration : null, note: input.note });
         if (!decided) throw new ConflictException('This request was already decided');
         if (input.approve) {
@@ -171,10 +186,39 @@ export class CapabilitiesService {
     }
 
     grants(limit = 100): Promise<AgentCapabilityGrantRow[]> {
-        return this.repository.listGrants(limit);
+        return this.repository.listActiveGrants(limit);
     }
 
-    revoke(id: string) {
-        return this.repository.revokeGrant(id);
+    /** Active, expired and revoked grants as CSV (the audit trail). */
+    async exportGrants(limit = 5000): Promise<{ filename: string; csv: string }> {
+        const rows = await this.repository.listGrants(limit);
+        return { filename: `capability-grants-${new Date().toISOString().slice(0, 10)}.csv`, csv: grantsCsv(rows) };
+    }
+
+    /** Records the grants a run no longer has because they expired. Called once per run. */
+    async noteExpired(job: Pick<AgentJob, 'id' | 'sourcePlugin' | 'sourceScope' | 'repositoryFullName'>): Promise<void> {
+        const expired = await this.repository.expiredGrantsFor(job.id, projectScope(job)).catch((): AgentCapabilityGrantRow[] => []);
+        if (!expired.length) return;
+        await this.events.record(job.id, 'job.capability_expired', {
+            level: 'warn',
+            message: `${expired.length} grant${expired.length === 1 ? '' : 's'} expired and no longer apply: ${expired.map((row) => describeCapability(row.kind, row.payload as CapabilityPayload)).join('; ')}`,
+            payload: { grants: expired.map((row) => ({ id: row.id, kind: row.kind, expiresAt: row.expiresAt?.toISOString() ?? null })) },
+        });
+    }
+
+    /** Withdraws a grant. The row stays (revoked, expired now) so the audit export keeps it. */
+    async revoke(id: string, by: string): Promise<boolean> {
+        const revoked = await this.repository.revokeGrant(id, by);
+        if (!revoked) return false;
+        const jobId = revoked.jobId ?? (revoked.requestId ? ((await this.repository.findRequest(revoked.requestId))?.jobId ?? null) : null);
+        if (jobId) {
+            await this.events.record(jobId, 'job.capability_revoked', {
+                level: 'warn',
+                message: `${by} revoked: ${describeCapability(revoked.kind, revoked.payload as CapabilityPayload)}`,
+                payload: { grantId: id, kind: revoked.kind },
+            });
+        }
+        this.extensionEvents.emit({ type: 'capability.decided', at: new Date().toISOString(), jobId: jobId ?? '', project: revoked.scope, kind: revoked.kind, approved: false, by });
+        return true;
     }
 }

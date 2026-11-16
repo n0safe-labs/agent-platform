@@ -82,4 +82,8 @@ export const capabilitiesContract = oc.tag('Capabilities').prefix('/capabilities
         .route({ method: 'POST', path: '/revoke', summary: 'Withdraw a grant' })
         .input(z.object({ id: z.string() }))
         .output(z.object({ revoked: z.boolean() })),
+    exportGrants: oc
+        .route({ method: 'GET', path: '/export', summary: 'Every grant (active, expired, revoked) as CSV' })
+        .input(z.object({}))
+        .output(z.object({ filename: z.string(), csv: z.string() })),
 });

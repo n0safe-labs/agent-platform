@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '@/core/database/database.service';
 import { agentCapabilityGrants, agentCapabilityRequests, type AgentCapabilityGrantRow, type AgentCapabilityRequestRow } from '@/config/drizzle/schema';
 
@@ -65,8 +65,41 @@ export class AgentCapabilitiesRepository {
         return await this.db.select().from(agentCapabilityGrants).orderBy(desc(agentCapabilityGrants.createdAt)).limit(limit);
     }
 
-    async revokeGrant(id: string): Promise<boolean> {
-        const rows = await this.db.delete(agentCapabilityGrants).where(eq(agentCapabilityGrants.id, id)).returning({ id: agentCapabilityGrants.id });
-        return rows.length > 0;
+    /** Grants still in force: not revoked. Expired ones stay (the dashboard labels them); the export needs them all. */
+    async listActiveGrants(limit = 100): Promise<AgentCapabilityGrantRow[]> {
+        return await this.db
+            .select()
+            .from(agentCapabilityGrants)
+            .where(sql`${agentCapabilityGrants.payload}->>'revokedAt' is null`)
+            .orderBy(desc(agentCapabilityGrants.createdAt))
+            .limit(limit);
+    }
+
+    /** Grants that would apply to the job but have expired: the audit trail of what the run no longer has. */
+    async expiredGrantsFor(jobId: string, scope: string): Promise<AgentCapabilityGrantRow[]> {
+        return await this.db
+            .select()
+            .from(agentCapabilityGrants)
+            .where(
+                and(
+                    or(eq(agentCapabilityGrants.jobId, jobId), and(eq(agentCapabilityGrants.scope, scope), isNull(agentCapabilityGrants.jobId))),
+                    isNotNull(agentCapabilityGrants.expiresAt),
+                    lte(agentCapabilityGrants.expiresAt, new Date()),
+                    sql`${agentCapabilityGrants.payload}->>'revokedAt' is null`,
+                ),
+            );
+    }
+
+    /**
+     * Withdraws a grant by marking it revoked (and expiring it now) instead of deleting it: the row stays for the audit
+     * export. Null when it is unknown or was already revoked.
+     */
+    async revokeGrant(id: string, by: string): Promise<AgentCapabilityGrantRow | null> {
+        const [row] = await this.db
+            .update(agentCapabilityGrants)
+            .set({ payload: sql`${agentCapabilityGrants.payload} || ${JSON.stringify({ revokedAt: new Date().toISOString(), revokedBy: by })}::jsonb`, expiresAt: new Date() })
+            .where(and(eq(agentCapabilityGrants.id, id), sql`${agentCapabilityGrants.payload}->>'revokedAt' is null`))
+            .returning();
+        return row ?? null;
     }
 }
