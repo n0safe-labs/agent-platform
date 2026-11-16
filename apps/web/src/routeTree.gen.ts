@@ -14,10 +14,12 @@ import { Route as AccessRouteImport } from './routes/access'
 import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as AgentDocsRouteImport } from './routes/agent-docs'
 import { Route as ApprovalsRouteImport } from './routes/approvals'
+import { Route as AuditRouteImport } from './routes/audit'
 import { Route as BoardRouteImport } from './routes/board'
 import { Route as BotRouteImport } from './routes/bot'
 import { Route as CapacityRouteImport } from './routes/capacity'
 import { Route as ChatRouteImport } from './routes/chat'
+import { Route as DeliveryRouteImport } from './routes/delivery'
 import { Route as EnvironmentsRouteImport } from './routes/environments'
 import { Route as ExtensionsRouteImport } from './routes/extensions'
 import { Route as GovernanceRouteImport } from './routes/governance'
@@ -35,6 +37,7 @@ import { Route as RepositoriesRouteImport } from './routes/repositories'
 import { Route as RequestsRouteImport } from './routes/requests'
 import { Route as ReviewsRouteImport } from './routes/reviews'
 import { Route as RoutingRouteImport } from './routes/routing'
+import { Route as RunbooksRouteImport } from './routes/runbooks'
 import { Route as SafetyRouteImport } from './routes/safety'
 import { Route as SchedulesRouteImport } from './routes/schedules'
 import { Route as ScopesRouteImport } from './routes/scopes'
@@ -71,6 +74,11 @@ const ApprovalsRoute = ApprovalsRouteImport.update({
   path: '/approvals',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuditRoute = AuditRouteImport.update({
+  id: '/audit',
+  path: '/audit',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const BoardRoute = BoardRouteImport.update({
   id: '/board',
   path: '/board',
@@ -89,6 +97,11 @@ const CapacityRoute = CapacityRouteImport.update({
 const ChatRoute = ChatRouteImport.update({
   id: '/chat',
   path: '/chat',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DeliveryRoute = DeliveryRouteImport.update({
+  id: '/delivery',
+  path: '/delivery',
   getParentRoute: () => rootRouteImport,
 } as any)
 const EnvironmentsRoute = EnvironmentsRouteImport.update({
@@ -176,6 +189,11 @@ const RoutingRoute = RoutingRouteImport.update({
   path: '/routing',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RunbooksRoute = RunbooksRouteImport.update({
+  id: '/runbooks',
+  path: '/runbooks',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SafetyRoute = SafetyRouteImport.update({
   id: '/safety',
   path: '/safety',
@@ -233,10 +251,12 @@ export interface FileRoutesByFullPath {
   '/activity': typeof ActivityRoute
   '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
+  '/audit': typeof AuditRoute
   '/board': typeof BoardRoute
   '/bot': typeof BotRoute
   '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
+  '/delivery': typeof DeliveryRoute
   '/environments': typeof EnvironmentsRoute
   '/extensions': typeof ExtensionsRoute
   '/governance': typeof GovernanceRoute
@@ -254,6 +274,7 @@ export interface FileRoutesByFullPath {
   '/requests': typeof RequestsRoute
   '/reviews': typeof ReviewsRoute
   '/routing': typeof RoutingRoute
+  '/runbooks': typeof RunbooksRoute
   '/safety': typeof SafetyRoute
   '/schedules': typeof SchedulesRoute
   '/scopes': typeof ScopesRoute
@@ -271,10 +292,12 @@ export interface FileRoutesByTo {
   '/activity': typeof ActivityRoute
   '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
+  '/audit': typeof AuditRoute
   '/board': typeof BoardRoute
   '/bot': typeof BotRoute
   '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
+  '/delivery': typeof DeliveryRoute
   '/environments': typeof EnvironmentsRoute
   '/extensions': typeof ExtensionsRoute
   '/governance': typeof GovernanceRoute
@@ -292,6 +315,7 @@ export interface FileRoutesByTo {
   '/requests': typeof RequestsRoute
   '/reviews': typeof ReviewsRoute
   '/routing': typeof RoutingRoute
+  '/runbooks': typeof RunbooksRoute
   '/safety': typeof SafetyRoute
   '/schedules': typeof SchedulesRoute
   '/scopes': typeof ScopesRoute
@@ -310,10 +334,12 @@ export interface FileRoutesById {
   '/activity': typeof ActivityRoute
   '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
+  '/audit': typeof AuditRoute
   '/board': typeof BoardRoute
   '/bot': typeof BotRoute
   '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
+  '/delivery': typeof DeliveryRoute
   '/environments': typeof EnvironmentsRoute
   '/extensions': typeof ExtensionsRoute
   '/governance': typeof GovernanceRoute
@@ -331,6 +357,7 @@ export interface FileRoutesById {
   '/requests': typeof RequestsRoute
   '/reviews': typeof ReviewsRoute
   '/routing': typeof RoutingRoute
+  '/runbooks': typeof RunbooksRoute
   '/safety': typeof SafetyRoute
   '/schedules': typeof SchedulesRoute
   '/scopes': typeof ScopesRoute
@@ -350,10 +377,12 @@ export interface FileRouteTypes {
     | '/activity'
     | '/agent-docs'
     | '/approvals'
+    | '/audit'
     | '/board'
     | '/bot'
     | '/capacity'
     | '/chat'
+    | '/delivery'
     | '/environments'
     | '/extensions'
     | '/governance'
@@ -371,6 +400,7 @@ export interface FileRouteTypes {
     | '/requests'
     | '/reviews'
     | '/routing'
+    | '/runbooks'
     | '/safety'
     | '/schedules'
     | '/scopes'
@@ -388,10 +418,12 @@ export interface FileRouteTypes {
     | '/activity'
     | '/agent-docs'
     | '/approvals'
+    | '/audit'
     | '/board'
     | '/bot'
     | '/capacity'
     | '/chat'
+    | '/delivery'
     | '/environments'
     | '/extensions'
     | '/governance'
@@ -409,6 +441,7 @@ export interface FileRouteTypes {
     | '/requests'
     | '/reviews'
     | '/routing'
+    | '/runbooks'
     | '/safety'
     | '/schedules'
     | '/scopes'
@@ -426,10 +459,12 @@ export interface FileRouteTypes {
     | '/activity'
     | '/agent-docs'
     | '/approvals'
+    | '/audit'
     | '/board'
     | '/bot'
     | '/capacity'
     | '/chat'
+    | '/delivery'
     | '/environments'
     | '/extensions'
     | '/governance'
@@ -447,6 +482,7 @@ export interface FileRouteTypes {
     | '/requests'
     | '/reviews'
     | '/routing'
+    | '/runbooks'
     | '/safety'
     | '/schedules'
     | '/scopes'
@@ -465,10 +501,12 @@ export interface RootRouteChildren {
   ActivityRoute: typeof ActivityRoute
   AgentDocsRoute: typeof AgentDocsRoute
   ApprovalsRoute: typeof ApprovalsRoute
+  AuditRoute: typeof AuditRoute
   BoardRoute: typeof BoardRoute
   BotRoute: typeof BotRoute
   CapacityRoute: typeof CapacityRoute
   ChatRoute: typeof ChatRoute
+  DeliveryRoute: typeof DeliveryRoute
   EnvironmentsRoute: typeof EnvironmentsRoute
   ExtensionsRoute: typeof ExtensionsRoute
   GovernanceRoute: typeof GovernanceRoute
@@ -486,6 +524,7 @@ export interface RootRouteChildren {
   RequestsRoute: typeof RequestsRoute
   ReviewsRoute: typeof ReviewsRoute
   RoutingRoute: typeof RoutingRoute
+  RunbooksRoute: typeof RunbooksRoute
   SafetyRoute: typeof SafetyRoute
   SchedulesRoute: typeof SchedulesRoute
   ScopesRoute: typeof ScopesRoute
@@ -535,6 +574,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApprovalsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/audit': {
+      id: '/audit'
+      path: '/audit'
+      fullPath: '/audit'
+      preLoaderRoute: typeof AuditRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/board': {
       id: '/board'
       path: '/board'
@@ -561,6 +607,13 @@ declare module '@tanstack/react-router' {
       path: '/chat'
       fullPath: '/chat'
       preLoaderRoute: typeof ChatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/delivery': {
+      id: '/delivery'
+      path: '/delivery'
+      fullPath: '/delivery'
+      preLoaderRoute: typeof DeliveryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/environments': {
@@ -682,6 +735,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RoutingRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/runbooks': {
+      id: '/runbooks'
+      path: '/runbooks'
+      fullPath: '/runbooks'
+      preLoaderRoute: typeof RunbooksRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/safety': {
       id: '/safety'
       path: '/safety'
@@ -761,10 +821,12 @@ const rootRouteChildren: RootRouteChildren = {
   ActivityRoute: ActivityRoute,
   AgentDocsRoute: AgentDocsRoute,
   ApprovalsRoute: ApprovalsRoute,
+  AuditRoute: AuditRoute,
   BoardRoute: BoardRoute,
   BotRoute: BotRoute,
   CapacityRoute: CapacityRoute,
   ChatRoute: ChatRoute,
+  DeliveryRoute: DeliveryRoute,
   EnvironmentsRoute: EnvironmentsRoute,
   ExtensionsRoute: ExtensionsRoute,
   GovernanceRoute: GovernanceRoute,
@@ -782,6 +844,7 @@ const rootRouteChildren: RootRouteChildren = {
   RequestsRoute: RequestsRoute,
   ReviewsRoute: ReviewsRoute,
   RoutingRoute: RoutingRoute,
+  RunbooksRoute: RunbooksRoute,
   SafetyRoute: SafetyRoute,
   SchedulesRoute: SchedulesRoute,
   ScopesRoute: ScopesRoute,

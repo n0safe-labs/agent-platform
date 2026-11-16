@@ -25,6 +25,6 @@ import { GithubOperationsService } from './github-operations.service';
         GithubOperationsService,
         GithubPlatformPlugin,
     ],
-    exports: [GithubPlatformPlugin],
+    exports: [GithubPlatformPlugin, GitHubAppService, GithubRepositoriesRepository],
 })
 export class GithubPluginModule {}
