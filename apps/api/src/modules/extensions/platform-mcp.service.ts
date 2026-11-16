@@ -301,7 +301,7 @@ export class PlatformMcpService {
     private async opsFor(job: AgentJob): Promise<OpsPorts> {
         const actor = `agent:${job.id}`;
         const project = projectOf(job);
-        const [jobsService, control, runner, documents, scheduleService, readiness, fixes, previews, changesets] = await Promise.all([
+        const [jobsService, control, runner, documents, scheduleService, readiness, fixes, previews, changesets, playbooksService] = await Promise.all([
             this.optional(() => import('../agent-jobs/services/agent-jobs.service').then((m) => m.AgentJobsService)),
             this.optional(() => import('../agent-jobs/services/agent-job-control.service').then((m) => m.AgentJobControlService)),
             this.optional(() => import('../workflow-runner/workflow-runner.service').then((m) => m.WorkflowRunnerService)),
@@ -311,6 +311,7 @@ export class PlatformMcpService {
             this.optional(() => import('../delivery/delivery.services').then((m) => m.SecurityFixesService)),
             this.optional(() => import('../delivery/delivery.services').then((m) => m.PreviewEnvironmentsService)),
             this.optional(() => import('../delivery/delivery.services').then((m) => m.ChangesetsService)),
+            this.optional(() => import('../playbooks/playbooks.service').then((m) => m.PlaybooksService)),
         ]);
 
         const asJob = (row: AgentJob): OpsJob => ({
@@ -444,6 +445,18 @@ export class PlatformMcpService {
                       run: async (id) => {
                           const outcome = await scheduleService.runNow(id);
                           return { status: outcome.status, jobId: outcome.jobId ?? null, message: outcome.message };
+                      },
+                  }
+                : null,
+            playbooks: playbooksService
+                ? {
+                      list: async () => {
+                          const rows = await playbooksService.list(project);
+                          return rows.map((row) => ({ id: row.id, slug: row.slug, name: row.name, mode: row.mode, description: row.description, enabled: row.enabled }));
+                      },
+                      run: async (id, variables) => {
+                          const result = await playbooksService.run({ playbookId: id, variables, actor });
+                          return { jobId: result.jobId, created: result.created };
                       },
                   }
                 : null,

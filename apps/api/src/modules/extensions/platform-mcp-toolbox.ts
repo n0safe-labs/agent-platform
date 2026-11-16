@@ -287,6 +287,32 @@ export const PLATFORM_TOOLS: readonly ToolSpec[] = [
         write: true,
     },
     {
+        name: 'playbooks_list',
+        description: 'List the runnable playbooks of this project (onboarding, security review, bug investigation, flaky tests…) with their id, slug, mode and description. Use it to pick one before starting work with playbook_run.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        sensitivity: 'free',
+        write: false,
+    },
+    {
+        name: 'playbook_run',
+        description: 'Run one playbook by id with its variables (for example repository/notes). It starts an ordinary agent job of this project; the job reads the repository and publishes its finding. Only playbooks of this project and this repository. Use learn_repository for the one-click onboarding shortcut.',
+        inputSchema: {
+            type: 'object',
+            properties: { playbook: str('Playbook id'), variables: { type: 'object', description: 'Playbook variables as strings (repository, notes…)' } },
+            required: ['playbook'],
+            additionalProperties: false,
+        },
+        sensitivity: 'sometimes',
+        write: false,
+    },
+    {
+        name: 'learn_repository',
+        description: 'One-click: turn this repository into durable project knowledge. Starts the onboarding playbook for this repository; it writes a Repository profile page and saves repository-scoped memories (commands, layout, conventions, pitfalls).',
+        inputSchema: { type: 'object', properties: { notes: str('Optional focus, e.g. how releases are cut') }, additionalProperties: false },
+        sensitivity: 'free',
+        write: false,
+    },
+    {
         name: 'delivery_status',
         description: 'Read this repository\'s delivery summaries: release readiness, security fixes, pull-request previews and changesets, with the job behind each.',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -318,7 +344,7 @@ export const PLATFORM_TOOLS: readonly ToolSpec[] = [
 export const OPERATIONS_TOOLS: readonly string[] = [
     'jobs_list', 'job_get', 'job_children', 'job_retry', 'job_cancel', 'job_pause', 'job_resume', 'job_steer', 'job_priority',
     'workflows_list', 'workflow_get', 'workflow_start', 'workflow_tick', 'workflow_decide',
-    'schedules_list', 'schedule_run', 'delivery_status', 'security_fix_create', 'capabilities_list',
+    'schedules_list', 'schedule_run', 'playbooks_list', 'playbook_run', 'learn_repository', 'delivery_status', 'security_fix_create', 'capabilities_list',
 ];
 
 export const toolSpec = (name: string): ToolSpec | undefined => PLATFORM_TOOLS.find((tool) => tool.name === name);

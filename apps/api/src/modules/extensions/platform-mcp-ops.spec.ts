@@ -61,6 +61,13 @@ function fixture(over: { grants?: Array<{ tool: string; target: string }>; jobs?
             list: async () => [{ id: 'sch-1', name: 'Nightly review', cron: '0 2 * * *', mode: 'review', enabled: true, nextRunAt: null, lastStatus: null }],
             run: async () => ({ status: 'started', jobId: 'job-5', message: 'Job started' }),
         },
+        playbooks: {
+            list: async () => [
+                { id: 'pb-1', slug: 'onboard-repository', name: 'Onboard a repository', mode: 'investigate', description: 'Learn a repository', enabled: true },
+                { id: 'pb-2', slug: 'security-review', name: 'Security review', mode: 'review', description: 'Review a PR', enabled: true },
+            ],
+            run: async (id, variables) => ({ jobId: id === 'pb-1' ? 'job-learn' : 'job-review', created: true }),
+        },
         delivery: null,
     };
     const value: ToolPorts = {
@@ -180,6 +187,23 @@ describe('job tools behavior', () => {
         expect((await run('workflows_list', {}, value))?.content).toContain('not available');
         expect((await run('schedules_list', {}, value))?.content).toContain('not available');
         expect((await run('delivery_status', {}, value))?.content).toContain('not available');
+    });
+});
+
+describe('playbook tools', () => {
+    it('lists playbooks and runs onboarding against this repository', async () => {
+        const { value } = fixture();
+        expect((await run('playbooks_list', {}, value))?.content).toContain('onboard-repository');
+        const out = await run('learn_repository', {}, value);
+        expect(out).toMatchObject({ isError: false });
+        expect(out?.content).toContain('job-learn');
+    });
+
+    it('refuses a playbook aimed at another repository', async () => {
+        const { value } = fixture();
+        const out = await run('playbook_run', { playbook: 'pb-1', variables: { repository: 'acme/other' } }, value);
+        expect(out).toMatchObject({ isError: true });
+        expect(out?.content).toContain('outside this job');
     });
 });
 

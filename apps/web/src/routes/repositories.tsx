@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, createFileRoute } from '@tanstack/react-router';
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import type { InferContractRouterOutputs } from '@orpc/contract';
 import type { AppContract } from '@agent-platform/api-contracts';
-import { FolderGit2Icon, InboxIcon, MoreHorizontalIcon, PlusIcon } from 'lucide-react';
+import { BrainIcon, FolderGit2Icon, InboxIcon, MoreHorizontalIcon, PlusIcon } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@n0safe-labs/ui/components/shadcn/alert';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
@@ -34,6 +34,7 @@ function ProjectsPage() {
     useEffect(() => setMounted(true), []);
     const { canWrite, isAdmin, isMember } = useAuth();
     const queryClient = useQueryClient();
+    const navigate = useNavigate();
     const [editing, setEditing] = useState<Target | null>(null);
     const [adding, setAdding] = useState(false);
     const [platformFilter, setPlatformFilter] = useState('');
@@ -45,6 +46,18 @@ function ProjectsPage() {
     const bindingsQuery = useQuery({ ...orpc.bindings.list.queryOptions({ input: {} }), enabled: ready });
     const extraRepos = useQuery({ ...orpc.projects.listRepositories.queryOptions({ input: {} }), enabled: ready });
     const pending = useQuery({ ...orpc.projects.listAccessRequests.queryOptions({ input: { status: 'pending' } }), enabled: ready && isAdmin, refetchInterval: 30_000 });
+    const playbooks = useQuery({ ...orpc.playbooks.list.queryOptions({ input: {} }), enabled: ready });
+    const learn = useMutation(
+        orpc.playbooks.run.mutationOptions({
+            onSuccess: (result) => { toast.success('Learning job started'); void navigate({ to: '/jobs/$jobId', params: { jobId: result.jobId } }); },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const learnNow = (repository: string) => {
+        const onboarding = (playbooks.data?.playbooks ?? []).find((playbook) => playbook.slug === 'onboard-repository' && playbook.enabled);
+        if (!onboarding) return void toast.error('The onboarding playbook is not enabled');
+        learn.mutate({ id: onboarding.id, variables: { repository } });
+    };
 
     const refresh = () => {
         void queryClient.invalidateQueries({ queryKey: orpc.agentJobs.listRepositories.queryKey({ input: {} }) });
@@ -198,11 +211,13 @@ function ProjectsPage() {
                                                     />
                                                 </TableCell>
                                                 <TableCell>
+                                                    <Button size="icon-sm" variant="ghost" aria-label={`Learn ${target.label}`} title="Learn this repository into notes and memories" disabled={learn.isPending} onClick={() => learnNow(config.repositoryFullName)}><BrainIcon /></Button>
                                                     <DropdownMenu>
                                                         <DropdownMenuTrigger asChild>
                                                             <Button size="icon-sm" variant="ghost" aria-label={`Actions for ${target.label}`}><MoreHorizontalIcon /></Button>
                                                         </DropdownMenuTrigger>
                                                         <DropdownMenuContent align="end">
+                                                            <DropdownMenuItem disabled={learn.isPending} onSelect={() => learnNow(config.repositoryFullName)}>Learn repository</DropdownMenuItem>
                                                             <DropdownMenuItem onSelect={() => setEditing(target)}>{canWrite ? 'Edit' : 'View'}</DropdownMenuItem>
                                                             {canWrite ? (
                                                                 <DropdownMenuItem disabled={!config.enabled && !code.ok} onSelect={() => setEnabled(target, !config.enabled, true)}>

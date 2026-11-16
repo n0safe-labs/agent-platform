@@ -112,6 +112,10 @@ export interface OpsPorts {
         list(): Promise<OpsSchedule[]>;
         run(id: string): Promise<{ status: string; jobId: string | null; message: string }>;
     } | null;
+    playbooks?: {
+        list(): Promise<Array<{ id: string; slug: string; name: string; mode: string; description: string; enabled: boolean }>>;
+        run(id: string, variables: Record<string, string>): Promise<{ jobId: string; created: boolean }>;
+    } | null;
     delivery?: {
         status(): Promise<OpsDeliveryStatus>;
         createSecurityFix(input: { alertSource: 'dependabot' | 'code_scanning' | 'secret_scanning'; alertNumber: number }): Promise<{ id: string; jobId: string | null; created: boolean }>;
@@ -629,6 +633,45 @@ export async function runPlatformTool(name: string, args: Record<string, unknown
             const outcome = await ops.run(id);
             await ports.usage('schedule_run', id);
             return done(`Schedule ${id}: ${outcome.status}${outcome.jobId ? `, job ${outcome.jobId}` : ''}${outcome.message ? ` (${outcome.message})` : ''}.`);
+        }
+        case 'playbooks_list': {
+            const ops = ports.ops?.playbooks;
+            if (!ops) return noOps('Playbook');
+            const rows = (await ops.list()).filter((row) => row.enabled);
+            await ports.usage('playbooks_list');
+            if (!rows.length) return done('No playbook is enabled for this project.');
+            return done(`${UNTRUSTED}\n${rows.map((row) => `- ${row.id} ${row.slug} [${row.mode}]: ${row.name} — ${row.description}`).join('\n')}`);
+        }
+        case 'playbook_run': {
+            const ops = ports.ops?.playbooks;
+            if (!ops) return noOps('Playbook');
+            const id = text(args.playbook, 120);
+            if (!id) return fail('playbook is required (a playbook id from playbooks_list)');
+            const playbook = (await ops.list()).find((row) => row.id === id && row.enabled);
+            if (!playbook) return fail(`No enabled playbook ${id} is visible to this project`);
+            const variables: Record<string, string> = {};
+            if (args.variables && typeof args.variables === 'object') {
+                for (const [key, value] of Object.entries(args.variables as Record<string, unknown>).slice(0, 30)) {
+                    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') variables[key] = String(value);
+                }
+            }
+            // Agents may only start work on their own repository; a playbook cannot be used to reach another one.
+            const repository = variables.repository?.trim() || job.repositoryFullName;
+            if (repository !== job.repositoryFullName) return fail(`Playbook ${playbook.slug} targets ${repository}, outside this job's repository (${job.repositoryFullName})`);
+            variables.repository = repository;
+            const result = await ops.run(id, variables);
+            await ports.usage('playbook_run', `${playbook.slug}:${result.created ? 'started' : 'reused'}`);
+            return done(`Playbook “${playbook.name}”: job ${result.jobId} ${result.created ? 'started' : 'was already running'}.`);
+        }
+        case 'learn_repository': {
+            const ops = ports.ops?.playbooks;
+            if (!ops) return noOps('Playbook');
+            const onboarding = (await ops.list()).find((row) => row.slug === 'onboard-repository' && row.enabled);
+            if (!onboarding) return fail('The onboarding playbook is not enabled');
+            const notes = text(args.notes, 1000);
+            const result = await ops.run(onboarding.id, { repository: job.repositoryFullName, ...(notes ? { notes } : {}) });
+            await ports.usage('learn_repository', job.repositoryFullName);
+            return done(`Learning ${job.repositoryFullName}: job ${result.jobId} ${result.created ? 'started' : 'was already running'}. It will write the repository profile and repository-scoped memories.`);
         }
         case 'delivery_status': {
             const ops = ports.ops?.delivery;
