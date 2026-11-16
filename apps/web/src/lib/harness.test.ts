@@ -73,7 +73,7 @@ describe('harness spec schema', () => {
     it('applies defaults to a minimal spec', () => {
         const spec = parseSpec({ id: 'min', name: 'Minimal', version: '1.2.3' });
         expect(spec.phases).toEqual([]);
-        expect(spec.tools).toEqual({ allow: [], deny: [] });
+        expect(spec.tools).toEqual({ allow: [], deny: [], approval: [] });
         expect(spec.maxSteps).toBe(0);
         expect(spec.metadata).toEqual({});
         expect(spec.completion).toEqual({ requirePhases: [], requireOutputs: [], criteria: [], verifyCommand: '' });
