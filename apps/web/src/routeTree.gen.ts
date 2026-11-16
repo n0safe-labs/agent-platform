@@ -14,6 +14,7 @@ import { Route as AccessRouteImport } from './routes/access'
 import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as AgentDocsRouteImport } from './routes/agent-docs'
 import { Route as ApprovalsRouteImport } from './routes/approvals'
+import { Route as BoardRouteImport } from './routes/board'
 import { Route as BotRouteImport } from './routes/bot'
 import { Route as CapacityRouteImport } from './routes/capacity'
 import { Route as ChatRouteImport } from './routes/chat'
@@ -68,6 +69,11 @@ const AgentDocsRoute = AgentDocsRouteImport.update({
 const ApprovalsRoute = ApprovalsRouteImport.update({
   id: '/approvals',
   path: '/approvals',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BoardRoute = BoardRouteImport.update({
+  id: '/board',
+  path: '/board',
   getParentRoute: () => rootRouteImport,
 } as any)
 const BotRoute = BotRouteImport.update({
@@ -227,6 +233,7 @@ export interface FileRoutesByFullPath {
   '/activity': typeof ActivityRoute
   '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
+  '/board': typeof BoardRoute
   '/bot': typeof BotRoute
   '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
@@ -264,6 +271,7 @@ export interface FileRoutesByTo {
   '/activity': typeof ActivityRoute
   '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
+  '/board': typeof BoardRoute
   '/bot': typeof BotRoute
   '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
@@ -302,6 +310,7 @@ export interface FileRoutesById {
   '/activity': typeof ActivityRoute
   '/agent-docs': typeof AgentDocsRoute
   '/approvals': typeof ApprovalsRoute
+  '/board': typeof BoardRoute
   '/bot': typeof BotRoute
   '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
@@ -341,6 +350,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/agent-docs'
     | '/approvals'
+    | '/board'
     | '/bot'
     | '/capacity'
     | '/chat'
@@ -378,6 +388,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/agent-docs'
     | '/approvals'
+    | '/board'
     | '/bot'
     | '/capacity'
     | '/chat'
@@ -415,6 +426,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/agent-docs'
     | '/approvals'
+    | '/board'
     | '/bot'
     | '/capacity'
     | '/chat'
@@ -453,6 +465,7 @@ export interface RootRouteChildren {
   ActivityRoute: typeof ActivityRoute
   AgentDocsRoute: typeof AgentDocsRoute
   ApprovalsRoute: typeof ApprovalsRoute
+  BoardRoute: typeof BoardRoute
   BotRoute: typeof BotRoute
   CapacityRoute: typeof CapacityRoute
   ChatRoute: typeof ChatRoute
@@ -520,6 +533,13 @@ declare module '@tanstack/react-router' {
       path: '/approvals'
       fullPath: '/approvals'
       preLoaderRoute: typeof ApprovalsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/board': {
+      id: '/board'
+      path: '/board'
+      fullPath: '/board'
+      preLoaderRoute: typeof BoardRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/bot': {
@@ -741,6 +761,7 @@ const rootRouteChildren: RootRouteChildren = {
   ActivityRoute: ActivityRoute,
   AgentDocsRoute: AgentDocsRoute,
   ApprovalsRoute: ApprovalsRoute,
+  BoardRoute: BoardRoute,
   BotRoute: BotRoute,
   CapacityRoute: CapacityRoute,
   ChatRoute: ChatRoute,
