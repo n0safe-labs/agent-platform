@@ -16,6 +16,8 @@ describe('built-in playbooks', () => {
     });
     it('say they write to Project notes, and stay read-only', () => {
         expect(BUILTIN_PLAYBOOKS.find((p) => p.slug === 'onboard-repository')!.instruction).toContain('knowledge_write');
+        expect(BUILTIN_PLAYBOOKS.find((p) => p.slug === 'onboard-repository')!.instruction).toContain('memory_save');
+        expect(BUILTIN_PLAYBOOKS.find((p) => p.slug === 'onboard-repository')!.instruction).toContain('scope: "repository"');
         expect(BUILTIN_PLAYBOOKS.find((p) => p.slug === 'flaky-test-hunt')!.instruction).toContain('run_tests');
     });
 });

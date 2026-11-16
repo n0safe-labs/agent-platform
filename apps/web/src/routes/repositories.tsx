@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@n0safe-labs/ui/compon
 import { EmptyState, ListSkeleton, Notice, PageHeader, SelectField, StatusBadge, SwitchField, clip, toast } from '@/components/app/kit';
 import { OverlaysTab } from '@/components/project-policies';
 import { ProjectEditor } from '@/components/projects/editor';
+import { LearnRepository } from '@/components/projects/learn-repository';
 import { keyOf, type Target } from '@/components/projects/types';
 import { orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
@@ -95,7 +96,7 @@ function ProjectsPage() {
             <PageHeader
                 title="Projects"
                 description="A project is a work scope: a Jira project, a GitLab or GitHub repository. Choose where the bot may work, where its code lives, which other repositories it may read or write, and how. Nothing runs until you turn it on."
-                actions={canWrite ? <Button disabled={!unconfigured.length} onClick={() => setAdding(true)}><PlusIcon />Add project</Button> : undefined}
+                actions={canWrite ? <div className="flex flex-wrap gap-2"><LearnRepository projects={rows.map((row) => row.target)} /><Button disabled={!unconfigured.length} onClick={() => setAdding(true)}><PlusIcon />Add project</Button></div> : undefined}
             />
 
             {isAdmin && pendingCount > 0 ? (

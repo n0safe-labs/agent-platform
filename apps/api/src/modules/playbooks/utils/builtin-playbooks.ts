@@ -56,6 +56,8 @@ export const BUILTIN_PLAYBOOKS: BuiltinPlaybook[] = [
             '',
             'Then WRITE the result: call the platform tool `knowledge_write` once with mode "create", title "Repository profile: {{repository}}" and a concise markdown body (under 6000 characters, headings for commands, layout, conventions, deployment, pitfalls). It goes to the project\'s “Project notes”, where later runs read it. Do not put secret values in it. Say in your answer that you wrote the page, and its title; if the write was refused, include the full profile in your answer instead.',
             '',
+            'Then keep the parts later runs need at their fingertips as memories: call `memory_save` three to six times with `scope: "repository"` — one for the build/test/lint commands, one for the main layout/entry points, one to three conventions (style, naming, error handling), and one or two pitfalls or surprising areas. Keep each body under 1500 characters, make it useful without the profile page, and do not duplicate the same fact twice.',
+            '',
             SUMMARY,
         ].join('\n'),
     },
