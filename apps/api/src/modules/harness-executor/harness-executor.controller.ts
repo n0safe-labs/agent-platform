@@ -183,4 +183,59 @@ export class HarnessExecutorController {
     health() {
         return implement(harnessContract.health).handler(async ({ input }) => this.harnesses.health(input));
     }
+
+    @Implement(harnessContract.editPrompt)
+    editPrompt() {
+        return implement(harnessContract.editPrompt).handler(async ({ input }) => this.harnesses.editPrompt(input));
+    }
+
+    @Implement(harnessContract.simulateCosts)
+    simulateCosts() {
+        return implement(harnessContract.simulateCosts).handler(async ({ input }) => this.harnesses.simulateCosts(input));
+    }
+
+    @Implement(harnessContract.rollout)
+    rollout() {
+        return implement(harnessContract.rollout).handler(async ({ input }) => this.harnesses.rollout(input));
+    }
+
+    @Implement(harnessContract.saveRollout)
+    saveRollout() {
+        return implement(harnessContract.saveRollout).handler(async ({ input }) => this.harnesses.saveRollout(input));
+    }
+
+    @Implement(harnessContract.evaluateRollout)
+    evaluateRollout() {
+        return implement(harnessContract.evaluateRollout).handler(async ({ input }) => this.harnesses.evaluateRolloutPlan(input));
+    }
+
+    @Implement(harnessContract.explain)
+    explain() {
+        return implement(harnessContract.explain).handler(async ({ input }) => this.harnesses.explain(input));
+    }
+
+    @Implement(harnessContract.snippets)
+    snippets() {
+        return implement(harnessContract.snippets).handler(async ({ input }) => this.harnesses.snippets(input.scope));
+    }
+
+    @Implement(harnessContract.saveSnippet)
+    saveSnippet() {
+        return implement(harnessContract.saveSnippet).handler(async ({ input }) => this.harnesses.saveSnippet(input));
+    }
+
+    @Implement(harnessContract.insertSnippet)
+    insertSnippet() {
+        return implement(harnessContract.insertSnippet).handler(async ({ input }) => this.harnesses.insertSnippet(input));
+    }
+
+    @Implement(harnessContract.scorecards)
+    scorecards() {
+        return implement(harnessContract.scorecards).handler(async ({ input }) => this.harnesses.scorecards(input.scope));
+    }
+
+    @Implement(harnessContract.scorecardsCsv)
+    scorecardsCsv() {
+        return implement(harnessContract.scorecardsCsv).handler(async ({ input }) => this.harnesses.scorecardsCsv(input.scope));
+    }
 }

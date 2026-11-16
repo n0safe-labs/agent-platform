@@ -21,6 +21,11 @@ import { HarnessExperimentPanel, HarnessUsagePanel } from './harness-experiments
 import { HarnessOutputContractPanel, HarnessPromptDiffPanel } from './harness-contract';
 import { HarnessCapabilityReportPanel, HarnessHookLibraryPanel } from './harness-capability-report';
 import { HarnessCompositionPanel, HarnessHealthPanel, HarnessMigrationPanel, HarnessPhasePanel, HarnessPresetPanel } from './harness-advanced';
+import { HarnessExplainPanel, HarnessPromptEditorPanel } from './harness-editor';
+import { HarnessCostSimulatorPanel } from './harness-cost-simulator';
+import { HarnessRolloutPanel } from './harness-rollout';
+import { HarnessSnippetsPanel } from './harness-snippets';
+import { HarnessScorecardsPanel } from './harness-scorecards';
 
 interface PhaseLine {
     id: string;
@@ -419,6 +424,11 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
                 <HarnessSimulatePanel scope={document.scope} key={document.key} version={document.version} />
 
                 <HarnessEstimatePanel scope={document.scope} key={document.key} version={document.version} />
+                <HarnessCostSimulatorPanel scope={document.scope} key={document.key} version={document.version} />
+                <HarnessPromptEditorPanel scope={document.scope} key={document.key} version={document.version} canWrite={canWrite} />
+                <HarnessExplainPanel scope={document.scope} key={document.key} version={document.version} />
+                <HarnessRolloutPanel scope={document.scope} key={document.key} version={document.version} canWrite={canWrite} />
+                <HarnessSnippetsPanel scope={document.scope} key={document.key} version={document.version} canWrite={canWrite} />
 
                 <HarnessConformancePanel scope={document.scope} key={document.key} version={document.version} />
 
@@ -450,6 +460,7 @@ export function HarnessesTab({ scope, canWrite }: { scope: string; canWrite: boo
             <HarnessTransfer scope={scope} documents={documents.data?.documents ?? []} canWrite={canWrite} />
             <HarnessUsagePanel scope={scope} />
             <HarnessHealthPanel scope={scope} />
+            <HarnessScorecardsPanel scope={scope} />
             <HarnessCapabilityReportPanel scope={scope} />
             <HarnessHookLibraryPanel scope={scope} />
             <DocumentGrid

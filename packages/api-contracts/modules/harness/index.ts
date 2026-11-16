@@ -18,10 +18,17 @@ import {
     HARNESS_PHASE_ROLES,
     harnessLayerSchema,
     harnessOutputContractSchema,
+    harnessPhaseSchema,
     harnessSpecSchema,
     harnessVariableSchema,
 } from './spec';
 import { HARNESS_TEMPLATE_IDS } from './templates';
+import { harnessPromptIssueSchema, harnessPromptPreviewSchema, harnessPromptSuggestionSchema } from './editor';
+import { harnessCostSimulationSchema, harnessModelPriceSchema } from './cost-simulator';
+import { harnessExplanationSchema } from './explain';
+import { harnessRolloutDecisionSchema, harnessRolloutOutcomeSchema, harnessRolloutPlanSchema } from './rollout';
+import { harnessPhaseSnippetSchema } from './snippets';
+import { harnessScorecardsSchema } from './scorecards';
 import { harnessRunRecordSchema, harnessUsageReportSchema } from './usage';
 
 export * from './spec';
@@ -57,6 +64,12 @@ export * from './migration';
 export * from './conditions';
 export * from './phase-capabilities';
 export * from './health';
+export * from './editor';
+export * from './cost-simulator';
+export * from './rollout';
+export * from './explain';
+export * from './snippets';
+export * from './scorecards';
 
 /** Names used by the studio integration. */
 export { diffHarnessSpecs as diffHarnessVersions } from './versions';
@@ -782,6 +795,146 @@ export const harnessContract = oc.tag('Harness').prefix('/harness').router({
             }),
         )
         .output(z.object({ scope: z.string(), harnesses: z.array(harnessHealthEntrySchema), average: z.number() })),
+    editPrompt: oc
+        .route({ method: 'POST', path: '/editor/prompt', summary: 'Edit one phase prompt with variable lint, autocomplete suggestions and a rendered preview; optionally save a new version' })
+        .input(
+            z.object({
+                document: harnessDocumentRefSchema,
+                phaseId: z.string().trim().min(1).max(64),
+                prompt: z.string().max(20_000),
+                variables: z.record(z.string(), z.unknown()).optional(),
+                save: z.boolean().default(false),
+            }),
+        )
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                phaseId: z.string(),
+                spec: harnessSpecSchema,
+                issues: z.array(harnessPromptIssueSchema),
+                suggestions: z.array(harnessPromptSuggestionSchema),
+                preview: harnessPromptPreviewSchema,
+                diff: specDiffSchema.nullable(),
+                lint: lintReportSchema,
+                saved: z.boolean(),
+            }),
+        ),
+    simulateCosts: oc
+        .route({ method: 'POST', path: '/cost-simulator', summary: 'Compare configured model prices and historical medians: per-phase cost and time per model, with deltas' })
+        .input(
+            z.object({
+                document: harnessDocumentRefSchema,
+                models: z.array(harnessModelPriceSchema).min(1).max(20),
+                variables: z.record(z.string(), z.unknown()).optional(),
+                history: harnessCostSimulationSchema.shape.history.optional(),
+                assumptions: costAssumptionsSchema.partial().optional(),
+            }),
+        )
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                simulation: harnessCostSimulationSchema,
+            }),
+        ),
+    rollout: oc
+        .route({ method: 'GET', path: '/rollout', summary: 'The staged rollout plan for one project harness: stages, current share, state and history' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200), key: z.string().trim().min(1).max(120) }))
+        .output(z.object({ plan: harnessRolloutPlanSchema.nullable() })),
+    saveRollout: oc
+        .route({ method: 'POST', path: '/rollout', summary: 'Create or replace a staged rollout plan (5%, 25%, 100% by default) for one project harness' })
+        .input(
+            z.object({
+                scope: z.string().trim().min(1).max(200),
+                key: z.string().trim().min(1).max(120),
+                targetVersion: z.number().int().positive().nullable().optional(),
+                stages: z.array(z.number().positive().max(100)).min(1).max(10).optional(),
+                policy: z
+                    .object({
+                        minSamples: z.number().int().positive().optional(),
+                        maxFailureRate: z.number().min(0).max(1).optional(),
+                        fallbackOnRefusal: z.boolean().optional(),
+                    })
+                    .optional(),
+            }),
+        )
+        .output(z.object({ plan: harnessRolloutPlanSchema })),
+    evaluateRollout: oc
+        .route({ method: 'POST', path: '/rollout/evaluate', summary: 'Advance, hold or fall back a rollout from run outcomes; refusals fail over immediately' })
+        .input(
+            z.object({
+                scope: z.string().trim().min(1).max(200),
+                key: z.string().trim().min(1).max(120),
+                /** Omit to use the stored harness-run records for this project and harness. */
+                outcomes: z.array(harnessRolloutOutcomeSchema).optional(),
+                apply: z.boolean().default(true),
+            }),
+        )
+        .output(z.object({ plan: harnessRolloutPlanSchema, decision: harnessRolloutDecisionSchema })),
+    explain: oc
+        .route({ method: 'POST', path: '/explain', summary: 'Deterministic plain-language summary: phases, tools, budgets, checks, capabilities and risky grants' })
+        .input(z.object({ document: harnessDocumentRefSchema }))
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                explanation: harnessExplanationSchema,
+            }),
+        ),
+    snippets: oc
+        .route({ method: 'GET', path: '/snippets', summary: 'Reusable phase snippets stored in a scope, with placeholders, source and version' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200).default('global') }))
+        .output(z.object({ snippets: z.array(z.object({ key: z.string(), version: z.number(), snippet: harnessPhaseSnippetSchema })) })),
+    saveSnippet: oc
+        .route({ method: 'POST', path: '/snippets', summary: 'Save a phase from a stored harness, or an inline phase, as a reusable versioned snippet' })
+        .input(
+            z.object({
+                scope: z.string().trim().min(1).max(200).default('global'),
+                key: z.string().trim().min(1).max(120),
+                name: z.string().trim().min(1).max(120).optional(),
+                description: z.string().trim().max(2000).optional(),
+                /** Copy the phase from this stored harness. */
+                document: harnessDocumentRefSchema.optional(),
+                phaseId: z.string().trim().min(1).max(64).optional(),
+                /** Inline phase, when it is not copied from a stored harness. */
+                phase: harnessPhaseSchema.optional(),
+            }),
+        )
+        .output(z.object({ document: documentSchema, entry: z.object({ key: z.string(), version: z.number(), snippet: harnessPhaseSnippetSchema }) })),
+    insertSnippet: oc
+        .route({ method: 'POST', path: '/snippets/insert', summary: 'Insert a stored snippet into a harness, bringing its variables; preview or save a new version' })
+        .input(
+            z.object({
+                document: harnessDocumentRefSchema,
+                snippet: z.object({
+                    scope: z.string().trim().min(1).max(200),
+                    key: z.string().trim().min(1).max(120),
+                    version: z.number().int().positive().optional(),
+                }),
+                phaseId: z.string().trim().min(1).max(64).optional(),
+                name: z.string().trim().min(1).max(120).optional(),
+                before: z.string().trim().min(1).max(64).optional(),
+                save: z.boolean().default(false),
+            }),
+        )
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                spec: harnessSpecSchema,
+                phaseId: z.string(),
+                addedVariables: z.array(z.string()),
+                warnings: z.array(z.string()),
+                diff: specDiffSchema.nullable(),
+                lint: lintReportSchema,
+                saved: z.boolean(),
+            }),
+        ),
+    scorecards: oc
+        .route({ method: 'POST', path: '/scorecards', summary: 'Cross-project harness scorecards: success, cost, latency and health, ranked on one scale' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200).optional() }))
+        .output(harnessScorecardsSchema),
+    scorecardsCsv: oc
+        .route({ method: 'GET', path: '/scorecards/csv', summary: 'The cross-project harness scorecards as CSV' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200).optional() }))
+        .output(z.object({ csv: z.string() })),
 });
 
 export type HarnessContract = typeof harnessContract;

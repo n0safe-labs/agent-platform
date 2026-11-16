@@ -3,10 +3,15 @@ import {
     HARNESS_EXPERIMENT_KIND,
     HARNESS_HOOK_LIBRARY_KIND,
     HARNESS_POLICY_PRESETS,
+    HARNESS_ROLLOUT_KIND,
+    HARNESS_ROLLOUT_STAGES,
+    HARNESS_SNIPPET_KIND,
     HARNESS_USAGE_KIND,
     appendHarnessRunRecord,
     applyHarnessLintFixes,
     applyHarnessPolicyPreset,
+    applyHarnessPromptDraft,
+    applyHarnessRolloutDecision,
     assignHarnessAb,
     assignHarnessCanary,
     assignHarnessExperiment,
@@ -16,14 +21,18 @@ import {
     buildHarnessConformanceTrend,
     buildHarnessDag,
     buildHarnessOutputContract,
+    buildHarnessScorecards,
     checkHarnessCapabilities,
     compileHarness,
     composeHarnessPatches,
     compositionKey,
+    defaultHarnessRolloutPlan,
     diffHarnessPrompts,
     diffHarnessSpecs,
     estimateHarnessCost,
     evaluateHarnessCondition,
+    evaluateHarnessRollout,
+    explainHarnessSpec,
     explicitHarnessPatch,
     extendsOf,
     HARNESS_CONFORMANCE_KIND,
@@ -33,20 +42,28 @@ import {
     harnessExperimentOutcomeSchema,
     harnessHookLibraryEntrySchema,
     harnessHookSchema,
+    harnessPhaseSnippetSchema,
+    harnessPromptSuggestions,
+    harnessRolloutPlanSchema,
     harnessRunRecordSchema,
+    harnessScorecardsCsv,
     harnessSpecSchema,
     harnessTemplateList,
     harnessUsageCsv,
     importHarnessConfig,
     inferHarnessVariables,
+    insertHarnessSnippet,
     lintHarness,
     lintHarnessHookCommand,
+    lintHarnessPrompt,
     mergeHarnessLayers,
     parseConformancePoints,
     parseHarnessExperimentConfig,
     phaseCapabilityConflicts,
+    phaseToSnippet,
     planHarnessMigration,
     planPhaseCapabilities,
+    previewHarnessPromptDraft,
     promptSide,
     renderHarnessPrompt,
     resolveEnvironmentDependencies,
@@ -54,6 +71,7 @@ import {
     resolveHarnessVariables,
     runHarnessSampleSuite,
     scoreHarnessHealth,
+    simulateHarnessCosts,
     suggestHarnessLintFixes,
     summarizeHarnessExperiment,
     summarizeHarnessUsage,
@@ -77,8 +95,10 @@ import {
     type HarnessPromptDiff,
     type HarnessPromptSide,
     type HarnessRecordedSample,
+    type HarnessRolloutPlan,
     type HarnessRunRecord,
     type HarnessRuntimeCapabilityInput,
+    type HarnessPhaseSnippet,
     type HarnessSpec,
     type HarnessSpecDiff,
     type HarnessSpecPatch,
@@ -1507,5 +1527,260 @@ export class HarnessExecutorService {
         if (!b && percentage > 0) warnings.push('A/B routing is configured but no variant b document is set; using variant a');
 
         return { percentage, b };
+    }
+
+    // ------------------------------------------------------------------ inline prompt editor
+
+    /** Edit one phase prompt: lint the draft against declared variables, suggest names, preview the render and optionally save. */
+    async editPrompt(request: {
+        document: HarnessDocumentRef;
+        phaseId: string;
+        prompt: string;
+        variables?: Record<string, unknown>;
+        save?: boolean;
+    }) {
+        const document = await this.read(request.document);
+        const spec = parseSpec(document.data);
+        if (!spec.phases.some((phase) => phase.id === request.phaseId)) {
+            throw new BadRequestException(`Phase "${request.phaseId}" does not exist in this harness`);
+        }
+        const draft = applyHarnessPromptDraft(spec, request.phaseId, request.prompt);
+        const written = request.save ? await this.documents.put(document.kind, document.scope, document.key, { ...draft }) : document;
+        const address = { kind: written.kind, scope: written.scope, key: written.key, version: written.version };
+        return {
+            document: address,
+            phaseId: request.phaseId,
+            spec: draft,
+            issues: lintHarnessPrompt(spec, request.prompt),
+            suggestions: harnessPromptSuggestions(spec, request.prompt),
+            preview: previewHarnessPromptDraft(request.prompt, request.variables ?? {}),
+            diff: diffHarnessSpecs(spec, draft),
+            lint: this.lintSpec(address, draft, { document: { ...request.document, version: written.version } }),
+            saved: Boolean(request.save),
+        };
+    }
+
+    // ------------------------------------------------------------------ cost and latency simulator
+
+    /** Price every configured model over the same spec; the stored run history anchors the time estimate. */
+    async simulateCosts(request: {
+        document: HarnessDocumentRef;
+        models: Array<{ model: string; provider?: string; inputUsdPerMillion?: number; outputUsdPerMillion?: number; tokensPerSecond?: number }>;
+        variables?: Record<string, unknown>;
+        history?: { jobs?: number; medianDurationMs?: number | null; medianCostUsd?: number | null };
+        assumptions?: Record<string, number>;
+    }) {
+        const document = await this.read(request.document);
+        const spec = parseSpec(document.data);
+        const row = (await this.usage(document.scope)).rows.find(
+            (entry) => entry.project === document.scope && entry.harnessKey === document.key,
+        );
+        return {
+            document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+            simulation: simulateHarnessCosts({
+                spec,
+                models: request.models,
+                ...(request.variables ? { variables: request.variables } : {}),
+                history: request.history ?? {
+                    jobs: row?.jobs ?? 0,
+                    medianDurationMs: row?.medianDurationMs ?? null,
+                    medianCostUsd: row?.medianCostUsd ?? null,
+                },
+                ...(request.assumptions ? { assumptions: request.assumptions } : {}),
+            }),
+        };
+    }
+
+    // ------------------------------------------------------------------ staged rollout
+
+    /** The stored rollout plan for one project harness, or null. */
+    async rollout(request: { scope: string; key: string }): Promise<{ plan: HarnessRolloutPlan | null }> {
+        return { plan: await this.readRollout(request.scope, request.key) };
+    }
+
+    /** Create or replace the rollout plan; stages are normalized and history starts at the first stage. */
+    async saveRollout(request: {
+        scope: string;
+        key: string;
+        targetVersion?: number | null;
+        stages?: number[];
+        policy?: { minSamples?: number; maxFailureRate?: number; fallbackOnRefusal?: boolean };
+    }): Promise<{ plan: HarnessRolloutPlan }> {
+        await this.read({ scope: request.scope, key: request.key });
+        const existing = await this.readRollout(request.scope, request.key);
+        const plan = defaultHarnessRolloutPlan({
+            project: request.scope,
+            harnessKey: request.key,
+            targetVersion: request.targetVersion ?? null,
+            stages: request.stages ?? existing?.stages ?? [...HARNESS_ROLLOUT_STAGES],
+            policy: {
+                minSamples: request.policy?.minSamples ?? existing?.policy.minSamples ?? 3,
+                maxFailureRate: request.policy?.maxFailureRate ?? existing?.policy.maxFailureRate ?? 0.25,
+                fallbackOnRefusal: request.policy?.fallbackOnRefusal ?? existing?.policy.fallbackOnRefusal ?? true,
+            },
+        });
+        await this.documents.put(HARNESS_ROLLOUT_KIND, request.scope, request.key, { ...plan });
+        return { plan };
+    }
+
+    /** Evaluate a rollout from supplied outcomes or the stored usage, and optionally persist the decision. */
+    async evaluateRolloutPlan(request: {
+        scope: string;
+        key: string;
+        outcomes?: Array<{ status: 'succeeded' | 'failed' | 'cancelled'; refused?: boolean }>;
+        apply?: boolean;
+    }) {
+        const plan = await this.readRollout(request.scope, request.key);
+        if (!plan) throw new NotFoundException(`No rollout plan for harness “${request.key}” in ${request.scope}`);
+        const outcomes = (request.outcomes ?? (await this.rolloutOutcomes(request.scope, request.key))).map((outcome) => ({
+            status: outcome.status,
+            refused: outcome.refused ?? false,
+        }));
+        const decision = evaluateHarnessRollout(plan, outcomes);
+        const next = request.apply === false ? plan : applyHarnessRolloutDecision(plan, decision, new Date().toISOString());
+        if (request.apply !== false) await this.documents.put(HARNESS_ROLLOUT_KIND, request.scope, request.key, { ...next });
+        return { plan: next, decision };
+    }
+
+    private async readRollout(scope: string, key: string): Promise<HarnessRolloutPlan | null> {
+        try {
+            const document = await this.documents.get(HARNESS_ROLLOUT_KIND, scope, key);
+            const parsed = harnessRolloutPlanSchema.safeParse(document.data);
+            return parsed.success ? parsed.data : null;
+        } catch (error) {
+            if (error instanceof NotFoundException) return null;
+            throw error;
+        }
+    }
+
+    private async rolloutOutcomes(scope: string, key: string): Promise<Array<{ status: 'succeeded' | 'failed' | 'cancelled'; refused: boolean }>> {
+        try {
+            const document = await this.documents.get(HARNESS_USAGE_KIND, scope, key);
+            const parsed = z.array(harnessRunRecordSchema).safeParse(document.data.records);
+            return parsed.success ? parsed.data.map((record) => ({ status: record.status, refused: false })) : [];
+        } catch (error) {
+            if (error instanceof NotFoundException) return [];
+            throw error;
+        }
+    }
+
+    // ------------------------------------------------------------------ explain this spec
+
+    /** Deterministic natural-language summary of a stored harness. No model is called. */
+    async explain(request: { document: HarnessDocumentRef }) {
+        const document = await this.read(request.document);
+        const spec = parseSpec(document.data);
+        return {
+            document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+            explanation: explainHarnessSpec(spec),
+        };
+    }
+
+    // ------------------------------------------------------------------ reusable phase snippets
+
+    /** Every stored snippet in a scope, newest version of each key. */
+    async snippets(scope: string): Promise<{ snippets: Array<{ key: string; version: number; snippet: HarnessPhaseSnippet }> }> {
+        const documents = await this.documents.list(HARNESS_SNIPPET_KIND, scope);
+        const snippets = documents.flatMap((document) => {
+            const parsed = harnessPhaseSnippetSchema.safeParse(document.data);
+            return parsed.success ? [{ key: document.key, version: document.version, snippet: parsed.data }] : [];
+        });
+        return { snippets: snippets.sort((left, right) => left.key.localeCompare(right.key)) };
+    }
+
+    /** Save a phase as a snippet, either copied from a stored harness or supplied inline. Versions are documents. */
+    async saveSnippet(request: {
+        scope: string;
+        key: string;
+        name?: string;
+        description?: string;
+        document?: HarnessDocumentRef;
+        phaseId?: string;
+        phase?: HarnessPhase;
+    }): Promise<{ document: DocumentView; entry: { key: string; version: number; snippet: HarnessPhaseSnippet } }> {
+        let spec: HarnessSpec | null = null;
+        let phase = request.phase ?? null;
+        let source: HarnessPhaseSnippet['source'] = null;
+        if (request.document) {
+            if (!request.phaseId) throw new BadRequestException('phaseId is required when saving a snippet from a stored harness');
+            const document = await this.read(request.document);
+            spec = parseSpec(document.data);
+            phase = spec.phases.find((candidate) => candidate.id === request.phaseId) ?? null;
+            if (!phase) throw new BadRequestException(`Phase "${request.phaseId}" does not exist in this harness`);
+            source = { scope: document.scope, key: document.key, phaseId: phase.id, version: document.version };
+        }
+        if (!phase) throw new BadRequestException('Supply a document and phaseId, or an inline phase');
+        const context = spec ?? harnessSpecSchema.parse({ id: 'snippet', name: 'Snippet', version: '1.0.0' });
+        const snippet = phaseToSnippet(phase, context, source, request.name ?? phase.name);
+        const stored = harnessPhaseSnippetSchema.parse({
+            ...snippet,
+            ...(request.description ? { description: request.description } : {}),
+        });
+        const document = await this.documents.put(HARNESS_SNIPPET_KIND, request.scope, request.key, { ...stored });
+        return { document, entry: { key: request.key, version: document.version, snippet: stored } };
+    }
+
+    /** Insert a stored snippet into a harness, merge its variables and optionally save a new version. */
+    async insertSnippet(request: {
+        document: HarnessDocumentRef;
+        snippet: { scope: string; key: string; version?: number };
+        phaseId?: string;
+        name?: string;
+        before?: string;
+        save?: boolean;
+    }) {
+        const target = await this.read(request.document);
+        const spec = parseSpec(target.data);
+        const stored = await this.documents.get(HARNESS_SNIPPET_KIND, request.snippet.scope, request.snippet.key, request.snippet.version);
+        const parsed = harnessPhaseSnippetSchema.safeParse(stored.data);
+        if (!parsed.success) throw new BadRequestException(`Snippet “${request.snippet.key}” is not a phase snippet`);
+        const result = insertHarnessSnippet(spec, parsed.data, {
+            ...(request.phaseId ? { phaseId: request.phaseId } : {}),
+            ...(request.name ? { name: request.name } : {}),
+            ...(request.before ? { before: request.before } : {}),
+        });
+        const written = request.save ? await this.documents.put(target.kind, target.scope, target.key, { ...result.spec }) : target;
+        const address = { kind: written.kind, scope: written.scope, key: written.key, version: written.version };
+        return {
+            document: address,
+            spec: result.spec,
+            phaseId: result.phaseId,
+            addedVariables: result.addedVariables,
+            warnings: result.warnings,
+            diff: diffHarnessSpecs(spec, result.spec),
+            lint: this.lintSpec(address, result.spec, { document: { ...request.document, version: written.version } }),
+            saved: Boolean(request.save),
+        };
+    }
+
+    // ------------------------------------------------------------------ cross-project scorecards
+
+    /** Rank harnesses across projects on success, cost, latency and health. */
+    async scorecards(scope?: string) {
+        const usage = await this.usage(scope);
+        const scopes = scope ? [scope] : [...new Set((await this.documents.list('harness')).map((document) => document.scope))];
+        const health = [];
+        for (const current of scopes) {
+            try {
+                const report = await this.health({ scope: current });
+                health.push(
+                    ...report.harnesses.map((entry) => ({
+                        project: current,
+                        harnessKey: entry.document.key,
+                        score: entry.health.score,
+                        grade: entry.health.grade,
+                        errors: entry.lint.errors,
+                        warnings: entry.lint.warnings,
+                    })),
+                );
+            } catch {
+                // A scope that cannot be read is left out; the scorecard still ranks what it has.
+            }
+        }
+        return buildHarnessScorecards(usage, health);
+    }
+
+    async scorecardsCsv(scope?: string): Promise<{ csv: string }> {
+        return { csv: harnessScorecardsCsv(await this.scorecards(scope)) };
     }
 }
