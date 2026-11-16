@@ -109,6 +109,7 @@ interface ExecutionProfile {
     toolAllowlist: string[];
     budgets: unknown;
     completionChecks: unknown;
+    capabilities?: unknown;
     refusal: { reasons: string[] } | null;
     warnings: string[];
     phases: Array<{ id: string; role: string; toolAllowlist: string[] }>;
@@ -131,6 +132,7 @@ function ProfilePreview({ profile }: { profile: ExecutionProfile }) {
                 </div>
             </div>
             <ResultBlock label="Budgets" value={profile.budgets} />
+            {profile.capabilities !== undefined ? <ResultBlock label="Resolved capabilities" value={profile.capabilities} /> : null}
             <ResultBlock label="Completion checks" value={profile.completionChecks} />
             {profile.phases.length ? (
                 <ul className="grid gap-1 text-xs">

@@ -1,9 +1,11 @@
 import {
     effectiveHarnessTools,
+    resolveHarnessCapabilities,
     type HarnessBudgets,
     type HarnessCompletionContract,
     type HarnessOutputContract,
     type HarnessPhase,
+    type HarnessResolvedCapabilities,
     type HarnessSpec,
     type HarnessStopCondition,
 } from './spec';
@@ -58,6 +60,8 @@ export interface CompiledHarness {
     /** Harness-wide total: phase budgets summed, with `maxSteps` capped by the spec's own cap when set. */
     budgets: HarnessBudgets;
     completionChecks: HarnessCompletionCheck[];
+    /** The capabilities the spec asks the run for, normalized. Absent groups stay `null`. */
+    capabilities: HarnessResolvedCapabilities;
     systemPrompt: string;
     preview: string;
 }
@@ -106,13 +110,45 @@ function completionChecks(completion: HarnessCompletionContract): HarnessComplet
     return checks;
 }
 
+/** The declared run capabilities, in plain lines. Empty when the spec asks for nothing extra. */
+function capabilityLines(capabilities: HarnessResolvedCapabilities): string[] {
+    const lines: string[] = [];
+    if (capabilities.mcp.length > 0) lines.push(`MCP servers: ${capabilities.mcp.join(', ')}`);
+    if (capabilities.skills.length > 0) lines.push(`Skills: ${capabilities.skills.join(', ')}`);
+    if (capabilities.knowledge) {
+        const { sources, query, maxChars } = capabilities.knowledge;
+        lines.push(
+            `Knowledge: ${query ? `query "${query}"` : 'the task as the query'} from ${
+                sources.length > 0 ? sources.join(', ') : 'every visible source'
+            }, at most ${maxChars} characters`,
+        );
+    }
+    if (capabilities.subagents) {
+        const { enabled, max, roles, budget } = capabilities.subagents;
+        const cap = enabled && max > 0 ? `at most ${max}` : 'none';
+        lines.push(
+            `Sub-agents: ${cap}${roles.length > 0 ? ` (roles: ${roles.join(', ')})` : ''}${
+                budget ? `, each ≤ ${budget.maxSteps || 'unlimited'} steps / ${budget.maxMinutes || 'unlimited'} minutes` : ''
+            }`,
+        );
+    }
+    if (capabilities.model) {
+        const { provider, model, temperature, reasoning } = capabilities.model;
+        const parts = [provider ? `provider ${provider}` : '', model ? `model ${model}` : '', temperature !== null ? `temperature ${temperature}` : '', reasoning ? `reasoning ${reasoning}` : ''].filter(Boolean);
+        if (parts.length > 0) lines.push(`Model: ${parts.join(', ')}`);
+    }
+    return lines;
+}
+
 function harnessPrompt(spec: HarnessSpec, phases: CompiledHarnessPhase[], checks: HarnessCompletionCheck[]): string {
+    const capabilities = capabilityLines(resolveHarnessCapabilities(spec));
     const lines = [
         `# Harness: ${spec.name} (${spec.id} v${spec.version})`,
         spec.description,
         '',
         '## Completion contract',
         bullets(checks.map((check) => check.label)),
+        ...(capabilities.length > 0 ? ['', '## Runtime capabilities', bullets(capabilities)] : []),
         '',
     ];
     for (const phase of phases) {
@@ -135,6 +171,8 @@ function preview(spec: HarnessSpec, phases: CompiledHarnessPhase[], values: Harn
         );
     }
     lines.push(`Completion: ${completionChecks(spec.completion).length} check(s)`);
+    const capabilities = capabilityLines(resolveHarnessCapabilities(spec));
+    if (capabilities.length > 0) lines.push(...capabilities);
     return lines.join('\n');
 }
 
@@ -196,6 +234,7 @@ export function compileHarness(spec: HarnessSpec, provided: Record<string, unkno
         toolAllowlist,
         budgets,
         completionChecks: checks,
+        capabilities: resolveHarnessCapabilities(spec),
         systemPrompt: harnessPrompt(spec, phases, checks),
         preview: preview(spec, phases, resolved.values),
     };

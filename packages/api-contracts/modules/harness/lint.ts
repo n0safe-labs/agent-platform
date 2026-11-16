@@ -1,4 +1,4 @@
-import { effectiveHarnessTools, type HarnessPhaseRole, type HarnessSpec } from './spec';
+import { effectiveHarnessTools, HARNESS_REASONING_LEVELS, resolveHarnessCapabilities, type HarnessPhaseRole, type HarnessResolvedCapabilities, type HarnessSpec } from './spec';
 import { promptVariableNames, resolveHarnessVariables } from './variables';
 
 export type HarnessLintCode =
@@ -9,6 +9,12 @@ export type HarnessLintCode =
     | 'missing_completion_contract'
     | 'unsafe_tool_grant'
     | 'unknown_tool'
+    | 'unknown_mcp_server'
+    | 'unknown_skill'
+    | 'unknown_knowledge_source'
+    | 'unknown_subagent_role'
+    | 'invalid_model'
+    | 'invalid_subagents'
     | 'missing_prompt'
     | 'budget_conflict'
     | 'unresolved_variable';
@@ -29,6 +35,16 @@ export interface HarnessLintOptions {
     readOnlyRoles?: readonly HarnessPhaseRole[];
     /** Tool names that mutate the workspace or the outside world. */
     writeTools?: readonly string[];
+    /** MCP server names the runtime can offer; unknown names are reported when this is supplied. */
+    knownMcpServers?: readonly string[];
+    /** Skill keys that resolve for this project; unknown keys are reported when this is supplied. */
+    knownSkills?: readonly string[];
+    /** Knowledge source names or ids the project can see. */
+    knownKnowledgeSources?: readonly string[];
+    /** Agent provider ids the runtime knows; an unknown routed provider is an error. */
+    knownProviders?: readonly string[];
+    /** Roles a sub-agent may take; unknown roles are reported when this is supplied. */
+    knownSubagentRoles?: readonly string[];
 }
 
 export interface HarnessLintResult {
@@ -36,6 +52,8 @@ export interface HarnessLintResult {
     issues: HarnessLintIssue[];
     errors: HarnessLintIssue[];
     warnings: HarnessLintIssue[];
+    /** The capabilities the spec resolves to, whether or not a runtime was supplied. */
+    capabilities: HarnessResolvedCapabilities;
 }
 
 const DEFAULT_READ_ONLY_ROLES: readonly HarnessPhaseRole[] = ['reviewer', 'verifier'];
@@ -105,6 +123,55 @@ export function lintHarness(spec: HarnessSpec, options: HarnessLintOptions = {})
             for (const tool of phase.tools.deny) {
                 if (!known.has(tool)) issue('unknown_tool', 'warning', `phase "${phase.id}" denies unknown tool "${tool}"`, phase.id);
             }
+        }
+    }
+
+    const capabilities = resolveHarnessCapabilities(spec);
+    if (options.knownMcpServers) {
+        const known = new Set(options.knownMcpServers);
+        for (const name of capabilities.mcp) {
+            if (!known.has(name)) issue('unknown_mcp_server', 'error', `harness names unknown MCP server "${name}"`);
+        }
+    }
+    if (options.knownSkills) {
+        const known = new Set(options.knownSkills);
+        for (const key of capabilities.skills) {
+            if (!known.has(key)) issue('unknown_skill', 'error', `harness names unknown skill "${key}"`);
+        }
+    }
+    if (capabilities.knowledge && options.knownKnowledgeSources) {
+        const known = new Set(options.knownKnowledgeSources);
+        for (const source of capabilities.knowledge.sources) {
+            if (!known.has(source)) issue('unknown_knowledge_source', 'error', `harness reads unknown knowledge source "${source}"`);
+        }
+    }
+    if (capabilities.subagents) {
+        if (capabilities.subagents.max > 50) {
+            issue('invalid_subagents', 'error', `sub-agent cap ${capabilities.subagents.max} is above 50`);
+        }
+        if (!capabilities.subagents.enabled && capabilities.subagents.max > 0) {
+            issue('invalid_subagents', 'warning', `sub-agents are disabled, so the cap of ${capabilities.subagents.max} is ignored`);
+        }
+        if (capabilities.subagents.enabled && capabilities.subagents.max === 0) {
+            issue('invalid_subagents', 'warning', 'sub-agents are enabled with a cap of 0: none may be spawned');
+        }
+        if (options.knownSubagentRoles) {
+            const known = new Set(options.knownSubagentRoles);
+            for (const role of capabilities.subagents.roles) {
+                if (!known.has(role)) issue('unknown_subagent_role', 'warning', `harness names unknown sub-agent role "${role}"`);
+            }
+        }
+    }
+    if (capabilities.model) {
+        const { provider, temperature, reasoning } = capabilities.model;
+        if (provider && options.knownProviders && !options.knownProviders.includes(provider)) {
+            issue('invalid_model', 'error', `harness routes to unknown provider "${provider}"`);
+        }
+        if (temperature !== null && (temperature < 0 || temperature > 2)) {
+            issue('invalid_model', 'error', `temperature ${temperature} is outside 0..2`);
+        }
+        if (reasoning !== null && !HARNESS_REASONING_LEVELS.includes(reasoning)) {
+            issue('invalid_model', 'error', `reasoning "${reasoning}" is not one of ${HARNESS_REASONING_LEVELS.join(', ')}`);
         }
     }
 
@@ -194,5 +261,5 @@ export function lintHarness(spec: HarnessSpec, options: HarnessLintOptions = {})
     }
 
     const errors = issues.filter((entry) => entry.severity === 'error');
-    return { ok: errors.length === 0, issues, errors, warnings: issues.filter((entry) => entry.severity === 'warning') };
+    return { ok: errors.length === 0, issues, errors, warnings: issues.filter((entry) => entry.severity === 'warning'), capabilities };
 }

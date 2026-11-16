@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { effectiveHarnessTools, type HarnessBudgets, type HarnessPhase, type HarnessSpec } from './spec';
+import { effectiveHarnessTools, resolveHarnessCapabilities, type HarnessBudgets, type HarnessPhase, type HarnessResolvedCapabilities, type HarnessSpec } from './spec';
 
 export const harnessSimulationEventSchema = z.object({
     kind: z.string().trim().min(1).max(64),
@@ -49,6 +49,8 @@ export interface HarnessSimulation {
     budgets: HarnessBudgets;
     approvals: HarnessApproval[];
     estimate: HarnessSimulationEstimate;
+    /** MCP, skills, knowledge, sub-agents and model the run would get. */
+    capabilities: HarnessResolvedCapabilities;
     diagnostics: string[];
 }
 
@@ -129,6 +131,7 @@ export function simulateHarness(
         budgets,
         approvals,
         estimate,
+        capabilities: resolveHarnessCapabilities(spec),
         diagnostics,
     };
 }

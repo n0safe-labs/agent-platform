@@ -35,6 +35,12 @@ const lintIssueSchema = z.object({
         'missing_completion_contract',
         'unsafe_tool_grant',
         'unknown_tool',
+        'unknown_mcp_server',
+        'unknown_skill',
+        'unknown_knowledge_source',
+        'unknown_subagent_role',
+        'invalid_model',
+        'invalid_subagents',
         'missing_prompt',
         'budget_conflict',
         'unresolved_variable',
@@ -51,12 +57,37 @@ const capabilityGapSchema = z.object({
     reason: z.string(),
 });
 
+const resolvedCapabilitiesSchema = z.object({
+    mcp: z.array(z.string()),
+    skills: z.array(z.string()),
+    knowledge: z
+        .object({ sources: z.array(z.string()), query: z.string(), maxChars: z.number() })
+        .nullable(),
+    subagents: z
+        .object({
+            enabled: z.boolean(),
+            max: z.number(),
+            roles: z.array(z.string()),
+            budget: z.object({ maxSteps: z.number(), maxMinutes: z.number() }).nullable(),
+        })
+        .nullable(),
+    model: z
+        .object({
+            provider: z.string().nullable(),
+            model: z.string().nullable(),
+            temperature: z.number().nullable(),
+            reasoning: z.enum(['low', 'medium', 'high']).nullable(),
+        })
+        .nullable(),
+});
+
 const lintReportSchema = z.object({
     document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
     ok: z.boolean(),
     issues: z.array(lintIssueSchema),
     errors: z.array(lintIssueSchema),
     warnings: z.array(lintIssueSchema),
+    resolvedCapabilities: resolvedCapabilitiesSchema,
     capabilities: z.object({
         required: z.array(z.string()),
         checked: z.boolean(),
@@ -95,6 +126,11 @@ export const harnessContract = oc.tag('Harness').prefix('/harness').router({
             z.object({
                 document: harnessDocumentRefSchema,
                 knownTools: z.array(z.string()).optional(),
+                knownMcpServers: z.array(z.string()).optional(),
+                knownSkills: z.array(z.string()).optional(),
+                knownKnowledgeSources: z.array(z.string()).optional(),
+                knownProviders: z.array(z.string()).optional(),
+                knownSubagentRoles: z.array(z.string()).optional(),
                 readOnlyRoles: z.array(z.enum(['planner', 'explorer', 'implementer', 'verifier', 'reviewer', 'publisher', 'custom'])).optional(),
                 writeTools: z.array(z.string()).optional(),
                 runtime: harnessRuntimeCapabilitySchema.optional(),

@@ -10,6 +10,7 @@ import { useDocumentActions, useDocuments, useDocumentVersions } from './documen
 import { DocumentGrid, EditorDialog, IssueList, JsonField, ResultBlock, VersionHistoryDialog } from './panels';
 import { compile, lint, parseHarness } from './specs';
 import { HarnessCloneButton, HarnessDiffPanel, HarnessSimulatePanel, HarnessTransfer, HarnessValidationPanel } from './harness-tools';
+import { HarnessCapabilitiesFields, harnessCapabilityDraft, harnessCapabilityFields } from './harness-capabilities';
 
 interface PhaseLine {
     id: string;
@@ -111,6 +112,7 @@ function CompiledView({ compiled }: { compiled: unknown }) {
                 <div className="flex flex-wrap gap-1">{allowlist.length ? allowlist.map((tool) => <Badge key={tool} variant="secondary">{tool}</Badge>) : <span className="text-xs text-muted-foreground">No restriction: the runtime&apos;s own tools apply.</span>}</div>
             </div>
             {budgets !== undefined ? <ResultBlock label="Budgets" value={budgets} /> : null}
+            {record?.capabilities !== undefined ? <ResultBlock label="Resolved capabilities" value={record.capabilities} /> : null}
             {phases.length ? (
                 <div className="grid gap-1">
                     <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Phases</p>
@@ -134,6 +136,9 @@ function HarnessSummary({ data, documentKey }: { data: Record<string, unknown>; 
     const phases = Array.isArray(data.phases) ? data.phases.length : 0;
     const allow = toolsOf(data, 'allow').split('\n').filter(Boolean);
     const capabilityList = names(data.requiredCapabilities);
+    const mcp = names(data.mcp);
+    const skills = names(data.skills);
+    const model = data.model && typeof data.model === 'object' ? (data.model as Record<string, unknown>) : null;
     return (
         <div className="grid gap-2">
             <p className="line-clamp-2">{str(data.description) || `Harness ${documentKey}`}</p>
@@ -141,6 +146,9 @@ function HarnessSummary({ data, documentKey }: { data: Record<string, unknown>; 
                 <Badge variant="secondary">{str(data.version, '1.0.0')}</Badge>
                 <Badge variant="secondary">{phases} phase{phases === 1 ? '' : 's'}</Badge>
                 <Badge variant="secondary">{allow.length} tool{allow.length === 1 ? '' : 's'}</Badge>
+                {mcp.length ? <Badge variant="outline">{mcp.length} MCP</Badge> : null}
+                {skills.length ? <Badge variant="outline">{skills.length} skill{skills.length === 1 ? '' : 's'}</Badge> : null}
+                {model ? <Badge variant="outline">model {str(model.model) || 'routed'}</Badge> : null}
                 {capabilityList.length ? <Badge variant="outline">{capabilityList.length} capabilities</Badge> : null}
             </div>
         </div>
@@ -161,6 +169,7 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
     const [allow, setAllow] = useState(() => toolsOf(data, 'allow'));
     const [deny, setDeny] = useState(() => toolsOf(data, 'deny'));
     const [requiredCapabilities, setRequiredCapabilities] = useState(() => names(data.requiredCapabilities).join('\n'));
+    const [capabilities, setCapabilities] = useState(() => harnessCapabilityDraft(data));
     const [variables, setVariables] = useState(() => variableText(data.variables));
     const [budgets, setBudgets] = useState(() => budgetsOf(data));
     const [criteria, setCriteria] = useState(() => names(completion.criteria).join('\n'));
@@ -193,6 +202,7 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
             verifyCommand: verifyCommand.trim(),
         },
         tools: { allow: linesOf(allow), deny: linesOf(deny) },
+        ...harnessCapabilityFields(capabilities),
         maxSteps: budgets.maxSteps,
         metadata,
     });
@@ -240,6 +250,7 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
             setAllow(toolsOf(value, 'allow'));
             setDeny(toolsOf(value, 'deny'));
             setRequiredCapabilities(names(value.requiredCapabilities).join('\n'));
+            setCapabilities(harnessCapabilityDraft(value));
             setVariables(variableText(value.variables));
             setBudgets(budgetsOf(value));
             setCriteria(names(valueCompletion.criteria).join('\n'));
@@ -314,7 +325,8 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
                         <Field label="Required capabilities" hint="One per line. A capability may be a tool:name, provider:name or a bare feature.">
                             <Textarea value={requiredCapabilities} rows={3} className="font-mono text-xs" spellCheck={false} onChange={(event) => setRequiredCapabilities(event.target.value)} />
                         </Field>
-                        <Field label="Completion" hint="A harness without a completion contract is not valid.">
+                        <HarnessCapabilitiesFields draft={capabilities} onChange={setCapabilities} />
+                        <Field label="Completion" hint="A harness without a completion contract is not valid."> 
                             <div className="grid gap-3">
                                 <Textarea value={criteria} rows={3} aria-label="Completion criteria" placeholder="Success criteria, one per line" className="font-mono text-xs" spellCheck={false} onChange={(event) => setCriteria(event.target.value)} />
                                 <Textarea value={requirePhases} rows={2} aria-label="Required phases" placeholder="Required phases, one per line" className="font-mono text-xs" spellCheck={false} onChange={(event) => setRequirePhases(event.target.value)} />

@@ -9,12 +9,16 @@ import type {
     HarnessLintIssue,
     HarnessOutputContract,
     HarnessPhaseRole,
+    HarnessResolvedCapabilities,
     HarnessRuntimeCapabilityInput,
     HarnessSpecDiff,
     HarnessStopCondition,
     HarnessVariableValues,
     MissingHarnessCapability,
 } from '@agent-platform/api-contracts';
+
+/** The provider/model a harness routes a run to. */
+export type HarnessModelCapability = NonNullable<HarnessResolvedCapabilities['model']>;
 
 /** Where a harness document lives. `kind` defaults to `harness`. */
 export interface HarnessDocumentRef {
@@ -137,6 +141,8 @@ export interface HarnessExecutionProfile {
     budgets: HarnessBudgets;
     completionChecks: HarnessCompletionCheck[];
     gates: HarnessPhaseGate[];
+    /** MCP, skills, knowledge, sub-agents and model the run is wired with. */
+    capabilities: HarnessResolvedCapabilities;
     modelRouting?: HarnessModelRouting;
     warnings: string[];
     missingCapabilities: HarnessCapabilityGap[];
@@ -163,6 +169,11 @@ export interface HarnessJobCompletionContract {
 export interface HarnessLintRequest {
     document: HarnessDocumentRef;
     knownTools?: string[];
+    knownMcpServers?: string[];
+    knownSkills?: string[];
+    knownKnowledgeSources?: string[];
+    knownProviders?: string[];
+    knownSubagentRoles?: string[];
     readOnlyRoles?: HarnessPhaseRole[];
     writeTools?: string[];
     runtime?: HarnessRuntimeCapabilityInput;
@@ -174,6 +185,8 @@ export interface HarnessLintReport {
     issues: HarnessLintIssue[];
     errors: HarnessLintIssue[];
     warnings: HarnessLintIssue[];
+    /** The capabilities the document resolves to (independent of the runtime negotiation below). */
+    resolvedCapabilities: HarnessResolvedCapabilities;
     capabilities: {
         required: string[];
         checked: boolean;

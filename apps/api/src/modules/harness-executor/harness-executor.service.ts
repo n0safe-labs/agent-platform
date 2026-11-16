@@ -7,6 +7,7 @@ import {
     harnessSpecSchema,
     lintHarness,
     mergeHarnessLayers,
+    resolveHarnessCapabilities,
     type HarnessCompileDiagnostic,
     type HarnessLayer,
     type HarnessLayerSpec,
@@ -32,6 +33,7 @@ import type {
     HarnessJobContext,
     HarnessLintReport,
     HarnessLintRequest,
+    HarnessModelCapability,
     HarnessModelRouting,
     HarnessPhaseModelRoutingInput,
 } from './harness-executor.types';
@@ -358,6 +360,10 @@ export class HarnessExecutorService {
         const ordering = orderPhases(merged.spec.phases, warnings);
         const compiled = compileHarness(merged.spec, request.variables ?? {});
         for (const diagnostic of compiled.diagnostics) warnings.push(diagnosticReason(diagnostic));
+        const capabilities = resolveHarnessCapabilities(merged.spec);
+        if (capabilities.subagents && !capabilities.subagents.enabled && capabilities.subagents.max > 0) {
+            warnings.push('sub-agents are disabled for this harness; no sub-agent will spawn');
+        }
 
         const gaps = negotiateCapabilities(merged.spec.requiredCapabilities, request.runtime, request.substitutes, warnings);
         const refusal = buildRefusal(compiled.diagnostics, gaps, request.requireCapabilities !== false);
@@ -409,11 +415,21 @@ export class HarnessExecutorService {
             budgets: compiled.budgets,
             completionChecks: compiled.completionChecks,
             gates: phases.map((phase) => phase.gate),
+            capabilities,
             modelRouting: routing ?? undefined,
             warnings,
             missingCapabilities: gaps,
             refusal,
         };
+    }
+
+    /**
+     * Just the routed provider/model of a stored harness. The worker needs it before it picks the provider plugin,
+     * so it cannot wait for the full profile (which itself needs the resolved provider).
+     */
+    async readModel(ref: HarnessDocumentRef): Promise<HarnessModelCapability | null> {
+        const document = await this.read(ref);
+        return resolveHarnessCapabilities(parseSpec(document.data)).model;
     }
 
     /** The final prompt for one job: the harness prompt plus the job's task and repository context. */
@@ -444,10 +460,16 @@ export class HarnessExecutorService {
         const document = await this.read(request.document);
         const spec = parseSpec(document.data);
         const knownTools = request.knownTools ?? (request.runtime?.tools?.length ? request.runtime.tools : undefined);
+        const knownProviders = request.knownProviders ?? (request.runtime?.providers?.length ? request.runtime.providers : undefined);
         const result = lintHarness(spec, {
             readOnlyRoles: request.readOnlyRoles,
             writeTools: request.writeTools,
             ...(knownTools ? { knownTools } : {}),
+            ...(knownProviders ? { knownProviders } : {}),
+            ...(request.knownMcpServers ? { knownMcpServers: request.knownMcpServers } : {}),
+            ...(request.knownSkills ? { knownSkills: request.knownSkills } : {}),
+            ...(request.knownKnowledgeSources ? { knownKnowledgeSources: request.knownKnowledgeSources } : {}),
+            ...(request.knownSubagentRoles ? { knownSubagentRoles: request.knownSubagentRoles } : {}),
         });
         const capabilities = {
             required: [...spec.requiredCapabilities],
@@ -466,6 +488,7 @@ export class HarnessExecutorService {
             issues: result.issues,
             errors: result.errors,
             warnings: result.warnings,
+            resolvedCapabilities: result.capabilities,
             capabilities,
         };
     }

@@ -38,6 +38,9 @@ export type HarnessStopKind = (typeof HARNESS_STOP_KINDS)[number];
 export const HARNESS_APPROVAL_KINDS = ['none', 'before', 'after'] as const;
 export type HarnessApprovalKind = (typeof HARNESS_APPROVAL_KINDS)[number];
 
+export const HARNESS_REASONING_LEVELS = ['low', 'medium', 'high'] as const;
+export type HarnessReasoningLevel = (typeof HARNESS_REASONING_LEVELS)[number];
+
 export const harnessVariableSchema = z.object({
     name: z
         .string()
@@ -109,6 +112,88 @@ export const harnessPhaseSchema = z.object({
 export type HarnessPhase = z.infer<typeof harnessPhaseSchema>;
 export type HarnessPhaseInput = z.input<typeof harnessPhaseSchema>;
 
+/** Knowledge the run should read before working: a bounded search over the project's knowledge sources. */
+export const harnessKnowledgeSchema = z.object({
+    /** Source names or ids; empty means every source the job can see. */
+    sources: z.array(z.string().trim().min(1).max(200)).default([]),
+    /** Empty means "use the task as the query". */
+    query: z.string().trim().max(500).default(''),
+    maxChars: z.number().int().positive().max(200_000).default(12_000),
+});
+export type HarnessKnowledge = z.infer<typeof harnessKnowledgeSchema>;
+export type HarnessKnowledgeInput = z.input<typeof harnessKnowledgeSchema>;
+
+export const harnessSubagentBudgetSchema = z.object({
+    /** 0 means no limit from the harness (the repository policy still applies). */
+    maxSteps: z.number().int().nonnegative().default(0),
+    maxMinutes: z.number().nonnegative().default(0),
+});
+export type HarnessSubagentBudget = z.infer<typeof harnessSubagentBudgetSchema>;
+export type HarnessSubagentBudgetInput = z.input<typeof harnessSubagentBudgetSchema>;
+
+export const harnessSubagentsSchema = z.object({
+    enabled: z.boolean().default(true),
+    /** Hard cap for this run. 0 means no sub-agent may be spawned. */
+    max: z.number().int().nonnegative().max(50).default(0),
+    /** Roles the sub-agents may take; empty means the runtime default. */
+    roles: z.array(z.string().trim().min(1).max(64)).default([]),
+    budget: harnessSubagentBudgetSchema.optional(),
+});
+export type HarnessSubagents = z.infer<typeof harnessSubagentsSchema>;
+export type HarnessSubagentsInput = z.input<typeof harnessSubagentsSchema>;
+
+/** The provider/model a run should use; every field is optional and absent fields keep the job's own settings. */
+export const harnessModelSchema = z.object({
+    provider: z.string().trim().min(1).max(64).optional(),
+    model: z.string().trim().min(1).max(200).optional(),
+    temperature: z.number().min(0).max(2).optional(),
+    reasoning: z.enum(HARNESS_REASONING_LEVELS).optional(),
+});
+export type HarnessModel = z.infer<typeof harnessModelSchema>;
+export type HarnessModelInput = z.input<typeof harnessModelSchema>;
+
+/** The normalized capabilities a spec asks the run for. Absent groups are `null`; empty lists mean "unrestricted". */
+export interface HarnessResolvedCapabilities {
+    /** MCP server names; empty means every enabled server. */
+    mcp: string[];
+    /** Skill keys to inject; empty means every effective project skill. */
+    skills: string[];
+    knowledge: { sources: string[]; query: string; maxChars: number } | null;
+    subagents: { enabled: boolean; max: number; roles: string[]; budget: { maxSteps: number; maxMinutes: number } | null } | null;
+    model: { provider: string | null; model: string | null; temperature: number | null; reasoning: HarnessReasoningLevel | null } | null;
+}
+
+const uniqueStrings = (values: readonly string[]): string[] => [...new Set(values)];
+
+/** Resolve the declared capabilities without touching a store, a model or a worker. */
+export function resolveHarnessCapabilities(spec: HarnessSpec): HarnessResolvedCapabilities {
+    return {
+        mcp: uniqueStrings(spec.mcp),
+        skills: uniqueStrings(spec.skills),
+        knowledge: spec.knowledge
+            ? { sources: uniqueStrings(spec.knowledge.sources), query: spec.knowledge.query, maxChars: spec.knowledge.maxChars }
+            : null,
+        subagents: spec.subagents
+            ? {
+                  enabled: spec.subagents.enabled,
+                  max: spec.subagents.max,
+                  roles: uniqueStrings(spec.subagents.roles),
+                  budget: spec.subagents.budget
+                      ? { maxSteps: spec.subagents.budget.maxSteps, maxMinutes: spec.subagents.budget.maxMinutes }
+                      : null,
+              }
+            : null,
+        model: spec.model
+            ? {
+                  provider: spec.model.provider ?? null,
+                  model: spec.model.model ?? null,
+                  temperature: spec.model.temperature ?? null,
+                  reasoning: spec.model.reasoning ?? null,
+              }
+            : null,
+    };
+}
+
 export const harnessCompletionContractSchema = z.object({
     /** Phase ids that must have run before the job counts as done. */
     requirePhases: z.array(z.string()).default([]),
@@ -135,6 +220,13 @@ export const harnessSpecSchema = z.object({
     phases: z.array(harnessPhaseSchema).default([]),
     completion: harnessCompletionContractSchema.default({ requirePhases: [], requireOutputs: [], criteria: [], verifyCommand: '' }),
     tools: harnessToolsSchema.default({ allow: [], deny: [] }),
+    /** MCP servers the run should get; empty means every enabled server. */
+    mcp: z.array(z.string().trim().min(1).max(120)).default([]),
+    /** Skill keys to inject into the prompt; empty means every effective project skill. */
+    skills: z.array(z.string().trim().min(1).max(120)).default([]),
+    knowledge: harnessKnowledgeSchema.optional(),
+    subagents: harnessSubagentsSchema.optional(),
+    model: harnessModelSchema.optional(),
     /** Harness-wide step cap. 0 means unlimited. */
     maxSteps: z.number().int().nonnegative().default(0),
     metadata: z.record(z.string(), z.unknown()).default({}),
@@ -160,6 +252,9 @@ export const harnessSpecPatchSchema = harnessSpecSchema.partial().extend({
     completion: harnessCompletionContractSchema.partial().optional(),
     variables: z.array(harnessVariablePatchSchema).optional(),
     phases: z.array(harnessPhasePatchSchema).optional(),
+    knowledge: harnessKnowledgeSchema.partial().optional(),
+    subagents: harnessSubagentsSchema.partial().extend({ budget: harnessSubagentBudgetSchema.partial().optional() }).optional(),
+    model: harnessModelSchema.partial().optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
 });
 export type HarnessSpecPatch = z.infer<typeof harnessSpecPatchSchema>;
@@ -193,6 +288,8 @@ function emptySpec(): HarnessSpec {
         phases: [],
         completion: { requirePhases: [], requireOutputs: [], criteria: [], verifyCommand: '' },
         tools: { allow: [], deny: [] },
+        mcp: [],
+        skills: [],
         maxSteps: 0,
         metadata: {},
     };
@@ -236,6 +333,64 @@ function mergeBudgets(
         provenance[`${prefix}.${field}`] = layer;
     }
     return next;
+}
+
+function mergeKnowledge(
+    base: HarnessKnowledge | undefined,
+    patch: { sources?: string[] | undefined; query?: string | undefined; maxChars?: number | undefined },
+    layer: HarnessLayer,
+    provenance: HarnessProvenance,
+): HarnessKnowledge {
+    const next: HarnessKnowledge = {
+        sources: union(base?.sources ?? [], patch.sources ?? []),
+        query: patch.query ?? base?.query ?? '',
+        maxChars: patch.maxChars ?? base?.maxChars ?? 12_000,
+    };
+    if (patch.sources) provenance['knowledge.sources'] = layer;
+    if (patch.query !== undefined) provenance['knowledge.query'] = layer;
+    if (patch.maxChars !== undefined) provenance['knowledge.maxChars'] = layer;
+    return harnessKnowledgeSchema.parse(next);
+}
+
+function mergeSubagents(
+    base: HarnessSubagents | undefined,
+    patch: { enabled?: boolean; max?: number; roles?: string[]; budget?: { maxSteps?: number; maxMinutes?: number } },
+    layer: HarnessLayer,
+    provenance: HarnessProvenance,
+): HarnessSubagents {
+    const next: HarnessSubagents = {
+        enabled: patch.enabled ?? base?.enabled ?? true,
+        max: patch.max ?? base?.max ?? 0,
+        roles: union(base?.roles ?? [], patch.roles ?? []),
+        ...(base?.budget || patch.budget
+            ? {
+                  budget: {
+                      maxSteps: patch.budget?.maxSteps ?? base?.budget?.maxSteps ?? 0,
+                      maxMinutes: patch.budget?.maxMinutes ?? base?.budget?.maxMinutes ?? 0,
+                  },
+              }
+            : {}),
+    };
+    for (const field of ['enabled', 'max', 'roles'] as const) {
+        if (patch[field] !== undefined) provenance[`subagents.${field}`] = layer;
+    }
+    for (const field of ['maxSteps', 'maxMinutes'] as const) {
+        if (patch.budget?.[field] !== undefined) provenance[`subagents.budget.${field}`] = layer;
+    }
+    return harnessSubagentsSchema.parse(next);
+}
+
+function mergeModel(
+    base: HarnessModel | undefined,
+    patch: Partial<HarnessModel>,
+    layer: HarnessLayer,
+    provenance: HarnessProvenance,
+): HarnessModel {
+    const next: HarnessModel = { ...base, ...patch };
+    for (const field of ['provider', 'model', 'temperature', 'reasoning'] as const) {
+        if (patch[field] !== undefined) provenance[`model.${field}`] = layer;
+    }
+    return harnessModelSchema.parse(next);
 }
 
 function mergePhase(
@@ -346,6 +501,28 @@ export function mergeHarnessLayers(layers: readonly HarnessLayerSpec[]): MergedH
 
         if (patch.tools !== undefined) {
             spec.tools = mergeTools(spec.tools, patch.tools, layer, provenance, 'tools');
+        }
+
+        if (patch.mcp !== undefined) {
+            spec.mcp = union(spec.mcp, patch.mcp);
+            for (const name of patch.mcp) provenance[`mcp.${name}`] = layer;
+        }
+
+        if (patch.skills !== undefined) {
+            spec.skills = union(spec.skills, patch.skills);
+            for (const key of patch.skills) provenance[`skills.${key}`] = layer;
+        }
+
+        if (patch.knowledge !== undefined) {
+            spec.knowledge = mergeKnowledge(spec.knowledge, patch.knowledge, layer, provenance);
+        }
+
+        if (patch.subagents !== undefined) {
+            spec.subagents = mergeSubagents(spec.subagents, patch.subagents, layer, provenance);
+        }
+
+        if (patch.model !== undefined) {
+            spec.model = mergeModel(spec.model, patch.model, layer, provenance);
         }
 
         if (patch.metadata !== undefined) {

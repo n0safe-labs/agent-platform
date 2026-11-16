@@ -46,6 +46,16 @@ import { PromptContextService } from '@/modules/extensions/prompt-context.servic
 import { SettingsService } from '@/modules/settings/settings.service';
 import { CostsService } from '@/modules/costs/costs.service';
 import { HarnessExecutorService } from '@/modules/harness-executor/harness-executor.service';
+import type { HarnessModelCapability } from '@/modules/harness-executor/harness-executor.types';
+import {
+    applyHarnessSubagents,
+    harnessEnvOverrides,
+    renderHarnessKnowledge,
+    selectHarnessMcp,
+    selectHarnessSkills,
+} from '@/modules/harness-executor/harness-executor.env';
+import { KnowledgeService } from '@/modules/knowledge/knowledge.service';
+import type { HarnessResolvedCapabilities } from '@agent-platform/api-contracts';
 import { SkillsService } from '@/modules/skills/skills.service';
 import { EvalsService } from '@/modules/evals/evals.service';
 import { NATIVE_TOOLS } from '@agent-platform/plugin-sdk';
@@ -182,6 +192,7 @@ export class AgentWorkerService {
         private readonly costs: CostsService,
         private readonly harnessExecutor: HarnessExecutorService,
         private readonly skills: SkillsService,
+        private readonly knowledge: KnowledgeService,
         @Inject(forwardRef(() => EvalsService)) private readonly evals: EvalsService,
     ) {}
 
@@ -292,7 +303,24 @@ export class AgentWorkerService {
         });
         // The installation hint belongs to the platform the config was made for: pass it only to that platform's code.
         const codeHint = job.codePlugin === job.sourcePlugin ? config?.useInstallationId : undefined;
-        const provider = job.agentProvider ?? config?.agentProvider ?? this.env.get('AGENT_PROVIDER');
+        // A Studio harness may route this run to another provider/model. Read just that field before the plugin is chosen;
+        // the full profile below reports a broken document.
+        let harnessModel: HarnessModelCapability | null = null;
+        if (config?.harnessDocument) {
+            for (const scope of [`${job.sourcePlugin}:${jobScope}`, 'global']) {
+                try {
+                    harnessModel = await this.harnessExecutor.readModel({
+                        scope,
+                        key: config.harnessDocument,
+                        ...(config.harnessDocumentVersion ? { version: config.harnessDocumentVersion } : {}),
+                    });
+                    break;
+                } catch {
+                    // Ignored here: the profile pass reports the reason and falls back to the job's own provider.
+                }
+            }
+        }
+        const provider = harnessModel?.provider ?? job.agentProvider ?? config?.agentProvider ?? this.env.get('AGENT_PROVIDER');
         const network = config?.networkName ?? this.env.get('AGENT_WORKER_NETWORK');
         const hostPort = this.env.get('AGENT_HOST_PORT');
         const containerName = `agent-platform-${job.id.replace(/-/g, '').slice(0, 12)}`;
@@ -316,7 +344,7 @@ export class AgentWorkerService {
             let launch;
             try {
                 const entry = await this.registry.agentProvider(providerId);
-                launch = await entry.plugin.prepare(entry.ctx, { jobId: job.id, repositoryFullName: job.repositoryFullName, model: job.agentModel });
+                launch = await entry.plugin.prepare(entry.ctx, { jobId: job.id, repositoryFullName: job.repositoryFullName, model: harnessModel?.model ?? job.agentModel });
             } catch (error) {
                 await this.fail(job.id, 'provider_unavailable', `AI provider "${provider}": ${sanitizeError(error)}`);
                 return;
@@ -360,6 +388,7 @@ export class AgentWorkerService {
             const native = launch.runtime === 'native-agent';
             let harnessPrompt = '';
             let harnessMaxSteps: number | null = null;
+            let harnessCapabilities: HarnessResolvedCapabilities | null = null;
             // How the run's tools are named and which it gets: the harness decides, the role can only narrow it.
             const toolEnv: Record<string, string> = {};
             // A review or a triage looks and reports: it is never given tools that change files, whatever the prompt says.
@@ -431,6 +460,8 @@ export class AgentWorkerService {
                         throw new Error(`Harness refused: ${reason}`);
                     }
                     harnessPrompt = profile.systemPrompt.slice(0, 20_000);
+                    harnessCapabilities = profile.capabilities;
+                    Object.assign(toolEnv, harnessEnvOverrides(profile.capabilities));
                     const allowed = profile.toolAllowlist.filter((name) => /^[a-z][a-z0-9_]*$/.test(name));
                     if (allowed.length) toolEnv.AGENT_TOOLS = allowed.join(',');
                     if (profile.budgets.maxSteps) harnessMaxSteps = profile.budgets.maxSteps;
@@ -447,6 +478,8 @@ export class AgentWorkerService {
                     throw error;
                 }
             }
+            // The harness may disable sub-agents or lower the repository's cap; it never raises it.
+            const spawnConfig = config ? applyHarnessSubagents(config, harnessCapabilities?.subagents ?? null) : null;
             // What a person or a rule granted this job (more web, steps, time, credentials, tools, a bigger worker).
             const granted = await this.capabilities.effective(job).catch(() => NO_GRANTS);
             // What the project's policy now narrows on top of the harness and the settings (tools, web, capabilities).
@@ -471,15 +504,44 @@ export class AgentWorkerService {
                     return null;
                 });
                 const usable = (resolution?.skills ?? []).filter((skill) => skill.surfaces.includes('job'));
-                const skillsPrompt = renderProjectSkills(usable);
+                const selected = selectHarnessSkills(harnessCapabilities?.skills ?? [], usable);
+                const skillsPrompt = renderProjectSkills(selected.skills);
                 if (skillsPrompt) harnessPrompt = `${harnessPrompt}${harnessPrompt ? '\n\n' : ''}${skillsPrompt}`;
-                if (usable.length) {
-                    await this.events.record(job.id, 'agent.skills', { message: `${usable.length} project skill${usable.length === 1 ? '' : 's'} in the prompt: ${usable.map((skill) => skill.key).join(', ')}` });
+                if (selected.skills.length) {
+                    await this.events.record(job.id, 'agent.skills', { message: `${selected.skills.length} project skill${selected.skills.length === 1 ? '' : 's'} in the prompt: ${selected.skills.map((skill) => skill.key).join(', ')}` });
                 }
-                if (resolution && (resolution.conflicts.length || resolution.missing.length)) {
+                const skillProblems = [
+                    ...(resolution?.conflicts.map((conflict) => conflict.message) ?? []),
+                    ...(resolution?.missing.map((key) => `missing ${key}`) ?? []),
+                    ...selected.missing.map((key) => `harness names missing skill ${key}`),
+                ];
+                if (skillProblems.length) {
                     await this.events.record(job.id, 'agent.skills_warning', {
                         level: 'warn',
-                        message: `Skills not fully resolved: ${[...resolution.conflicts.map((conflict) => conflict.message), ...resolution.missing.map((key) => `missing ${key}`)].join('; ')}`,
+                        message: `Skills not fully resolved: ${skillProblems.join('; ')}`,
+                    });
+                }
+                // The harness may ask for knowledge excerpts: a bounded search over the sources the job can see.
+                if (harnessCapabilities?.knowledge && toggles.knowledge) {
+                    const wanted = harnessCapabilities.knowledge;
+                    const query = (wanted.query || [job.issueTitle, context.issue?.title, job.prompt, job.triggerRequest].filter(Boolean).join('\n')).slice(0, 2_000);
+                    const scopes = this.knowledge.scopesFor(job);
+                    const sources = await Promise.all(wanted.sources.map((ref) => this.knowledge.findVisibleSource(scopes, ref).catch(() => null)));
+                    const missingSources = wanted.sources.filter((_, index) => !sources[index]);
+                    const sourceIds = sources.flatMap((source) => (source ? [source.id] : []));
+                    // Named sources that all resolved to nothing must not fall back to searching every source.
+                    const searchable = Boolean(query) && (wanted.sources.length === 0 || sourceIds.length > 0);
+                    const hits = searchable
+                        ? await this.knowledge.search({ scopes, query, limit: 8, ...(wanted.sources.length ? { sourceIds } : {}) }).catch(() => [])
+                        : [];
+                    const knowledgePrompt = renderHarnessKnowledge(hits, wanted.maxChars);
+                    if (knowledgePrompt) harnessPrompt = `${harnessPrompt}${harnessPrompt ? '\n\n' : ''}${knowledgePrompt}`;
+                    await this.events.record(job.id, 'agent.knowledge', {
+                        message: hits.length
+                            ? `${hits.length} knowledge excerpt${hits.length === 1 ? '' : 's'} in the prompt${missingSources.length ? `; missing sources: ${missingSources.join(', ')}` : ''}`
+                            : `No knowledge excerpt matched${missingSources.length ? ` (missing sources: ${missingSources.join(', ')})` : ''}`,
+                        level: missingSources.length ? 'warn' : 'info',
+                        payload: { sources: wanted.sources, missingSources, hits: hits.length, maxChars: wanted.maxChars },
                     });
                 }
             }
@@ -539,7 +601,7 @@ export class AgentWorkerService {
                 const headers = projectMcp[name]?.headers ?? {};
                 return Object.fromEntries(Object.entries(headers).filter(([key, value]) => /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(key) && !/[\r\n]/.test(value)));
             };
-            const mcpServers = native
+            const availableMcp = native
                 ? [
                       { ...this.platformMcp.serverFor(job) },
                       ...(await this.mcp.enabledForWorkers().catch(() => [])),
@@ -554,6 +616,16 @@ export class AgentWorkerService {
                           return headers && Object.keys(headers).length ? { ...server, headers } : server;
                       })
                 : [];
+            // A harness that names servers gets only those (and the platform's own); the missing ones are on the job.
+            const mcpSelection = selectHarnessMcp(harnessCapabilities?.mcp ?? [], availableMcp, ['platform']);
+            const mcpServers = mcpSelection.servers;
+            if (mcpSelection.missing.length) {
+                await this.events.record(job.id, 'agent.mcp_warning', {
+                    level: 'warn',
+                    message: `The harness names MCP servers this run cannot use: ${mcpSelection.missing.join(', ')} (off, blocked or unknown)`,
+                    payload: { missing: mcpSelection.missing },
+                });
+            }
 
             // Continuing from a checkpoint: the conversation comes back, never the files.
             const resume = native ? await this.resumePayload(job) : null;
@@ -778,10 +850,10 @@ export class AgentWorkerService {
                     capabilities: native ? { secrets: await this.capabilities.requestableSecrets(), webOff: webMode === 'off', granted: { hosts: granted.hosts, steps: granted.steps, minutes: granted.minutes, secrets: granted.secrets, approvals: granted.approvals } } : null,
                     testing: testing && toggles.environments ? { environments: renderEnvironments(testEnvironments), focus: reviewOptions.focus, chosen: reviewOptions.environment, context: environmentContext } : null,
                     spawn:
-                        config?.createSubAgents && config.createIssues
+                        spawnConfig?.createSubAgents && spawnConfig.createIssues
                             ? {
-                                  max: config.maxSubAgents,
-                                  repositories: [jobScope, ...(config.scopeRepositories ?? []), ...grants.filter((g) => g.codePlugin === job.codePlugin).map((g) => g.repository)],
+                                  max: spawnConfig.maxSubAgents,
+                                  repositories: [jobScope, ...(spawnConfig.scopeRepositories ?? []), ...grants.filter((g) => g.codePlugin === job.codePlugin).map((g) => g.repository)],
                                   linked: (await this.links.reachable({ sourcePlugin: job.sourcePlugin, scope: jobScope, role: job.role, kind: job.targetType }, 'sub-issues').catch(() => []))
                                       .filter((target) => target.platform !== job.sourcePlugin)
                                       .slice(0, 30)
@@ -1029,7 +1101,7 @@ export class AgentWorkerService {
             }
 
             // The agent can only ASK for issues/sub-agents; the controller validates and performs them.
-            const spawn = await this.spawner.process(fresh, config ?? null, result.summary ?? null);
+            const spawn = await this.spawner.process(fresh, spawnConfig, result.summary ?? null);
             if (publication.error) {
                 await this.fail(job.id, publication.errorKind ?? 'publication_failure', publication.error);
                 await this.publication.notifyFailure(fresh, config?.useInstallationId ?? null, publication.error);

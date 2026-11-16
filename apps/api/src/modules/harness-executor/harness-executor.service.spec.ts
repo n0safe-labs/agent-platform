@@ -316,6 +316,39 @@ describe('HarnessExecutorService', () => {
         expect(profile.warnings).toContain('model routing names unknown phase "ghost"');
     });
 
+    it('exposes the five run capabilities and can read just the routed model', async () => {
+        const fake = new FakeDocumentsService();
+        seedBuild(fake, {
+            mcp: ['github'],
+            skills: ['release-notes'],
+            knowledge: { sources: ['Team knowledge'], query: 'deploy', maxChars: 3000 },
+            subagents: { enabled: true, max: 2, roles: ['issue_solver'] },
+            model: { provider: 'anthropic', model: 'claude', reasoning: 'high' },
+        });
+        const service = serviceFor(fake);
+
+        const profile = await service.buildProfile({ document: { scope: 'global', key: 'build' }, variables: { task: 'x' } });
+
+        expect(profile.capabilities).toEqual({
+            mcp: ['github'],
+            skills: ['release-notes'],
+            knowledge: { sources: ['Team knowledge'], query: 'deploy', maxChars: 3000 },
+            subagents: { enabled: true, max: 2, roles: ['issue_solver'], budget: null },
+            model: { provider: 'anthropic', model: 'claude', temperature: null, reasoning: 'high' },
+        });
+        expect(profile.systemPrompt).toContain('MCP servers: github');
+        await expect(service.readModel({ scope: 'global', key: 'build' })).resolves.toEqual({
+            provider: 'anthropic',
+            model: 'claude',
+            temperature: null,
+            reasoning: 'high',
+        });
+
+        const report = await service.lint({ document: { scope: 'global', key: 'build' }, knownProviders: ['9router'] });
+        expect(report.resolvedCapabilities.mcp).toEqual(['github']);
+        expect(report.errors.some((issue) => issue.code === 'invalid_model')).toBe(true);
+    });
+
     it('wraps the prompt for a job and splits the completion contract', async () => {
         const fake = new FakeDocumentsService();
         seedBuild(fake);
