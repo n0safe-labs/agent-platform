@@ -50,6 +50,7 @@ import type { HarnessModelCapability } from '@/modules/harness-executor/harness-
 import {
     applyHarnessSubagents,
     harnessEnvOverrides,
+    harnessPolicyEnv,
     renderHarnessKnowledge,
     selectHarnessMcp,
     selectHarnessSkills,
@@ -432,6 +433,7 @@ export class AgentWorkerService {
                             profile = await this.harnessExecutor.buildProfile({
                                 document: { scope, key: config.harnessDocument, ...(config.harnessDocumentVersion ? { version: config.harnessDocumentVersion } : {}) },
                                 jobId: job.id,
+                                canary: {},
                                 variables: {
                                     repository: job.repositoryFullName,
                                     issue: `${job.sourceScope ?? job.repositoryFullName}#${job.issueNumber}`,
@@ -462,6 +464,15 @@ export class AgentWorkerService {
                     harnessPrompt = profile.systemPrompt.slice(0, 20_000);
                     harnessCapabilities = profile.capabilities;
                     Object.assign(toolEnv, harnessEnvOverrides(profile.capabilities));
+    const hooksAllowed = (this.env.get as (key: string) => string | undefined)('AGENT_HARNESS_HOOKS_ALLOW') === '1';
+                    Object.assign(toolEnv, harnessPolicyEnv(profile, { hooksAllowed }));
+                    if (profile.canary?.fallbackReason) {
+                        await this.events.record(job.id, 'agent.harness_canary_fallback', {
+                            level: 'warn',
+                            message: `Canary harness fell back to the control document: ${profile.canary.fallbackReason}`,
+                            payload: { lane: profile.canary.lane, bucket: profile.canary.bucket, percentage: profile.canary.percentage },
+                        });
+                    }
                     const allowed = profile.toolAllowlist.filter((name) => /^[a-z][a-z0-9_]*$/.test(name));
                     if (allowed.length) toolEnv.AGENT_TOOLS = allowed.join(',');
                     if (profile.budgets.maxSteps) harnessMaxSteps = profile.budgets.maxSteps;
@@ -469,8 +480,8 @@ export class AgentWorkerService {
                     const checks = contract.checks.map((check) => `- ${check.kind}: ${check.value}`).join('\n');
                     if (checks) harnessPrompt += `\n\n## Completion contract\n${checks}`;
                     await this.events.record(job.id, 'agent.harness', {
-                        message: `Studio harness “${config.harnessDocument}” v${profile.document.version}${profile.ab ? ` (variant ${profile.variant})` : ''}`,
-                        payload: { document: profile.document, variant: profile.variant, warnings: profile.warnings },
+                        message: `Studio harness “${config.harnessDocument}” v${profile.document.version}${profile.ab ? ` (variant ${profile.variant})` : ''}${profile.canary ? ` (${profile.canary.lane} lane)` : ''}`,
+                        payload: { document: profile.document, variant: profile.variant, canary: profile.canary, warnings: profile.warnings },
                     });
                 } catch (error) {
                     this.logger.warn(`Could not compile the Studio harness: ${sanitizeError(error)}`);

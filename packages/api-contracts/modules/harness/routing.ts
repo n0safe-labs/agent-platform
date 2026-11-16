@@ -40,3 +40,20 @@ export function routeHarness(spec: HarnessSpec, subject: string): HarnessAbVaria
     const percentage = typeof raw === 'number' && Number.isFinite(raw) ? raw : 50;
     return routeHarnessAb(subject, percentage);
 }
+
+export type HarnessCanaryLane = 'control' | 'canary';
+
+export interface HarnessCanaryAssignment {
+    jobId: string;
+    percentage: number;
+    bucket: number;
+    lane: HarnessCanaryLane;
+}
+
+/** Deterministic canary lane: the same job id always lands in the same lane, retries included. */
+export function assignHarnessCanary(jobId: string, percentage: number): HarnessCanaryAssignment {
+    const share = Number.isFinite(percentage) ? Math.min(100, Math.max(0, percentage)) : 0;
+    const bucket = harnessAbBucket(jobId);
+    return { jobId, percentage: share, bucket, lane: bucket < share ? 'canary' : 'control' };
+}
+

@@ -69,10 +69,19 @@ export const harnessBudgetsSchema = z.object({
 export type HarnessBudgets = z.infer<typeof harnessBudgetsSchema>;
 export type HarnessBudgetsInput = z.input<typeof harnessBudgetsSchema>;
 
+/** One tool-level approval rule. `tool` is a glob (`*`, `write_*`); the strongest matching mode wins. */
+export const harnessApprovalRuleSchema = z.object({
+    tool: z.string().trim().min(1).max(120),
+    mode: z.enum(HARNESS_APPROVAL_KINDS).default('before'),
+});
+export type HarnessApprovalRule = z.infer<typeof harnessApprovalRuleSchema>;
+
 export const harnessToolsSchema = z.object({
     /** Empty means "no restriction from this layer" (the runtime's own tool set applies). */
     allow: z.array(z.string()).default([]),
     deny: z.array(z.string()).default([]),
+    /** Per-tool approval, applied before the capability request and shown in the Studio. */
+    approval: z.array(harnessApprovalRuleSchema).default([]),
 });
 export type HarnessTools = z.infer<typeof harnessToolsSchema>;
 
@@ -92,6 +101,16 @@ export const harnessStopConditionSchema = z.object({
 });
 export type HarnessStopCondition = z.infer<typeof harnessStopConditionSchema>;
 
+/** The provider/model a run should use; every field is optional and absent fields keep the job's own settings. */
+export const harnessModelSchema = z.object({
+    provider: z.string().trim().min(1).max(64).optional(),
+    model: z.string().trim().min(1).max(200).optional(),
+    temperature: z.number().min(0).max(2).optional(),
+    reasoning: z.enum(HARNESS_REASONING_LEVELS).optional(),
+});
+export type HarnessModel = z.infer<typeof harnessModelSchema>;
+export type HarnessModelInput = z.input<typeof harnessModelSchema>;
+
 export const harnessPhaseSchema = z.object({
     id: z.string().trim().min(1).max(64),
     name: z.string().trim().min(1).max(120),
@@ -102,12 +121,14 @@ export const harnessPhaseSchema = z.object({
     triggers: z.array(z.string().trim().min(1)).default([]),
     /** Phase ids that must run first. Used for reachability and simulation ordering. */
     requires: z.array(z.string()).default([]),
-    tools: harnessToolsSchema.default({ allow: [], deny: [] }),
+    tools: harnessToolsSchema.default({ allow: [], deny: [], approval: [] }),
     budgets: harnessBudgetsSchema.default({ maxSteps: 0, maxMinutes: 0, maxTokens: 0, maxCostUsd: 0 }),
     outputContract: harnessOutputContractSchema.default({ format: 'text', fields: [], schema: '' }),
     stopConditions: z.array(harnessStopConditionSchema).default([]),
     /** A person must approve before or after this phase. */
     approval: z.enum(HARNESS_APPROVAL_KINDS).default('none'),
+    /** Phase-level model routing; absent fields keep the harness/job setting. */
+    model: harnessModelSchema.optional(),
 });
 export type HarnessPhase = z.infer<typeof harnessPhaseSchema>;
 export type HarnessPhaseInput = z.input<typeof harnessPhaseSchema>;
@@ -143,15 +164,6 @@ export type HarnessSubagents = z.infer<typeof harnessSubagentsSchema>;
 export type HarnessSubagentsInput = z.input<typeof harnessSubagentsSchema>;
 
 /** The provider/model a run should use; every field is optional and absent fields keep the job's own settings. */
-export const harnessModelSchema = z.object({
-    provider: z.string().trim().min(1).max(64).optional(),
-    model: z.string().trim().min(1).max(200).optional(),
-    temperature: z.number().min(0).max(2).optional(),
-    reasoning: z.enum(HARNESS_REASONING_LEVELS).optional(),
-});
-export type HarnessModel = z.infer<typeof harnessModelSchema>;
-export type HarnessModelInput = z.input<typeof harnessModelSchema>;
-
 /** The normalized capabilities a spec asks the run for. Absent groups are `null`; empty lists mean "unrestricted". */
 export interface HarnessResolvedCapabilities {
     /** MCP server names; empty means every enabled server. */
@@ -206,6 +218,32 @@ export const harnessCompletionContractSchema = z.object({
 });
 export type HarnessCompletionContract = z.infer<typeof harnessCompletionContractSchema>;
 
+export const HARNESS_HOOK_EVENTS = ['before_tool', 'after_tool'] as const;
+export type HarnessHookEvent = (typeof HARNESS_HOOK_EVENTS)[number];
+
+/** A command the harness runs around matching tools in the worker sandbox. Opt-in on the worker. */
+export const harnessHookSchema = z.object({
+    id: z.string().trim().min(1).max(64).default('hook'),
+    event: z.enum(HARNESS_HOOK_EVENTS).default('after_tool'),
+    /** Tool globs the hook applies to; empty means every tool. */
+    tools: z.array(z.string().trim().min(1).max(120)).default([]),
+    command: z.string().trim().min(1).max(500),
+    timeoutMs: z.number().int().min(100).max(120_000).default(30_000),
+    enabled: z.boolean().default(true),
+});
+export type HarnessHook = z.infer<typeof harnessHookSchema>;
+
+export const HARNESS_ENVIRONMENT_KINDS = ['postgres', 'redis', 'browser', 'custom'] as const;
+export type HarnessEnvironmentKind = (typeof HARNESS_ENVIRONMENT_KINDS)[number];
+
+/** A named service the harness needs from the project's existing environments. */
+export const harnessEnvironmentDependencySchema = z.object({
+    name: z.string().trim().min(1).max(120),
+    kind: z.enum(HARNESS_ENVIRONMENT_KINDS).default('custom'),
+    required: z.boolean().default(true),
+});
+export type HarnessEnvironmentDependency = z.infer<typeof harnessEnvironmentDependencySchema>;
+
 export const harnessSpecSchema = z.object({
     id: z.string().trim().min(1).max(120),
     name: z.string().trim().min(1).max(200),
@@ -219,7 +257,7 @@ export const harnessSpecSchema = z.object({
     variables: z.array(harnessVariableSchema).default([]),
     phases: z.array(harnessPhaseSchema).default([]),
     completion: harnessCompletionContractSchema.default({ requirePhases: [], requireOutputs: [], criteria: [], verifyCommand: '' }),
-    tools: harnessToolsSchema.default({ allow: [], deny: [] }),
+    tools: harnessToolsSchema.default({ allow: [], deny: [], approval: [] }),
     /** MCP servers the run should get; empty means every enabled server. */
     mcp: z.array(z.string().trim().min(1).max(120)).default([]),
     /** Skill keys to inject into the prompt; empty means every effective project skill. */
@@ -227,6 +265,10 @@ export const harnessSpecSchema = z.object({
     knowledge: harnessKnowledgeSchema.optional(),
     subagents: harnessSubagentsSchema.optional(),
     model: harnessModelSchema.optional(),
+    /** Pre/post tool commands, opt-in on the worker. */
+    hooks: z.array(harnessHookSchema).default([]),
+    /** Named services the run needs; the executor attaches them or refuses before the job starts. */
+    environments: z.array(harnessEnvironmentDependencySchema).default([]),
     /** Harness-wide step cap. 0 means unlimited. */
     maxSteps: z.number().int().nonnegative().default(0),
     metadata: z.record(z.string(), z.unknown()).default({}),
@@ -287,9 +329,11 @@ function emptySpec(): HarnessSpec {
         variables: [],
         phases: [],
         completion: { requirePhases: [], requireOutputs: [], criteria: [], verifyCommand: '' },
-        tools: { allow: [], deny: [] },
+        tools: { allow: [], deny: [], approval: [] },
         mcp: [],
         skills: [],
+        hooks: [],
+        environments: [],
         maxSteps: 0,
         metadata: {},
     };
@@ -303,14 +347,20 @@ function union(into: string[], add: readonly string[]): string[] {
 
 function mergeTools(
     base: HarnessTools,
-    patch: { allow?: string[] | undefined; deny?: string[] | undefined },
+    patch: { allow?: string[] | undefined; deny?: string[] | undefined; approval?: HarnessApprovalRule[] | undefined },
     layer: HarnessLayer,
     provenance: HarnessProvenance,
     prefix: string,
 ): HarnessTools {
+    const rules = new Map(base.approval.map((rule) => [rule.tool, rule]));
+    for (const rule of patch.approval ?? []) {
+        rules.set(rule.tool, rule);
+        provenance[`${prefix}.approval.${rule.tool}`] = layer;
+    }
     const next: HarnessTools = {
         allow: union(base.allow, patch.allow ?? []),
         deny: union(base.deny, patch.deny ?? []),
+        approval: [...rules.values()],
     };
     for (const tool of patch.allow ?? []) provenance[`${prefix}.allow.${tool}`] = layer;
     for (const tool of patch.deny ?? []) provenance[`${prefix}.deny.${tool}`] = layer;
@@ -409,7 +459,7 @@ function mergePhase(
             prompt: '',
             triggers: [],
             requires: [],
-            tools: { allow: [], deny: [] },
+            tools: { allow: [], deny: [], approval: [] },
             budgets: { ...EMPTY_BUDGETS },
             outputContract: { format: 'text', fields: [], schema: '' },
             stopConditions: [],
@@ -439,6 +489,12 @@ function mergePhase(
     if (patch.approval !== undefined) {
         next.approval = patch.approval;
         provenance[`${prefix}.approval`] = layer;
+    }
+    if (patch.model !== undefined) {
+        next.model = { ...next.model, ...patch.model };
+        for (const field of ['provider', 'model', 'temperature', 'reasoning'] as const) {
+            if (patch.model[field] !== undefined) provenance[`${prefix}.model.${field}`] = layer;
+        }
     }
     if (patch.tools !== undefined) {
         next.tools = mergeTools(next.tools, patch.tools, layer, provenance, `${prefix}.tools`);
@@ -523,6 +579,24 @@ export function mergeHarnessLayers(layers: readonly HarnessLayerSpec[]): MergedH
 
         if (patch.model !== undefined) {
             spec.model = mergeModel(spec.model, patch.model, layer, provenance);
+        }
+
+        if (patch.hooks !== undefined) {
+            const hooks = new Map(spec.hooks.map((hook) => [hook.id, hook]));
+            for (const hook of patch.hooks) {
+                hooks.set(hook.id, hook);
+                provenance[`hooks.${hook.id}`] = layer;
+            }
+            spec.hooks = [...hooks.values()];
+        }
+
+        if (patch.environments !== undefined) {
+            const environments = new Map(spec.environments.map((dependency) => [dependency.name, dependency]));
+            for (const dependency of patch.environments) {
+                environments.set(dependency.name, dependency);
+                provenance[`environments.${dependency.name}`] = layer;
+            }
+            spec.environments = [...environments.values()];
         }
 
         if (patch.metadata !== undefined) {

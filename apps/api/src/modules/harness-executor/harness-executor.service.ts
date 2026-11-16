@@ -1,17 +1,23 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import {
     assignHarnessAb,
+    assignHarnessCanary,
     checkHarnessCapabilities,
     compileHarness,
     diffHarnessSpecs,
+    harnessApprovalMatrix,
     harnessSpecSchema,
+    importHarnessConfig,
     lintHarness,
     mergeHarnessLayers,
+    resolveEnvironmentDependencies,
     resolveHarnessCapabilities,
+    runHarnessSampleSuite,
     type HarnessCompileDiagnostic,
     type HarnessLayer,
     type HarnessLayerSpec,
     type HarnessPhase,
+    type HarnessRecordedSample,
     type HarnessRuntimeCapabilityInput,
     type HarnessSpec,
     type HarnessSpecDiff,
@@ -22,6 +28,9 @@ import type {
     HarnessCapabilityGap,
     HarnessCapabilityKind,
     HarnessCloneRequest,
+    HarnessConformanceReport,
+    HarnessConformanceRequest,
+    HarnessConfigImportRequest,
     HarnessDiffReport,
     HarnessDocumentRef,
     HarnessExecutionPhase,
@@ -48,6 +57,9 @@ const abMetadataSchema = z.object({
     abPercentage: z.number().optional(),
     abKey: z.string().trim().min(1).optional(),
     abVersion: z.number().int().positive().optional(),
+    canaryPercentage: z.number().optional(),
+    canaryKey: z.string().trim().min(1).optional(),
+    canaryVersion: z.number().int().positive().optional(),
 });
 
 /** Close-enough capabilities worth offering when the runtime lacks the declared one. */
@@ -229,6 +241,24 @@ function phaseModel(routing: HarnessModelRouting | null, phase: { id: string; ro
     return routing.byPhase[phase.id] ?? routing.byRole[phase.role] ?? routing.default;
 }
 
+/** Phase-level provider/model wins over the harness routing and the job default; unset fields stay unset. */
+function phaseModelConfig(
+    phase: HarnessPhase,
+    routing: HarnessModelRouting | null,
+    capabilities: HarnessExecutionProfile['capabilities'],
+): HarnessModelCapability | null {
+    const routed = phaseModel(routing, phase);
+    const base = capabilities.model;
+    const merged = {
+        provider: phase.model?.provider ?? base?.provider ?? null,
+        model: phase.model?.model ?? routed ?? base?.model ?? null,
+        temperature: phase.model?.temperature ?? base?.temperature ?? null,
+        reasoning: phase.model?.reasoning ?? base?.reasoning ?? null,
+    };
+    if (!merged.provider && !merged.model && merged.temperature === null && !merged.reasoning) return null;
+    return merged;
+}
+
 function diagnosticReason(diagnostic: HarnessCompileDiagnostic): string {
     if (diagnostic.phaseId) {
         return `phase "${diagnostic.phaseId}": ${diagnostic.kind} "${diagnostic.name}": ${diagnostic.reason}`;
@@ -320,6 +350,24 @@ export class HarnessExecutorService {
     constructor(private readonly documents: DocumentsService) {}
 
     async buildProfile(request: HarnessExecutorRequest): Promise<HarnessExecutionProfile> {
+        const control = await this.buildProfileInternal({ ...request, canary: undefined });
+        if (!request.canary || !request.jobId) return control;
+
+        const config = await this.canaryConfigFor(request);
+        const assignment = assignHarnessCanary(request.jobId, config.percentage);
+        if (assignment.lane === 'control' || !config.document) return { ...control, canary: assignment };
+
+        try {
+            const canary = await this.buildProfileInternal({ ...request, canary: undefined, document: config.document, ab: { percentage: 0 } });
+            if (!canary.refusal) return { ...canary, canary: assignment };
+            const reason = canary.refusal.reasons.join('; ') || 'the canary harness cannot run here';
+            return { ...control, canary: { ...assignment, fallbackReason: reason } };
+        } catch (error) {
+            return { ...control, canary: { ...assignment, fallbackReason: errorMessage(error) } };
+        }
+    }
+
+    private async buildProfileInternal(request: HarnessExecutorRequest): Promise<HarnessExecutionProfile> {
         const warnings: string[] = [];
         const variantA = await this.read(request.document);
         const abConfig = this.abConfigFor(request, variantA, warnings);
@@ -366,16 +414,38 @@ export class HarnessExecutorService {
         }
 
         const gaps = negotiateCapabilities(merged.spec.requiredCapabilities, request.runtime, request.substitutes, warnings);
-        const refusal = buildRefusal(compiled.diagnostics, gaps, request.requireCapabilities !== false);
+        const environmentResolution =
+            merged.spec.environments.length > 0
+                ? request.environmentServices
+                    ? resolveEnvironmentDependencies(merged.spec.environments, request.environmentServices)
+                    : { attach: [], start: [], missing: [], skipped: merged.spec.environments, refused: false, reasons: [] }
+                : null;
+        if (environmentResolution && !request.environmentServices) {
+            warnings.push('the harness requests environment services but none were supplied; they were not negotiated');
+        }
+        let refusal = buildRefusal(compiled.diagnostics, gaps, request.requireCapabilities !== false);
+        if (environmentResolution?.refused) {
+            const reasons = [...(refusal?.reasons ?? []), ...environmentResolution.reasons];
+            refusal = {
+                reasons,
+                missingVariables: refusal?.missingVariables ?? [],
+                invalidVariables: refusal?.invalidVariables ?? [],
+                unresolvedPlaceholders: refusal?.unresolvedPlaceholders ?? [],
+                missingCapabilities: refusal?.missingCapabilities ?? [],
+            };
+        }
         const routing = resolveModelRouting(metadataOf(selected.data), request.models, warnings);
         if (routing) {
             for (const id of Object.keys(routing.byPhase)) {
                 if (!compiled.phases.some((phase) => phase.id === id)) warnings.push(`model routing names unknown phase "${id}"`);
             }
         }
+        const approvals = harnessApprovalMatrix(merged.spec);
 
         const phases: HarnessExecutionPhase[] = compiled.phases.map((phase) => {
             const gate = ordering.gates.get(phase.id) ?? { order: Number.MAX_SAFE_INTEGER, unknownRequires: [] };
+            const source = merged.spec.phases.find((entry) => entry.id === phase.id);
+            const modelConfig = source ? phaseModelConfig(source, routing, capabilities) : null;
             return {
                 id: phase.id,
                 name: phase.name,
@@ -388,7 +458,9 @@ export class HarnessExecutorService {
                 outputContract: phase.outputContract,
                 stopConditions: phase.stopConditions,
                 approval: phase.approval,
-                model: phaseModel(routing, phase),
+                model: modelConfig?.model ?? phaseModel(routing, phase),
+                modelConfig,
+                approvals,
                 gate: {
                     phaseId: phase.id,
                     order: gate.order,
@@ -407,6 +479,10 @@ export class HarnessExecutorService {
             document: { kind: selected.kind, scope: selected.scope, key: selected.key, version: selected.version },
             ab,
             variant,
+            canary: null,
+            hooks: merged.spec.hooks,
+            environments: environmentResolution,
+            approvals,
             layers: merged.layers,
             variables: compiled.variables,
             systemPrompt: compiled.systemPrompt,
@@ -548,8 +624,65 @@ export class HarnessExecutorService {
         };
     }
 
+    /** Replay recorded task samples against a stored harness, offline. No job, model or worker is touched. */
+    async runConformance(request: HarnessConformanceRequest): Promise<HarnessConformanceReport> {
+        const document = await this.read(request.document);
+        const spec = parseSpec(document.data);
+        const samples: HarnessRecordedSample[] = [...(request.samples ?? [])];
+        for (const ref of request.sampleDocuments ?? []) {
+            const sampleDocument = await this.documents.get('harness-sample', ref.scope, ref.key, ref.version);
+            const raw = sampleDocument.data.samples;
+            if (!Array.isArray(raw)) {
+                throw new BadRequestException(`Sample document “${ref.key}” has no samples array`);
+            }
+            samples.push(...(raw as HarnessRecordedSample[]));
+        }
+        if (samples.length === 0) throw new BadRequestException('No recorded samples were supplied or stored');
+        const results = runHarnessSampleSuite(spec, samples);
+        const passed = results.filter((result) => result.passed).length;
+        return {
+            document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+            total: results.length,
+            passed,
+            failed: results.length - passed,
+            score: results.length === 0 ? 0 : Math.round((passed / results.length) * 100),
+            regressions: results.filter((result) => result.regression).map((result) => result.name),
+            results,
+        };
+    }
+
+    /** Parse agent config files into a draft harness and its compiled preview. Nothing is saved. */
+    async importConfig(request: HarnessConfigImportRequest): Promise<{
+        draft: HarnessSpec;
+        preview: string;
+        sources: Array<{ path: string; kind: 'agents' | 'claude' | 'cursor' }>;
+        warnings: string[];
+    }> {
+        let imported: ReturnType<typeof importHarnessConfig>;
+        try {
+            imported = importHarnessConfig(request.files, { ...(request.id ? { id: request.id } : {}), ...(request.name ? { name: request.name } : {}) });
+        } catch (error) {
+            throw new BadRequestException(errorMessage(error));
+        }
+        return { ...imported, preview: compileHarness(imported.draft).preview };
+    }
+
     private async read(ref: HarnessDocumentRef): Promise<DocumentView> {
         return this.documents.get(kindOf(ref), ref.scope, ref.key, ref.version);
+    }
+
+    private async canaryConfigFor(request: HarnessExecutorRequest): Promise<{ percentage: number; document: HarnessDocumentRef | null }> {
+        const control = await this.read(request.document);
+        const parsed = abMetadataSchema.safeParse(metadataOf(control.data));
+        const metadata = parsed.success ? parsed.data : {};
+        const document =
+            request.canary?.document ??
+            (metadata.canaryKey
+                ? { kind: control.kind, scope: control.scope, key: metadata.canaryKey, version: metadata.canaryVersion }
+                : null);
+        const raw = request.canary?.percentage ?? metadata.canaryPercentage ?? 0;
+        const percentage = Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : 0;
+        return { percentage, document };
     }
 
     private abConfigFor(request: HarnessExecutorRequest, document: DocumentView, warnings: string[]): ResolvedAbConfig {

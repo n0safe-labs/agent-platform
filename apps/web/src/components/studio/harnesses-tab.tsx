@@ -9,8 +9,8 @@ import type { DocumentView } from './documents';
 import { useDocumentActions, useDocuments, useDocumentVersions } from './documents';
 import { DocumentGrid, EditorDialog, IssueList, JsonField, ResultBlock, VersionHistoryDialog } from './panels';
 import { compile, lint, parseHarness } from './specs';
-import { HarnessCloneButton, HarnessDiffPanel, HarnessSimulatePanel, HarnessTransfer, HarnessValidationPanel } from './harness-tools';
-import { HarnessCapabilitiesFields, harnessCapabilityDraft, harnessCapabilityFields } from './harness-capabilities';
+import { HarnessCloneButton, HarnessConformancePanel, HarnessDiffPanel, HarnessImportConfigPanel, HarnessSimulatePanel, HarnessTransfer, HarnessValidationPanel } from './harness-tools';
+import { HarnessApprovalField, HarnessCapabilitiesFields, approvalText, harnessCapabilityDraft, harnessCapabilityFields, parseApprovalRules } from './harness-capabilities';
 
 interface PhaseLine {
     id: string;
@@ -139,6 +139,7 @@ function HarnessSummary({ data, documentKey }: { data: Record<string, unknown>; 
     const mcp = names(data.mcp);
     const skills = names(data.skills);
     const model = data.model && typeof data.model === 'object' ? (data.model as Record<string, unknown>) : null;
+    const approvals = Array.isArray((data.tools as Record<string, unknown> | undefined)?.approval) ? ((data.tools as Record<string, unknown>).approval as unknown[]) : [];
     return (
         <div className="grid gap-2">
             <p className="line-clamp-2">{str(data.description) || `Harness ${documentKey}`}</p>
@@ -149,6 +150,7 @@ function HarnessSummary({ data, documentKey }: { data: Record<string, unknown>; 
                 {mcp.length ? <Badge variant="outline">{mcp.length} MCP</Badge> : null}
                 {skills.length ? <Badge variant="outline">{skills.length} skill{skills.length === 1 ? '' : 's'}</Badge> : null}
                 {model ? <Badge variant="outline">model {str(model.model) || 'routed'}</Badge> : null}
+                {approvals.length ? <Badge variant="outline">{approvals.length} approval{approvals.length === 1 ? '' : 's'}</Badge> : null}
                 {capabilityList.length ? <Badge variant="outline">{capabilityList.length} capabilities</Badge> : null}
             </div>
         </div>
@@ -168,6 +170,7 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
     const [phases, setPhases] = useState(() => phaseText(data.phases));
     const [allow, setAllow] = useState(() => toolsOf(data, 'allow'));
     const [deny, setDeny] = useState(() => toolsOf(data, 'deny'));
+    const [approval, setApproval] = useState(() => approvalText(data));
     const [requiredCapabilities, setRequiredCapabilities] = useState(() => names(data.requiredCapabilities).join('\n'));
     const [capabilities, setCapabilities] = useState(() => harnessCapabilityDraft(data));
     const [variables, setVariables] = useState(() => variableText(data.variables));
@@ -201,7 +204,7 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
             criteria: linesOf(criteria),
             verifyCommand: verifyCommand.trim(),
         },
-        tools: { allow: linesOf(allow), deny: linesOf(deny) },
+        tools: { allow: linesOf(allow), deny: linesOf(deny), approval: parseApprovalRules(approval) },
         ...harnessCapabilityFields(capabilities),
         maxSteps: budgets.maxSteps,
         metadata,
@@ -249,6 +252,7 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
             setPhases(phaseText(value.phases));
             setAllow(toolsOf(value, 'allow'));
             setDeny(toolsOf(value, 'deny'));
+            setApproval(approvalText(value));
             setRequiredCapabilities(names(value.requiredCapabilities).join('\n'));
             setCapabilities(harnessCapabilityDraft(value));
             setVariables(variableText(value.variables));
@@ -311,6 +315,7 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
                                 <Textarea value={deny} rows={4} aria-label="Denied tools" placeholder="Deny" className="font-mono text-xs" spellCheck={false} onChange={(event) => setDeny(event.target.value)} />
                             </div>
                         </Field>
+                        <HarnessApprovalField value={approval} onChange={setApproval} />
                         <Field label="Budgets" hint="Zero means unlimited. Phase budgets apply to every phase; max steps is the harness-wide cap.">
                             <div className="grid gap-3 sm:grid-cols-2">
                                 <TextField label="Max steps" type="number" value={String(budgets.maxSteps)} onChange={(value) => setBudgets((current) => ({ ...current, maxSteps: num(value, 0) }))} />
@@ -366,6 +371,8 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
 
                 <HarnessSimulatePanel scope={document.scope} key={document.key} version={document.version} />
 
+                <HarnessConformancePanel scope={document.scope} key={document.key} version={document.version} />
+
                 <HarnessDiffPanel scope={document.scope} key={document.key} versions={versions.data?.documents ?? []} />
 
                 <p className="text-xs text-muted-foreground">Tip: Ctrl/Cmd+S saves a new version. Keys are stable; use Duplicate for a new name.</p>
@@ -381,6 +388,7 @@ export function HarnessesTab({ scope, canWrite }: { scope: string; canWrite: boo
 
     return (
         <>
+            <HarnessImportConfigPanel scope={scope} />
             <HarnessTransfer scope={scope} documents={documents.data?.documents ?? []} canWrite={canWrite} />
             <DocumentGrid
                 kind="harness"

@@ -19,6 +19,7 @@ import { readHardeningConfig } from './lifecycle.mjs';
 import { readTaskContract } from './task-contract.mjs';
 import { SteeringQueue } from './steering.mjs';
 import { CheckpointStore, checkpointReport, validateCheckpoint } from './checkpoints.mjs';
+import { readHarnessConfig } from './harness-policy.mjs';
 
 const MODEL_API_RESOURCE = 'urn:agent-platform:model-api';
 const WORKSPACE = process.env.AGENT_WORKSPACE || '/workspace';
@@ -52,6 +53,8 @@ const phases = parsePhases(process.env.AGENT_PHASES);
 // Durable checkpoints, deterministic record/replay, steering, per-tool retries, stop/budget policy.
 const maxSteps = Math.min(500, Math.max(5, Number.parseInt(process.env.AGENT_MAX_STEPS ?? '', 10) || 60));
 const hardening = readHardeningConfig(process.env, maxSteps);
+const harnessConfig = readHarnessConfig(process.env);
+if (!harnessConfig.environments.ok) fatal(`Harness environment dependencies cannot be met: ${harnessConfig.environments.refusal}`);
 // The task contract is optional, but a supplied empty one is a hard startup error: it is not "anything goes".
 let taskContract = null;
 try {
@@ -323,6 +326,7 @@ wss.on('connection', (socket) => {
                             ...(taskContract ? { contract: taskContract } : {}),
                             workspaceRoot: WORKSPACE,
                             toolPolicy: hardening.toolPolicy,
+                            harness: harnessConfig,
                             questionBudget: hardening.questionBudget,
                             // The "Changed files" list the platform appends to the final answer, from git status.
                             changedFiles: () => listChangedFiles(WORKSPACE, { PATH: process.env.PATH, HOME: process.env.HOME }),

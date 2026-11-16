@@ -44,6 +44,7 @@ export interface CompiledHarnessPhase {
     triggers: string[];
     requires: string[];
     approval: HarnessPhase['approval'];
+    model: HarnessPhase['model'] | null;
 }
 
 export interface CompiledHarness {
@@ -96,6 +97,20 @@ function phasePrompt(phase: HarnessPhase, rendered: string, tools: string[]): st
         `Steps: ${phase.budgets.maxSteps || 'unlimited'} | Minutes: ${phase.budgets.maxMinutes || 'unlimited'} | Tokens: ${
             phase.budgets.maxTokens || 'unlimited'
         } | Cost: ${phase.budgets.maxCostUsd ? `$${phase.budgets.maxCostUsd}` : 'unlimited'}`,
+        ...(phase.model
+            ? [
+                  '',
+                  '## Model',
+                  [
+                      phase.model.provider ? `provider ${phase.model.provider}` : '',
+                      phase.model.model ? `model ${phase.model.model}` : '',
+                      phase.model.temperature !== undefined ? `temperature ${phase.model.temperature}` : '',
+                      phase.model.reasoning ? `reasoning ${phase.model.reasoning}` : '',
+                  ]
+                      .filter(Boolean)
+                      .join(' | '),
+              ]
+            : []),
     ].join('\n');
 }
 
@@ -209,6 +224,7 @@ export function compileHarness(spec: HarnessSpec, provided: Record<string, unkno
             triggers: phase.triggers,
             requires: phase.requires,
             approval: phase.approval,
+            model: phase.model ?? null,
         };
     });
 

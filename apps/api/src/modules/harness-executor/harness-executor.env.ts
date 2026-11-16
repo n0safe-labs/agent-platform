@@ -90,3 +90,49 @@ export function harnessEnvOverrides(capabilities: HarnessResolvedCapabilities): 
     if (model.reasoning) out.AGENT_REASONING_EFFORT = model.reasoning;
     return out;
 }
+
+/** The harness fields the native loop reads at run time: phase models, approvals, hooks and the final output contract. */
+export function harnessPolicyEnv(profile: {
+    phases: Array<{
+        id: string;
+        modelConfig?: { provider?: string | null; model: string | null; temperature: number | null; reasoning?: string | null } | null;
+        outputContract?: { format: string; fields: string[]; schema: string };
+    }>;
+    approvals?: Array<{ tool: string; mode: string }>;
+    hooks?: Array<{ id: string; event: string; tools: string[]; command: string; timeoutMs: number; enabled: boolean }>;
+    environments?: { attach: Array<{ name: string; kind: string; url?: string | null }>; start: Array<{ name: string; kind: string }>; missing: Array<{ name: string; kind: string; required: boolean }> } | null;
+}, options: { hooksAllowed?: boolean } = {}): Record<string, string> {
+    const out: Record<string, string> = {};
+    const models = Object.fromEntries(
+        profile.phases.flatMap((phase) => {
+            const config = phase.modelConfig;
+            if (!config) return [];
+            const entry = {
+                ...(config.model ? { model: config.model } : {}),
+                ...(config.temperature !== null ? { temperature: config.temperature } : {}),
+            };
+            return Object.keys(entry).length > 0 ? [[phase.id, entry] as const] : [];
+        }),
+    );
+    if (Object.keys(models).length > 0) out.AGENT_PHASE_MODELS = JSON.stringify(models);
+    if (profile.approvals?.length) out.AGENT_TOOL_APPROVALS = JSON.stringify(profile.approvals);
+    const hooks = (profile.hooks ?? []).filter((hook) => hook.enabled);
+    if (hooks.length > 0) {
+        out.AGENT_HARNESS_HOOKS = JSON.stringify(hooks);
+        if (options.hooksAllowed) out.AGENT_HARNESS_HOOKS_ENABLED = '1';
+    }
+    const contract = [...profile.phases].reverse().find((phase) => phase.outputContract && phase.outputContract.format !== 'text');
+    if (contract?.outputContract) out.AGENT_OUTPUT_CONTRACT = JSON.stringify(contract.outputContract);
+    if (profile.environments) {
+        if (profile.environments.attach.length > 0) {
+            out.AGENT_HARNESS_ENVIRONMENTS = JSON.stringify(profile.environments.attach.map((service) => ({ name: service.name, kind: service.kind, url: service.url ?? null })));
+        }
+        if (profile.environments.start.length > 0) {
+            out.AGENT_HARNESS_ENVIRONMENT_START = JSON.stringify(profile.environments.start.map((service) => ({ name: service.name, kind: service.kind })));
+        }
+        if (profile.environments.missing.length > 0) {
+            out.AGENT_HARNESS_ENVIRONMENTS_REQUIRED = JSON.stringify(profile.environments.missing.map((service) => ({ name: service.name, kind: service.kind })));
+        }
+    }
+    return out;
+}

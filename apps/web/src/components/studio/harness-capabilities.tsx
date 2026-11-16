@@ -100,6 +100,37 @@ export function harnessCapabilityFields(draft: HarnessCapabilityDraft): Record<s
 const set = <K extends keyof HarnessCapabilityDraft>(draft: HarnessCapabilityDraft, onChange: (next: HarnessCapabilityDraft) => void, key: K, value: HarnessCapabilityDraft[K]) =>
     onChange({ ...draft, [key]: value });
 
+/** Tool approval rules as editable lines: `tool-glob | before|after|none`. */
+export function approvalText(data: Record<string, unknown>): string {
+    const tools = objectOf(data.tools);
+    return (Array.isArray(tools.approval) ? tools.approval : [])
+        .flatMap((entry) => {
+            if (!entry || typeof entry !== 'object') return [];
+            const rule = entry as Record<string, unknown>;
+            const tool = str(rule.tool);
+            if (!tool) return [];
+            return [`${tool} | ${str(rule.mode, 'before')}`];
+        })
+        .join('\n');
+}
+
+export function parseApprovalRules(text: string): Array<{ tool: string; mode: 'none' | 'before' | 'after' }> {
+    return linesOf(text).flatMap((line) => {
+        const [tool = '', mode = 'before'] = line.split('|').map((part) => part.trim());
+        if (!tool) return [];
+        const normalized = mode === 'none' || mode === 'after' ? mode : 'before';
+        return [{ tool, mode: normalized }];
+    });
+}
+
+export function HarnessApprovalField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+    return (
+        <Field label="Tool approval" hint="One rule per line: tool-glob | before, after or none. Before blocks the call until a person approves; after marks the result for review.">
+            <Textarea value={value} rows={3} className="font-mono text-xs" spellCheck={false} placeholder="write_* | before" onChange={(event) => onChange(event.target.value)} />
+        </Field>
+    );
+}
+
 export function HarnessCapabilitiesFields({ draft, onChange }: { draft: HarnessCapabilityDraft; onChange: (next: HarnessCapabilityDraft) => void }) {
     return (
         <div className="grid gap-4 rounded-md border p-3">

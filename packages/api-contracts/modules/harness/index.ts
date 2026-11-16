@@ -2,7 +2,7 @@ import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import { documentSchema } from '../documents';
 import { harnessRuntimeCapabilitySchema } from './capabilities';
-import { harnessLayerSchema, harnessSpecSchema } from './spec';
+import { harnessLayerSchema, harnessOutputContractSchema, harnessSpecSchema } from './spec';
 
 export * from './spec';
 export * from './variables';
@@ -14,6 +14,11 @@ export * from './routing';
 export * from './versions';
 export * from './prompts';
 export * from './conformance';
+export * from './approval';
+export * from './hooks';
+export * from './output-contract';
+export * from './environments';
+export * from './import-config';
 
 /** Names used by the studio integration. */
 export { diffHarnessSpecs as diffHarnessVersions } from './versions';
@@ -115,6 +120,35 @@ const specDiffSchema = z.object({
     variables: z.object({ added: z.array(z.string()), removed: z.array(z.string()), changed: z.array(z.string()) }),
 });
 
+const recordedSampleSchema = z.object({
+    name: z.string().trim().min(1).max(200),
+    task: z.string().max(2000).optional(),
+    variables: z.record(z.string(), z.unknown()).optional(),
+    expected: z.object({
+        compileOk: z.boolean().optional(),
+        lintOk: z.boolean().optional(),
+        lintCodes: z.array(z.string()).optional(),
+        phaseIds: z.array(z.string()).optional(),
+        output: z
+            .object({
+                contract: harnessOutputContractSchema,
+                text: z.string(),
+                ok: z.boolean(),
+            })
+            .optional(),
+    }),
+    previousStatus: z.enum(['passed', 'failed']).optional(),
+});
+
+const sampleResultSchema = z.object({
+    name: z.string(),
+    passed: z.boolean(),
+    regression: z.boolean(),
+    failures: z.array(z.string()),
+    compile: z.unknown(),
+    lint: z.unknown(),
+});
+
 /**
  * Harness Studio: validate, clone, move and preview stored harnesses without running a job.
  * Routes: /harness/*
@@ -194,6 +228,47 @@ export const harnessContract = oc.tag('Harness').prefix('/harness').router({
                 to: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
                 diff: specDiffSchema,
                 summary: z.array(z.string()),
+            }),
+        ),
+    conformance: oc
+        .route({ method: 'POST', path: '/conformance', summary: 'Run a stored harness against recorded task samples, offline, and report regressions' })
+        .input(
+            z.object({
+                document: harnessDocumentRefSchema,
+                /** Inline samples; when omitted, the stored harness-sample documents are read. */
+                samples: z.array(recordedSampleSchema).optional(),
+                /** Stored sample documents of kind `harness-sample` carrying `{ samples: [...] }`. */
+                sampleDocuments: z
+                    .array(z.object({ scope: z.string().trim().min(1), key: z.string().trim().min(1), version: z.number().int().positive().optional() }))
+                    .optional(),
+            }),
+        )
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                total: z.number(),
+                passed: z.number(),
+                failed: z.number(),
+                score: z.number(),
+                regressions: z.array(z.string()),
+                results: z.array(sampleResultSchema),
+            }),
+        ),
+    importConfig: oc
+        .route({ method: 'POST', path: '/import-config', summary: 'Parse AGENTS.md, CLAUDE.md or .cursor rules into a draft harness; never saves' })
+        .input(
+            z.object({
+                files: z.array(z.object({ path: z.string().trim().min(1).max(300), content: z.string().max(200_000) })).min(1),
+                id: z.string().trim().min(1).max(120).optional(),
+                name: z.string().trim().min(1).max(200).optional(),
+            }),
+        )
+        .output(
+            z.object({
+                draft: harnessSpecSchema,
+                preview: z.string(),
+                sources: z.array(z.object({ path: z.string(), kind: z.enum(['agents', 'claude', 'cursor']) })),
+                warnings: z.array(z.string()),
             }),
         ),
 });

@@ -2,7 +2,8 @@ import type { CompiledHarness } from './compile';
 import { compileHarness } from './compile';
 import type { HarnessLintCode, HarnessLintResult } from './lint';
 import { lintHarness } from './lint';
-import { harnessSpecSchema, type HarnessSpecInput } from './spec';
+import { validateHarnessOutput } from './output-contract';
+import { harnessSpecSchema, type HarnessOutputContract, type HarnessSpec, type HarnessSpecInput } from './spec';
 
 export interface HarnessConformanceExpectation {
     compileOk: boolean;
@@ -205,5 +206,66 @@ export function runHarnessConformance(
         }
 
         return { name: testCase.name, passed: failures.length === 0, failures, lint, compile };
+    });
+}
+
+/** One recorded task sample stored with a harness and replayed offline. */
+export interface HarnessRecordedSample {
+    name: string;
+    task?: string;
+    variables?: Record<string, unknown>;
+    expected: {
+        compileOk?: boolean;
+        lintOk?: boolean;
+        lintCodes?: string[];
+        phaseIds?: string[];
+        output?: { contract: HarnessOutputContract; text: string; ok: boolean };
+    };
+    /** The last recorded verdict; a sample that used to pass and now fails is a regression. */
+    previousStatus?: 'passed' | 'failed';
+}
+
+export interface HarnessRecordedSampleResult {
+    name: string;
+    passed: boolean;
+    regression: boolean;
+    failures: string[];
+    compile: CompiledHarness;
+    lint: HarnessLintResult;
+}
+
+/** Run a stored harness against recorded samples; the spec is shared, only variables and expectations vary. */
+export function runHarnessSampleSuite(spec: HarnessSpec, samples: readonly HarnessRecordedSample[]): HarnessRecordedSampleResult[] {
+    return samples.map((sample) => {
+        const lint = lintHarness(spec);
+        const compile = compileHarness(spec, sample.variables ?? {});
+        const failures: string[] = [];
+        const expected = sample.expected;
+
+        if (expected.compileOk !== undefined && compile.ok !== expected.compileOk) {
+            failures.push(`compile.ok: expected ${expected.compileOk}, got ${compile.ok}`);
+        }
+        if (expected.lintOk !== undefined && lint.ok !== expected.lintOk) {
+            failures.push(`lint.ok: expected ${expected.lintOk}, got ${lint.ok}`);
+        }
+        for (const code of expected.lintCodes ?? []) {
+            if (!lint.issues.some((issue) => issue.code === code)) failures.push(`lint is missing code "${code}"`);
+        }
+        if (expected.phaseIds) {
+            const actual = compile.phases.map((phase) => phase.id);
+            if (JSON.stringify(actual) !== JSON.stringify(expected.phaseIds)) {
+                failures.push(`phase ids: expected ${expected.phaseIds.join(', ')}, got ${actual.join(', ')}`);
+            }
+        }
+        if (expected.output) {
+            const validation = validateHarnessOutput(expected.output.text, expected.output.contract);
+            if (validation.ok !== expected.output.ok) {
+                failures.push(`output: expected ${expected.output.ok ? 'valid' : 'invalid'}, got ${validation.ok ? 'valid' : 'invalid'}`);
+                failures.push(...validation.problems.map((problem) => `output: ${problem}`));
+            }
+        }
+
+        const passed = failures.length === 0;
+        return { name: sample.name, passed, regression: sample.previousStatus === 'passed' && !passed, failures, compile, lint };
     });
 }

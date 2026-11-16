@@ -3,16 +3,23 @@ import type {
     HarnessAbVariant,
     HarnessApprovalKind,
     HarnessBudgets,
+    HarnessCanaryAssignment,
     HarnessCompletionCheck,
+    HarnessEnvironmentResolution,
+    HarnessEnvironmentService,
+    HarnessHook,
     HarnessLayer,
     HarnessLayerSpec,
     HarnessLintIssue,
     HarnessOutputContract,
     HarnessPhaseRole,
+    HarnessRecordedSample,
+    HarnessRecordedSampleResult,
     HarnessResolvedCapabilities,
     HarnessRuntimeCapabilityInput,
     HarnessSpecDiff,
     HarnessStopCondition,
+    HarnessToolApprovalEntry,
     HarnessVariableValues,
     MissingHarnessCapability,
 } from '@agent-platform/api-contracts';
@@ -45,6 +52,13 @@ export interface HarnessAbOptions {
     b?: HarnessDocumentRef;
 }
 
+export interface HarnessCanaryOptions {
+    /** Share of job ids sent to the canary document; defaults to the control document's `metadata.canaryPercentage`. */
+    percentage?: number;
+    /** Canary document; defaults to `metadata.canaryKey` / `metadata.canaryVersion` in the control document's scope. */
+    document?: HarnessDocumentRef;
+}
+
 export interface HarnessPhaseModelRoutingInput {
     default?: string;
     byPhase?: Record<string, string>;
@@ -67,6 +81,10 @@ export interface HarnessExecutorRequest {
     /** Per-phase model routing; overrides `metadata.modelRouting`. */
     models?: HarnessPhaseModelRoutingInput;
     ab?: HarnessAbOptions;
+    /** Deterministic canary lane; a refusing canary falls back to the control document. */
+    canary?: HarnessCanaryOptions;
+    /** Services the project already registered; absence means dependencies are not negotiated. */
+    environmentServices?: HarnessEnvironmentService[];
 }
 
 export type HarnessCapabilityKind = 'feature' | 'tool' | 'provider';
@@ -107,6 +125,10 @@ export interface HarnessExecutionPhase {
     approval: HarnessApprovalKind;
     /** Model for this phase, from routing; null means the job default applies. */
     model: string | null;
+    /** Provider/model/temperature for this phase, resolved from the phase, harness routing and request. */
+    modelConfig: HarnessModelCapability | null;
+    /** Approval matrix for the tools this phase may use. */
+    approvals: HarnessToolApprovalEntry[];
     gate: HarnessPhaseGate;
 }
 
@@ -133,6 +155,14 @@ export interface HarnessExecutionProfile {
     /** Null when no A/B variant is configured, or when routing was skipped. */
     ab: HarnessAbAssignment | null;
     variant: HarnessAbVariant;
+    /** Canary lane and fallback reason; null when no canary is configured. */
+    canary: (HarnessCanaryAssignment & { fallbackReason?: string }) | null;
+    /** Pre/post tool hooks the worker may run (opt-in there). */
+    hooks: HarnessHook[];
+    /** Environment services attached, to start, or missing. */
+    environments: HarnessEnvironmentResolution | null;
+    /** Every tool-level approval the harness declares. */
+    approvals: HarnessToolApprovalEntry[];
     layers: HarnessLayer[];
     variables: HarnessVariableValues;
     systemPrompt: string;
@@ -213,4 +243,31 @@ export interface HarnessDiffReport {
     to: ResolvedHarnessDocument;
     diff: HarnessSpecDiff;
     summary: string[];
+}
+
+export interface HarnessConformanceRequest {
+    document: HarnessDocumentRef;
+    samples?: HarnessRecordedSample[];
+    sampleDocuments?: Array<{ scope: string; key: string; version?: number }>;
+}
+
+export interface HarnessConformanceReport {
+    document: ResolvedHarnessDocument;
+    total: number;
+    passed: number;
+    failed: number;
+    score: number;
+    regressions: string[];
+    results: HarnessRecordedSampleResult[];
+}
+
+export interface HarnessConfigFile {
+    path: string;
+    content: string;
+}
+
+export interface HarnessConfigImportRequest {
+    files: HarnessConfigFile[];
+    id?: string;
+    name?: string;
 }

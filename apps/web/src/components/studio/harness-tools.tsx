@@ -414,3 +414,103 @@ export function HarnessTransfer({ scope, documents, canWrite }: { scope: string;
         </section>
     );
 }
+
+/** Run the stored harness against recorded samples, offline: score, failures and regressions. */
+export function HarnessConformancePanel({ scope, key, version }: { scope: string; key: string; version: number }) {
+    const [samples, setSamples] = useState('[\n  { "name": "sample", "variables": {}, "expected": { "compileOk": true, "lintOk": true } }\n]');
+    const [result, setResult] = useState<unknown>(undefined);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+
+    const run = async () => {
+        setBusy(true);
+        setError('');
+        const parsed = parseJsonObject(samples);
+        if (!parsed.ok || !Array.isArray(parsed.value)) {
+            setError(parsed.ok ? 'Samples must be a JSON array.' : parsed.error);
+            setBusy(false);
+            return;
+        }
+        try {
+            setResult(await harnessApi.conformance({ document: { scope, key, version }, samples: parsed.value as unknown as never[] }));
+        } catch (failure) {
+            setError(errorText(failure));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const report = result && typeof result === 'object' ? (result as Record<string, unknown>) : null;
+    const regressions = Array.isArray(report?.regressions) ? report.regressions : [];
+
+    return (
+        <section className={section}>
+            <p className="flex items-center gap-1.5 text-sm font-medium"><GitCompareIcon className="size-4" /> Conformance samples</p>
+            <p className="text-xs text-muted-foreground">Recorded task samples replay offline against this version. A sample that used to pass and now fails is a regression.</p>
+            <Field label="Samples JSON" hint="Array of { name, variables, expected: { compileOk, lintOk, lintCodes, phaseIds, output }, previousStatus }.">
+                <Textarea value={samples} rows={6} className="font-mono text-xs" spellCheck={false} onChange={(event) => setSamples(event.target.value)} />
+            </Field>
+            <Button type="button" size="sm" variant="outline" className="w-fit" disabled={busy} onClick={() => void run()}>
+                <GitCompareIcon /> {busy ? 'Running…' : 'Run conformance'}
+            </Button>
+            {error ? <Notice tone="err" title="Conformance could not run">{error}</Notice> : null}
+            {report ? (
+                <div className="grid gap-2 text-xs">
+                    <p>{str(report.passed, '0')} / {str(report.total, '0')} passed · score {str(report.score, '0')}</p>
+                    {regressions.length ? (
+                        <ul className="grid gap-1">
+                            {regressions.map((name) => <li key={str(name)} className="rounded-md border border-destructive/40 px-2 py-1 text-destructive">Regression: {str(name)}</li>)}
+                        </ul>
+                    ) : <p className="text-muted-foreground">No regression.</p>}
+                    <ResultBlock label="Sample results" value={report.results} />
+                </div>
+            ) : null}
+        </section>
+    );
+}
+
+/** Parse AGENTS.md / CLAUDE.md / .cursor rules into a draft harness. Preview only: nothing is saved. */
+export function HarnessImportConfigPanel({ scope }: { scope: string }) {
+    const [files, setFiles] = useState<Array<{ path: string; content: string }>>([]);
+    const [result, setResult] = useState<unknown>(undefined);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+
+    const load = async (event: ChangeEvent<HTMLInputElement>) => {
+        const picked = [...(event.target.files ?? [])];
+        if (picked.length === 0) return;
+        const loaded = await Promise.all(
+            picked.map(async (file) => ({ path: (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name, content: await file.text() })),
+        );
+        setFiles(loaded);
+    };
+
+    const run = async () => {
+        if (files.length === 0) return;
+        setBusy(true);
+        setError('');
+        try {
+            setResult(await harnessApi.importConfig({ files }));
+        } catch (failure) {
+            setError(errorText(failure));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <section className={section}>
+            <p className="flex items-center gap-1.5 text-sm font-medium"><UploadIcon className="size-4" /> Import agent config</p>
+            <p className="text-xs text-muted-foreground">Pick AGENTS.md, CLAUDE.md or .cursor/rules files for {scope}. The API returns a draft harness and its preview; nothing is saved.</p>
+            <input type="file" multiple accept=".md,.mdc,text/markdown" className="text-xs" onChange={(event) => void load(event)} />
+            <div className="flex flex-wrap items-center gap-2">
+                <Button type="button" size="sm" variant="outline" className="w-fit" disabled={busy || files.length === 0} onClick={() => void run()}>
+                    <UploadIcon /> {busy ? 'Parsing…' : `Parse ${files.length || ''} file${files.length === 1 ? '' : 's'}`}
+                </Button>
+                {files.length ? <span className="text-xs text-muted-foreground">{files.map((file) => file.path).join(', ')}</span> : null}
+            </div>
+            {error ? <Notice tone="err" title="Could not import these files">{error}</Notice> : null}
+            {result !== undefined ? <ResultBlock label="Draft (not saved)" value={result} /> : null}
+        </section>
+    );
+}

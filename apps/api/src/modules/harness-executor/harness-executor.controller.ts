@@ -41,4 +41,14 @@ export class HarnessExecutorController {
     diff() {
         return implement(harnessContract.diff).handler(async ({ input }) => this.harnesses.diff(input.from, input.to));
     }
+
+    @Implement(harnessContract.conformance)
+    conformance() {
+        return implement(harnessContract.conformance).handler(async ({ input }) => this.harnesses.runConformance(input));
+    }
+
+    @Implement(harnessContract.importConfig)
+    importConfig() {
+        return implement(harnessContract.importConfig).handler(async ({ input }) => this.harnesses.importConfig(input));
+    }
 }

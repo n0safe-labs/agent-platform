@@ -15,6 +15,9 @@ import { steeringNote } from './steering.mjs';
 import { canonicalToolName } from './tool-styles.mjs';
 import { WRITE_TOOLS } from './tools.mjs';
 import { gitDiffStat, renderChangeSummary } from './turn-summary.mjs';
+import { hooksFor } from './harness-policy.mjs';
+import { renderHookReport, runHooks } from './harness-hooks.mjs';
+import { alreadyRepaired, remainingProblem, repairMessage, validateOutput } from './output-guard.mjs';
 
 const DEFAULT_SYSTEM_PROMPT = `You are an autonomous software engineering agent working inside a git checkout at /workspace.
 Work like a careful engineer: read the code, make the smallest correct change, run the project's tests or linters when they exist, and fix what you break.
@@ -846,7 +849,7 @@ async function mapLimit(items, limit, worker) {
  * @param {{definitions: object[], call: (name: string, args: string) => Promise<{ok: boolean, output: string}>}} options.tools
  * @param {{usage?: (usage: {prompt: number, completion: number, total: number, requests: number}) => void, delta: (text: string) => void, reasoning?: (text: string) => void, toolStart: (id: string, name: string, input: string) => void, toolEnd: (id: string, ok: boolean, output: string) => void, questions?: (questions: string[]) => void}} options.emit
  */
-export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 60, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true, targetedChecks = true, perTurnSummary = true }) {
+export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 60, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true, targetedChecks = true, perTurnSummary = true, harness = null }) {
     // The task contract is optional. When supplied (explicitly or as an agent-contract fence in the prompt) an empty or
     // unusable one rejects the run; a valid one is rendered into the user prompt and its structured checks become the
     // success contract the loop evaluates at safe boundaries.
@@ -854,6 +857,20 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     const promptWithContract = taskContract ? `${prompt}\n\n${renderTaskContract(taskContract)}` : prompt;
     const contractStop = taskContract ? createContractStop(taskContract, { root: workspaceRoot }) : null;
     const policy = toolPolicy ? (toolPolicy instanceof ToolPolicy ? toolPolicy : new ToolPolicy(toolPolicy)) : null;
+    const approvalRules = harness?.approvalRules ?? [];
+    const outputContract = harness?.outputContract ?? null;
+    const hookConfig = harness?.hooks ?? [];
+    const approvalFor = (tool) => {
+        let mode = 'none';
+        for (const rule of approvalRules) {
+            if (rule.mode === 'none') continue;
+            const pattern = String(rule.tool ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\*/g, '.*');
+            try {
+                if (new RegExp(`^${pattern}$`).test(tool) && (rule.mode === 'before' || mode !== 'before')) mode = rule.mode;
+            } catch { /* an invalid pattern never grants approval */ }
+        }
+        return mode;
+    };
     const assumptions = new AssumptionLedger();
     const questionConfig = questionBudget && typeof questionBudget === 'object' ? questionBudget : { limit: Number(questionBudget) };
     const questionAllowance = new QuestionBudget({ limit: Number.isFinite(Number(questionConfig.limit)) ? Number(questionConfig.limit) : 3, used: questionConfig.used });
@@ -921,6 +938,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     let lastTodos = null;
     let summarisedAt = -1;
     let currentPhase = null;
+    const phaseModel = () => (harness?.phaseModels && currentPhase ? harness.phaseModels[currentPhase] : null);
     let recoveryLeft = recovery ? Math.max(1, recovery.attempts ?? 2) : 0;
     let planningExpected = false;
     const elapsed = () => now() - (stopController?.startedAt ?? now());
@@ -998,8 +1016,20 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     // Model/tool replay goes through the cassette; a live tool call is retried only under the read/search policy and a
     // bounded fallback. Every fallback is visible in the policy audit.
     const liveTool = async (name, rawArguments, step = null) => {
+        const before = hooksFor(hookConfig, 'before_tool', name);
+        if (before.length) {
+            const results = await runHooks(before, 'before_tool', name, { cwd: workspaceRoot });
+            const report = renderHookReport(results);
+            if (results.some((result) => !result.ok)) return { ok: false, output: `BLOCKED BY HARNESS HOOK:${report}` };
+        }
         const result = await callToolWithPolicy(tools, name, rawArguments, { config: retryConfig, sleepImpl });
         if (result.fallbackUsed) policy?.noteFallback(name, result.fallbackName, step, `after ${result.attempts} attempt${result.attempts === 1 ? '' : 's'}`);
+        const after = hooksFor(hookConfig, 'after_tool', name);
+        if (after.length) {
+            const results = await runHooks(after, 'after_tool', name, { cwd: workspaceRoot });
+            const report = renderHookReport(results);
+            if (report) result.outcome = { ...result.outcome, output: `${result.outcome?.output ?? ''}${report}` };
+        }
         return result.outcome;
     };
     const runTool = async (name, rawArguments, step = null) => {
@@ -1027,6 +1057,13 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
 
     /** The tool-policy gate before dispatch: returns true when the call was refused (and already answered). */
     const refusedByPolicy = (id, name, args, step) => {
+        if (approvalFor(name) === 'before') {
+            const output = `BLOCKED BY HARNESS APPROVAL: ${name} needs a person's approval before it runs. Ask for approval or finish without calling it.`;
+            emit.toolEnd(id, false, output);
+            messages.push({ role: 'tool', tool_call_id: id, content: `ERROR: ${output}` });
+            notice({ kind: 'harness_approval', tool: name, action: 'before', text: output, step });
+            return true;
+        }
         if (!policy) return false;
         const verdict = policy.check({ tool: name, args, step });
         if (verdict.allowed) return false;
@@ -1060,6 +1097,9 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         }
         // A tool may ask for a card to be shown (the plan); the controller validates it like any other.
         if (outcome.ok && outcome.card && typeof emit.present === 'function') emit.present(outcome.card);
+        if (approvalFor(name) === 'after') {
+            output = `${output}\n\n[approval required after execution: ${name} must be reviewed by a person]`;
+        }
         emit.toolEnd(id, outcome.ok, clip(redact(output, apiKey), 4000));
         messages.push({ role: 'tool', tool_call_id: id, content: outcome.ok ? output : `ERROR: ${output}` });
         return {
@@ -1166,7 +1206,10 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 content: 'You are out of steps. Do not call any more tools. Write your final summary now: what is done, what is not done and where you stopped, and anything a reviewer must check. Be honest that the work is unfinished.',
             });
         }
-        const result = await ask({ ...generationBody(generation), ...(lastStep ? { model, messages, stream: false } : { model, messages, tools: definitions, tool_choice: 'auto', stream: false }) });
+        const phase = phaseModel();
+        const activeModel = phase?.model ?? model;
+        const activeGeneration = { ...generation, ...(phase?.temperature !== undefined ? { temperature: phase.temperature } : {}) };
+        const result = await ask({ ...generationBody(activeGeneration), ...(lastStep ? { model: activeModel, messages, stream: false } : { model: activeModel, messages, tools: definitions, tool_choice: 'auto', stream: false }) });
         const message = result?.choices?.[0]?.message;
         if (!message) throw new ModelApiError('The model API returned no message');
         countUsage(result);
@@ -1235,8 +1278,16 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                     continue;
                 }
             }
+            const outputValidation = validateOutput(text, outputContract);
+            if (!outputValidation.ok && !alreadyRepaired(messages)) {
+                messages.push({ role: 'assistant', content: text }, { role: 'user', content: repairMessage(outputValidation.problems) });
+                notice({ kind: 'output_repair', problems: outputValidation.problems.length, step });
+                await snapshot(step, currentPhase);
+                continue;
+            }
+            const outputRemaining = outputValidation.ok ? '' : remainingProblem(outputValidation.problems);
             const remaining = contractRemaining();
-            const summary = (lastStep ? `> Ran out of its step budget (${maxSteps} steps): this is the state it stopped in.\n\n${text}` : text) + (remaining ? `\n\n${remaining}` : '') + (await platformSections());
+            const summary = (lastStep ? `> Ran out of its step budget (${maxSteps} steps): this is the state it stopped in.\n\n${text}` : text) + (remaining ? `\n\n${remaining}` : '') + outputRemaining + (await platformSections());
             emit.delta(summary);
             return { summary, steps: step, ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}), ...(lastStep ? { budgetExhausted: true, ...(stopController ? { stopped: { reason: 'budget', detail: `the ${maxSteps}-step budget is exhausted`, atStep: step } } : {}) } : {}) };
         }
@@ -1255,7 +1306,8 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 const checked = checkArguments(call.function?.arguments, name || 'the tool');
                 if (checked.error) continue;
                 const verdict = policy ? policy.check({ tool: name, args: checked.args, step }) : { allowed: true };
-                candidates.push({ callIndex, call, name, checked, policyVerdict: verdict });
+                const denied = approvalFor(name) === 'before' ? { allowed: false, output: `BLOCKED BY HARNESS APPROVAL: ${name} needs a person's approval before it runs.` } : verdict;
+                candidates.push({ callIndex, call, name, checked, policyVerdict: denied });
             }
             if (candidates.length > 1) {
                 const pendingRuns = [];
