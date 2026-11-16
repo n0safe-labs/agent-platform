@@ -41,10 +41,11 @@ function createControl() {
         getJobOrThrow: vi.fn().mockResolvedValue(baseJob),
         createJob: vi.fn().mockResolvedValue({ job: { ...baseJob, id: 'job-2' }, created: true }),
         retry: vi.fn().mockResolvedValue({ job: { ...baseJob, id: 'job-2', policySnapshot: { agentProvider: 'copilotcli' } }, created: true }),
+        requeueWithNote: vi.fn().mockResolvedValue(true),
     };
     const orchestrator = { say: vi.fn().mockResolvedValue(undefined) };
     const events = { record: vi.fn().mockResolvedValue({}) };
-    const checkpoints = { forResume: vi.fn().mockResolvedValue({ checkpoint: { id: 'c1', step: 4 }, envelope: { step: 4 } }) };
+    const checkpoints = { forResume: vi.fn().mockResolvedValue({ checkpoint: { id: 'c1', step: 4 }, envelope: { step: 4 } }), latest: vi.fn().mockResolvedValue(null) };
     const service = new AgentJobControlService(jobsRepository as never, jobs as never, orchestrator as never, events as never, checkpoints as never);
     return { service, jobsRepository, jobs, orchestrator, events, checkpoints };
 }
@@ -158,18 +159,21 @@ describe('AgentJobControlService', () => {
         await expect(service.replay('job-1', 'alice')).rejects.toBeInstanceOf(BadRequestException);
     });
 
-    it('retries from a checkpoint and marks the new run as continuing from it', async () => {
+    it('retries the same job from its checkpoint instead of creating a new one', async () => {
         const { service, jobs, jobsRepository, checkpoints, events } = createControl();
         jobs.getJobOrThrow.mockResolvedValue({ ...baseJob, state: 'FAILED' });
 
         const result = await service.retry('job-1', 'alice', { resumeFromCheckpoint: { checkpointId: 'c1' } });
 
         expect(checkpoints.forResume).toHaveBeenCalledWith('job-1', 'c1', expect.objectContaining({ id: 'job-1' }));
-        expect(jobsRepository.patch).toHaveBeenCalledWith('job-2', {
+        expect(jobsRepository.patch).toHaveBeenCalledWith('job-1', {
             policySnapshot: { agentProvider: 'copilotcli', resumeFromCheckpoint: { jobId: 'job-1', checkpointId: 'c1', step: 4 } },
         });
-        expect(events.record).toHaveBeenCalledWith('job-2', 'job.resumed_from_checkpoint', expect.objectContaining({ payload: expect.objectContaining({ checkpointId: 'c1', step: 4 }) }));
-        expect(result.created).toBe(true);
+        expect(jobsRepository.patch).toHaveBeenCalledWith('job-1', { nextAttemptAt: null });
+        expect(jobs.requeueWithNote).toHaveBeenCalledWith(expect.objectContaining({ id: 'job-1' }), ['FAILED'], expect.stringContaining('Continue'), expect.any(String));
+        expect(events.record).toHaveBeenCalledWith('job-1', 'job.retry_requested', expect.objectContaining({ payload: expect.objectContaining({ checkpoint: 'c1' }) }));
+        expect(result.created).toBe(false);
+        expect(result.job.id).toBe('job-1');
     });
 
     it('replays from a checkpoint with the same provenance in the policy snapshot', async () => {
@@ -188,6 +192,6 @@ describe('AgentJobControlService', () => {
         checkpoints.forResume.mockRejectedValue(new BadRequestException('this checkpoint is stale'));
 
         await expect(service.retry('job-1', 'alice', { resumeFromCheckpoint: { checkpointId: 'c1' } })).rejects.toBeInstanceOf(BadRequestException);
-        expect(jobs.retry).not.toHaveBeenCalled();
+        expect(jobs.requeueWithNote).not.toHaveBeenCalled();
     });
 });

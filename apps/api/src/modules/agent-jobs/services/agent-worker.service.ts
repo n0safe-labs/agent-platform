@@ -65,6 +65,7 @@ import { EnvironmentsService } from './environments.service';
 import { renderEnvironments, toolEnvironments } from '../utils/environments';
 import { READ_ONLY_ROLES, type AgentRole } from '../utils/roles';
 import { parseReviewTarget, reviewRequestOf, storedBody, targetInstruction } from '../utils/review-target';
+import { autoRetryDelayMs, isTransientProviderFailure } from '../utils/transient-failure';
 import { renderProjectSkills } from '../utils/project-skills';
 import { normalizeDryRun, normalizeSelfCritique, runtimeFeatureEnv } from '../telemetry/runtime-features';
 
@@ -1197,6 +1198,7 @@ export class AgentWorkerService {
             }
             await this.recordEvalRun(job.id).catch((error) => this.events.record(job.id, 'eval.record_failed', { level: 'warn', message: sanitizeError(error) }).catch(() => undefined));
         } catch (error) {
+            if (await this.autoRetry(job, error).catch(() => false)) return;
             await this.fail(job.id, classifyError(error), sanitizeError(error));
         } finally {
             if (pausePoll) clearInterval(pausePoll);
@@ -1230,7 +1232,42 @@ export class AgentWorkerService {
         });
     }
 
-    /** Stop and remove the worker; tracked separately so cleanup survives failures. */
+    /**
+     * Transient provider/network failures retry the same job from its latest checkpoint instead of failing the run.
+     * A job keeps one identity and its transcript; only a person's explicit replay creates a new job.
+     */
+    private async autoRetry(job: AgentJob, error: unknown): Promise<boolean> {
+        const message = sanitizeError(error);
+        if (!isTransientProviderFailure(message)) return false;
+        if (job.state === 'VALIDATING' || job.state === 'PUBLISHING' || job.state === 'CLEANING_UP') return false;
+        const fresh = (await this.jobsRepository.findById(job.id)) ?? job;
+        if (fresh.attempts >= fresh.maxAttempts) return false;
+        const attempts = await this.jobsRepository.incrementAttempts(fresh.id);
+        const checkpoint = await this.checkpoints.latest(fresh.id).catch(() => null);
+        if (checkpoint) {
+            await this.jobsRepository.patch(fresh.id, {
+                policySnapshot: {
+                    ...(fresh.policySnapshot ?? {}),
+                    resumeFromCheckpoint: { jobId: fresh.id, checkpointId: checkpoint.id, step: checkpoint.step },
+                },
+            });
+        }
+        const delayMs = autoRetryDelayMs(attempts);
+        await this.jobsRepository.patch(fresh.id, { nextAttemptAt: new Date(Date.now() + delayMs) });
+        const note = checkpoint
+            ? 'A transient provider or network failure interrupted this run. Continue from the latest checkpoint; do not repeat completed work.'
+            : 'A transient provider or network failure interrupted this run. Continue the task; do not repeat completed work.';
+        const requeued = await this.jobs.requeueWithNote(fresh, [fresh.state], note, `Automatic retry after a transient failure (attempt ${attempts} of ${fresh.maxAttempts})`);
+        if (!requeued) return false;
+        await this.events.record(fresh.id, 'job.auto_retry', {
+            level: 'warn',
+            message: `Transient failure; retrying in ${Math.round(delayMs / 1000)}s (attempt ${attempts} of ${fresh.maxAttempts})`,
+            payload: { attempts, delayMs, checkpoint: checkpoint?.id ?? null, reason: message.slice(0, 300) },
+        });
+        return true;
+    }
+
+    /** Stop and remove the worker; tracked separately so cleanup survives failures. */    /** Stop and remove the worker; tracked separately so cleanup survives failures. */
     async cleanup(jobId: string): Promise<void> {
         const job = await this.jobsRepository.findById(jobId);
         if (!job?.workerId) {

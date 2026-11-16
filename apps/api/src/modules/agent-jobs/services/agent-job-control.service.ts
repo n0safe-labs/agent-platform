@@ -127,11 +127,32 @@ export class AgentJobControlService {
         options: { note?: string; autonomy?: 'interactive' | 'autonomous'; resumeFromCheckpoint?: ResumeSelection } = {},
     ): Promise<{ job: AgentJob; created: boolean }> {
         const job = await this.jobs.getJobOrThrow(jobId);
-        // Refuse a stale or foreign checkpoint before a new job exists, so nothing is created to throw away.
-        const resume = options.resumeFromCheckpoint ? await this.checkpoints.forResume(job.id, options.resumeFromCheckpoint.checkpointId, job) : null;
-        const { job: created, created: isNew } = await this.jobs.retry(jobId, actor, { note: options.note, autonomy: options.autonomy });
-        if (!isNew || !resume) return { job: created, created: isNew };
-        return { job: await this.attachResume(created, job, resume.checkpoint.id, resume.checkpoint.step), created: isNew };
+        if (!isTerminal(job.state)) throw new BadRequestException('Only finished jobs can be retried');
+        // Continue the SAME job by default: the transcript, branch and checkpoints stay. A new job is `replay`, the
+        // explicit feature for starting from the task again.
+        const explicit = options.resumeFromCheckpoint ? (await this.checkpoints.forResume(job.id, options.resumeFromCheckpoint.checkpointId, job)).checkpoint : null;
+        const latest = explicit ? null : await this.checkpoints.latest(job.id).catch(() => null);
+        const checkpoint = explicit ?? (latest ? { id: latest.id, step: latest.step } : null);
+        if (checkpoint) {
+            await this.jobsRepository.patch(job.id, {
+                policySnapshot: {
+                    ...(job.policySnapshot ?? {}),
+                    resumeFromCheckpoint: { jobId: job.id, checkpointId: checkpoint.id, step: checkpoint.step },
+                },
+            });
+        }
+        const note = options.note?.trim()
+            ? options.note.trim().slice(0, 4000)
+            : 'Retry requested. Continue from the last completed step; do not repeat work that is already done.';
+        await this.jobsRepository.patch(job.id, { nextAttemptAt: null });
+        const requeued = await this.jobs.requeueWithNote(job, [job.state], note, checkpoint ? `Retry requested; continues from checkpoint ${checkpoint.step}` : 'Retry requested; the same job continues');
+        if (!requeued) throw new BadRequestException('The job could not be requeued');
+        const resumed = await this.jobs.getJobOrThrow(job.id);
+        await this.events.record(job.id, 'job.retry_requested', {
+            message: checkpoint ? `Retry requested; continues from checkpoint ${checkpoint.step}` : 'Retry requested; the same job continues',
+            payload: { actor, checkpoint: checkpoint?.id ?? null },
+        });
+        return { job: resumed, created: false };
     }
 
     async replay(jobId: string, actor: string, note?: string, resumeFromCheckpoint?: ResumeSelection): Promise<{ job: AgentJob; created: boolean }> {
@@ -189,15 +210,4 @@ export class AgentJobControlService {
         return { job: created, created: isNew };
     }
 
-    /** Mark the new run as continuing from a checkpoint; the worker reads it before the session starts. */
-    private async attachResume(created: AgentJob, source: AgentJob, checkpointId: string, step: number): Promise<AgentJob> {
-        const patched = await this.jobsRepository.patch(created.id, {
-            policySnapshot: { ...(created.policySnapshot ?? {}), resumeFromCheckpoint: { jobId: source.id, checkpointId, step } },
-        });
-        await this.events.record(created.id, 'job.resumed_from_checkpoint', {
-            message: `Continues from checkpoint ${step} of ${source.id}; the checkout is seeded again, so files the earlier run changed are not restored`,
-            payload: { jobId: created.id, checkpointId, step, fromJobId: source.id },
-        });
-        return patched ?? created;
-    }
 }

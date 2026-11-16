@@ -88,7 +88,7 @@ export function readModelSettings(env = process.env) {
     const timeoutSeconds = int('AGENT_REQUEST_TIMEOUT_SECONDS', 10, 900);
     return {
         requestTimeoutMs: timeoutSeconds === undefined ? undefined : timeoutSeconds * 1000,
-        maxRetries: int('AGENT_MODEL_RETRIES', 0, 6),
+        maxRetries: int('AGENT_MODEL_RETRIES', 3, 6),
         generation: {
             ...(Number.isFinite(temperature) ? { temperature: Math.min(2, Math.max(0, temperature)) } : {}),
             ...(int('AGENT_MAX_OUTPUT_TOKENS', 256, 200_000) !== undefined ? { maxTokens: int('AGENT_MAX_OUTPUT_TOKENS', 256, 200_000) } : {}),

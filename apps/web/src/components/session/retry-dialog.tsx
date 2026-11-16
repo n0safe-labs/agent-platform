@@ -53,7 +53,7 @@ export function RetryDialog({ jobId, children, size = 'default', defaultNote = '
             <DialogContent className="sm:max-w-lg">
                 <DialogHeader>
                     <DialogTitle>Retry this job</DialogTitle>
-                    <DialogDescription>A new run starts from the same ticket. Tell it what went wrong, any constraint, and what to do differently; it will act on that.</DialogDescription>
+                    <DialogDescription>Continues the same job from its last checkpoint, keeping the transcript and branch. Tell it what went wrong, any constraint, and what to do differently. To start a fresh job from the task, use “Replay from the same task”.</DialogDescription>
                 </DialogHeader>
                 <div className="grid gap-4">
                     <Field label="What failed" hint="The error, the wrong result, or the step that got stuck.">
@@ -69,7 +69,7 @@ export function RetryDialog({ jobId, children, size = 'default', defaultNote = '
                 </div>
                 <DialogFooter>
                     <Button variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
-                    <LoadingButton loading={retry.isPending} onClick={() => retry.mutate({ jobId, ...(note ? { note } : {}), ...(autonomous ? { autonomy: 'autonomous' as const } : {}) })}>Retry</LoadingButton>
+                    <LoadingButton loading={retry.isPending} onClick={() => retry.mutate({ jobId, ...(note ? { note } : {}), ...(autonomous ? { autonomy: 'autonomous' as const } : {}) })}>Continue</LoadingButton>
                 </DialogFooter>
             </DialogContent>
         </Dialog>
