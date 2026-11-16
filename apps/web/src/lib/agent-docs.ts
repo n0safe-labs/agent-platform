@@ -55,7 +55,7 @@ export const BUILTIN_HARNESSES: ReadonlyArray<{ key: string; label: string; spec
                     prompt: 'Make the smallest correct change that satisfies the plan. Follow AGENTS.md.',
                     requires: ['explore'],
                     tools: { allow: ['read_file', 'search', 'write', 'edit', 'shell', 'git_diff'] },
-                    budgets: { maxSteps: 60, maxMinutes: 30, maxTokens: 200_000, maxCostUsd: 3 },
+                    budgets: { maxSteps: 200, maxMinutes: 30, maxTokens: 200_000, maxCostUsd: 3 },
                     outputContract: { format: 'patch', fields: ['diff', 'testsRun'] },
                     approval: 'before',
                 },

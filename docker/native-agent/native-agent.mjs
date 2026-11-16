@@ -60,7 +60,7 @@ const selfCheck = readSelfCheck(process.env);
 // Extra phases around the run, chosen by the controller from how hard the task is (advisor, verifier).
 const phases = parsePhases(process.env.AGENT_PHASES);
 // Durable checkpoints, deterministic record/replay, steering, per-tool retries, stop/budget policy.
-const requestedMaxSteps = Math.min(500, Math.max(5, Number.parseInt(process.env.AGENT_MAX_STEPS ?? '', 10) || 60));
+const requestedMaxSteps = Math.min(500, Math.max(5, Number.parseInt(process.env.AGENT_MAX_STEPS ?? '', 10) || 200));
 const maxSteps = effectiveMaxSteps(requestedMaxSteps, effortPlan);
 const hardening = readHardeningConfig(process.env, maxSteps);
 console.log(`native agent: self-critique ${critiqueMode}, dry run ${dryRunMode}, ${effortPlanSummary(effortPlan, { maxSteps, temperature: generation.temperature })}`);

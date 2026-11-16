@@ -255,7 +255,7 @@ export function adaptAgentRepositoryConfig(config: Record<string, any>): AgentRe
         harnessDocumentVersion: config.harnessDocumentVersion ?? null,
         allowAccessRequests: config.allowAccessRequests ?? true,
         autonomy: config.autonomy === 'autonomous' ? 'autonomous' : 'interactive',
-        maxSteps: config.maxSteps ?? 60,
+        maxSteps: config.maxSteps ?? 200,
         toolPreset: config.toolPreset === 'no-shell' || config.toolPreset === 'read-only' ? config.toolPreset : 'full',
         effort: config.effort === 'quick' || config.effort === 'standard' || config.effort === 'thorough' ? config.effort : 'auto',
         mcpServers: config.mcpServers && typeof config.mcpServers === 'object' ? config.mcpServers : {},

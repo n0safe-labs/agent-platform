@@ -47,7 +47,7 @@ export function budgetPool(parentSnapshot: Record<string, unknown> | null | unde
     const explicit = normalizeSpawnBudget(snapshot.spawnBudgetPool) ?? normalizeSpawnBudget(snapshot.spawnBudget);
     if (explicit) return explicit;
 
-    const maxSteps = positiveInt(config?.maxSteps) ?? 60;
+    const maxSteps = positiveInt(config?.maxSteps) ?? 200;
     const minutes = Math.max(1, Math.ceil((positiveInt(config?.jobTimeoutSeconds) ?? 900) / 60));
     return { maxSteps, maxMinutes: minutes, maxCostUsd: null };
 }

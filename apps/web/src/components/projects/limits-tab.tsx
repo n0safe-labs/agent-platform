@@ -24,7 +24,7 @@ export function LimitsTab({ draft, set, where }: TabProps) {
                         label="Steps per run"
                         value={draft.maxSteps}
                         options={[...new Set([20, 40, 60, 100, 200, 500, draft.maxSteps])].sort((a, b) => a - b).map((n) => ({ value: n, label: `At most ${n}` }))}
-                        onChange={(maxSteps) => set({ maxSteps: num(maxSteps, 60) })}
+                        onChange={(maxSteps) => set({ maxSteps: num(maxSteps, 200) })}
                         hint="Model calls the agent may use. On the last one it is told to stop and summarise where it got to, so a long job ends with a report instead of an error."
                     />
                     <SelectField label="Worker size (CPU and memory)" value={draft.size} options={WORKER_SIZES.map((entry) => ({ value: entry.id as string, label: entry.label }))} onChange={(size) => set({ size })} />

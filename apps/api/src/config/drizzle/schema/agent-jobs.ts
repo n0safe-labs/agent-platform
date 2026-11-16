@@ -298,7 +298,7 @@ export const agentRepositoryConfigs = pgTable(
         /** How much the agent may involve people: interactive (may ask) | autonomous (decides alone, never waits). */
         autonomy: text('autonomy').notNull().default('interactive'),
         /** The most model calls one run may use; the last one is a wrap-up (the agent summarises where it stopped). */
-        maxSteps: integer('max_steps').notNull().default(60),
+        maxSteps: integer('max_steps').notNull().default(200),
         /** How much of the agent's own toolbox it gets: full | no-shell | read-only. */
         toolPreset: text('tool_preset').notNull().default('full'),
         /** How much care a run gets: auto (assessed per task) | quick | standard | thorough. Decides the advisor and verifier phases. */

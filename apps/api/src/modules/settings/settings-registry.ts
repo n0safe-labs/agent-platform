@@ -305,7 +305,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
         label: 'Default step budget',
         help: 'How many steps an agent may take when its repository policy does not say. Agents can ask for more.',
         type: 'number',
-        default: 60,
+        default: 200,
         scopes: ['global'],
         min: 5,
         max: 500,

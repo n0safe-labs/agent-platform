@@ -1,0 +1,1 @@
+ALTER TABLE "agent_repository_configs" ALTER COLUMN "max_steps" SET DEFAULT 200;

@@ -128,7 +128,7 @@ export function initialDraft(config: Config | undefined, binding: Binding | unde
         instructions: config?.instructions ?? '',
         allowAccessRequests: config?.allowAccessRequests ?? false,
         autonomy: config?.autonomy === 'autonomous' ? 'autonomous' : 'interactive',
-        maxSteps: config?.maxSteps ?? 60,
+        maxSteps: config?.maxSteps ?? 200,
         toolPreset: config?.toolPreset ?? 'full',
         effort: config?.effort ?? 'auto',
         mcpServers: config?.mcpServers ?? {},

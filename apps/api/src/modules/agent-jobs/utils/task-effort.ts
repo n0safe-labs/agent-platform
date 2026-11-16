@@ -149,7 +149,7 @@ export function resolveEffort(setting: EffortSetting, signals: TaskSignals): { t
  * The full decision: the tier and phases, plus the generation settings it earns (temperature) and a step budget, capped
  * by the platform's own maximum. `complexity` keeps the signals that moved the score so the decision can be recorded.
  */
-export function planEffort(setting: EffortSetting, signals: TaskSignals, { maxSteps = 60 }: { maxSteps?: number } = {}): EffortPlan {
+export function planEffort(setting: EffortSetting, signals: TaskSignals, { maxSteps = 200 }: { maxSteps?: number } = {}): EffortPlan {
     const resolved = resolveEffort(setting, signals);
     const assessed = assessTask(signals);
     const profile = EFFORT_PROFILES[resolved.tier];

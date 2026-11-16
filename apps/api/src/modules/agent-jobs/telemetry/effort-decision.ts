@@ -11,7 +11,7 @@ export interface EffortDecision extends EffortPlan {
     message: string;
 }
 
-export function buildEffortDecision(setting: EffortSetting, signals: TaskSignals, { maxSteps = 60 }: { maxSteps?: number } = {}): EffortDecision {
+export function buildEffortDecision(setting: EffortSetting, signals: TaskSignals, { maxSteps = 200 }: { maxSteps?: number } = {}): EffortDecision {
     const plan = planEffort(setting, signals, { maxSteps });
     const reasons = plan.reasons.length ? plan.reasons : ['no signal stood out'];
     return {

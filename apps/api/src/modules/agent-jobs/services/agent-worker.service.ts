@@ -522,7 +522,7 @@ export class AgentWorkerService {
             // Web, explore and search come from the central settings store (project overrides, then global, then the environment default).
             const projectKey = `${job.sourcePlugin}:${jobScope}`;
             // The full effort decision, now that the harness step cap is known: tier, phases, temperature and step budget.
-            const effortPlan = planEffort(effortSettingOf(config), effortSignals, { maxSteps: (harnessMaxSteps ?? config?.maxSteps ?? 60) + granted.steps });
+            const effortPlan = planEffort(effortSettingOf(config), effortSignals, { maxSteps: (harnessMaxSteps ?? config?.maxSteps ?? 200) + granted.steps });
             // Studio skills the team registered for this project: prompt context, so the agent starts with the playbooks.
             if (native) {
                 const resolution = await this.skills.resolve(projectKey).catch((error) => {
@@ -729,7 +729,7 @@ export class AgentWorkerService {
                     ...((config?.allowAccessRequests ?? true) ? { AGENT_ACCESS_REQUESTS: '1' } : {}),
                     AGENT_AUTONOMY: autonomy,
                     ...(effortPlan.phases.length ? { AGENT_PHASES: effortPlan.phases.join(',') } : {}),
-                    AGENT_MAX_STEPS: String(Math.min(500, Math.max(5, (harnessMaxSteps ?? config?.maxSteps ?? 60) + granted.steps))),
+                    AGENT_MAX_STEPS: String(Math.min(500, Math.max(5, (harnessMaxSteps ?? config?.maxSteps ?? 200) + granted.steps))),
                     AGENT_CONTEXT_REQUESTS: '1',
                     ...(native ? { AGENT_CHECKPOINT_DIR: CHECKPOINT_DIR } : {}),
                     ...(resume ? { AGENT_RESUME_CHECKPOINT: resume, AGENT_RESUME: '1' } : {}),

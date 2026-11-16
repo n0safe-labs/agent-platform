@@ -90,7 +90,7 @@ const PHASE_ORDER = ['plan', 'implement', 'verify'];
  * {"plan":{"steps":6},"implement":{"steps":30,"tokens":40000},"verify":{"steps":8,"minutes":4}}.
  * Steps are split over plan/implement/verify when unset; each exhausted phase may be extended once.
  */
-export function readAdaptiveBudgets(env = process.env, maxSteps = 60) {
+export function readAdaptiveBudgets(env = process.env, maxSteps = 200) {
     const phases = [];
     let configured = null;
     try {
@@ -174,7 +174,7 @@ export class PhaseBudget {
 }
 
 /** Every hardening switch, read once at startup. Unset means the historical behaviour. */
-export function readHardeningConfig(env = process.env, maxSteps = 60) {
+export function readHardeningConfig(env = process.env, maxSteps = 200) {
     const frozenAt = Date.parse(env.AGENT_FROZEN_TIME || '2024-01-01T00:00:00.000Z');
     const deterministic = String(env.AGENT_DETERMINISTIC ?? '').trim() === '1';
     return {
