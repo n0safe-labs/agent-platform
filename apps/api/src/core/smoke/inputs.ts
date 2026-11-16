@@ -127,6 +127,7 @@ export const SAMPLES: Record<string, SampleRule> = {
     'promptPreview.forJob': { from: ['agentJobs.list'], build: firstJobId },
     'promptPreview.sections': { from: [], build: () => ({ scope: 'github:smoke/project' }) },
     'runbooks.get': { from: ['runbooks.list'], build: (b) => { const row = first(b['runbooks.list'], 'runbooks'); return row ? all({ scope: str(row.scope), key: str(row.key) }) : undefined; } },
+    'automations.get': { from: ['automations.list'], build: (b) => { const row = first(b['automations.list'], 'automations'); return row ? all({ id: str(row.id) }) : undefined; } },
     'knowledge.freshness': { from: [], build: () => ({ project: 'github:smoke/project' }) },
     'actions.health': { from: [], build: () => ({ project: 'github:smoke/project' }) },
     'insights.search': { from: [], build: () => ({ query: 'smoke' }) },
