@@ -23,13 +23,21 @@ import { useJobSession, useNow, type JobDetail } from '@/components/session/use-
 import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
 import { deriveFiles } from '@/lib/job-view';
+import { anchorForEvent } from '@/lib/job-search';
 import { tabCount, tabForKey, tabFromSearch, tabSearch, type JobTab } from '@/lib/job-tabs';
 import { TERMINAL_STATES } from '@/lib/format';
 import { checkOutcomes } from '@/components/job/compare/model';
 import { cn } from '@/lib/utils';
 
+export type JobSearch = { tab?: JobTab; event?: string; at?: string; tool?: string };
+
 export const Route = createFileRoute('/jobs/$jobId')({
-    validateSearch: (search: Record<string, unknown>): { tab?: JobTab } => tabSearch(tabFromSearch(search)),
+    validateSearch: (search: Record<string, unknown>): JobSearch => ({
+        ...tabSearch(tabFromSearch(search)),
+        ...(typeof search.event === 'string' ? { event: search.event.slice(0, 100) } : {}),
+        ...(typeof search.at === 'string' ? { at: search.at.slice(0, 40) } : {}),
+        ...(typeof search.tool === 'string' ? { tool: search.tool.slice(0, 100) } : {}),
+    }),
     head: () => ({ meta: [{ title: 'Job · Agent Platform' }] }),
     component: JobDetailPage,
 });
@@ -62,7 +70,7 @@ type MobileView = 'session' | RailTab;
  */
 function JobDetailPage() {
     const { jobId } = Route.useParams();
-    const { tab: searchTab } = Route.useSearch();
+    const { tab: searchTab, event: searchEvent, at: searchAt, tool: searchTool } = Route.useSearch();
     const navigate = useNavigate();
     const tab = searchTab ?? 'overview';
     const goTab = (next: JobTab) => {
@@ -97,6 +105,18 @@ function JobDetailPage() {
     const controller = useTranscriptController(session, sessionLive);
     const inbox = useInbox(jobId, accessRequests);
     const now = useNow(data.live || children.some((child) => !TERMINAL_STATES.includes(child.state)));
+    const jumpedTo = useRef<string | null>(null);
+
+    // A global search opens this page with the event it matched; once the transcript has rows, open that row.
+    useEffect(() => {
+        if (!searchEvent || !session.items.length) return;
+        const key = `${searchEvent}|${searchTool ?? ''}|${searchAt ?? ''}`;
+        if (jumpedTo.current === key) return;
+        const domId = anchorForEvent(session.items, { eventId: searchEvent, toolCallId: searchTool, at: searchAt });
+        if (!domId) return;
+        jumpedTo.current = key;
+        controller.jumpTo(domId);
+    }, [searchEvent, searchTool, searchAt, session.items, controller]);
 
     // 1-5 switch the job's lens without stealing keys from a field the person is typing in.
     useEffect(() => {

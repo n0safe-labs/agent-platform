@@ -13,12 +13,14 @@ import type { TranscriptController } from '@/components/session/transcript-contr
 import type { JobDetail } from '@/components/session/use-job-session';
 import { TellAgent } from '@/components/tell-agent';
 import { invalidateRouters, orpc } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { canExplainFailure, canHandOff, failureCopyText } from '@/lib/job-actions';
 import { TERMINAL_STATES } from '@/lib/format';
 import type { Session } from '@/lib/session';
 import { exportFileName, exportJsonFileName, sessionToJson, sessionToMarkdown } from '@/lib/session-export';
 import { HandoffDialog, useExplainFailure } from './failure-actions';
+import { PinJobButton } from './job-pin';
 import { SimilarAction } from './similar-action';
 import { SpawnAction } from './spawn-action';
 import { ActionButton, Tip } from './tip';
@@ -52,6 +54,7 @@ export function QuickActions({ job, session, canWrite, controller, tellOpen, onT
 }) {
     const queryClient = useQueryClient();
     const navigate = useNavigate();
+    const { status } = useAuth();
     const finished = TERMINAL_STATES.includes(job.state);
     const refresh = () => {
         void queryClient.invalidateQueries({ queryKey: orpc.agentJobs.get.queryKey({ input: { jobId: job.id } }) });
@@ -109,6 +112,7 @@ export function QuickActions({ job, session, canWrite, controller, tellOpen, onT
             <SimilarAction job={job} />
             <SpawnAction job={job} canWrite={canWrite} />
             {!finished ? <WatchButton jobId={job.id} title={job.issueTitle ?? job.sourceRef} state={job.state} /> : null}
+            <PinJobButton job={job} user={status?.user?.login} size="icon-sm" />
             <Tip label="Ask the assistant about this run, beside the session">
                 <Button size="sm" variant="outline" className="shrink-0" aria-label="Ask the assistant about this job" onClick={() => openAssistant({ prompt: jobQuestion(job) })}>
                     <SparklesIcon /><span className="hidden xl:inline">Ask assistant</span>

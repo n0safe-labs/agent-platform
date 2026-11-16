@@ -6,7 +6,7 @@ export const agentJobEventsInput = z.object({
     jobId: z.string().uuid(),
     /** Return events strictly after this sequence (streaming cursor). */
     afterSeq: z.coerce.number().int().min(0).optional(),
-    limit: z.coerce.number().int().min(1).max(500).default(200),
+    limit: z.coerce.number().int().min(1).max(5000).default(200),
     /** With no cursor: return the NEWEST `limit` events (oldest first), not the oldest. A page of a long job. */
     tail: z.coerce.boolean().optional(),
 });

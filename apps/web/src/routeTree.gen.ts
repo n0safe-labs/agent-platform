@@ -19,6 +19,7 @@ import { Route as BoardRouteImport } from './routes/board'
 import { Route as BotRouteImport } from './routes/bot'
 import { Route as CapacityRouteImport } from './routes/capacity'
 import { Route as ChatRouteImport } from './routes/chat'
+import { Route as CostsRouteImport } from './routes/costs'
 import { Route as DeliveryRouteImport } from './routes/delivery'
 import { Route as EnvironmentsRouteImport } from './routes/environments'
 import { Route as ExtensionsRouteImport } from './routes/extensions'
@@ -97,6 +98,11 @@ const CapacityRoute = CapacityRouteImport.update({
 const ChatRoute = ChatRouteImport.update({
   id: '/chat',
   path: '/chat',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CostsRoute = CostsRouteImport.update({
+  id: '/costs',
+  path: '/costs',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DeliveryRoute = DeliveryRouteImport.update({
@@ -256,6 +262,7 @@ export interface FileRoutesByFullPath {
   '/bot': typeof BotRoute
   '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
+  '/costs': typeof CostsRoute
   '/delivery': typeof DeliveryRoute
   '/environments': typeof EnvironmentsRoute
   '/extensions': typeof ExtensionsRoute
@@ -297,6 +304,7 @@ export interface FileRoutesByTo {
   '/bot': typeof BotRoute
   '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
+  '/costs': typeof CostsRoute
   '/delivery': typeof DeliveryRoute
   '/environments': typeof EnvironmentsRoute
   '/extensions': typeof ExtensionsRoute
@@ -339,6 +347,7 @@ export interface FileRoutesById {
   '/bot': typeof BotRoute
   '/capacity': typeof CapacityRoute
   '/chat': typeof ChatRoute
+  '/costs': typeof CostsRoute
   '/delivery': typeof DeliveryRoute
   '/environments': typeof EnvironmentsRoute
   '/extensions': typeof ExtensionsRoute
@@ -382,6 +391,7 @@ export interface FileRouteTypes {
     | '/bot'
     | '/capacity'
     | '/chat'
+    | '/costs'
     | '/delivery'
     | '/environments'
     | '/extensions'
@@ -423,6 +433,7 @@ export interface FileRouteTypes {
     | '/bot'
     | '/capacity'
     | '/chat'
+    | '/costs'
     | '/delivery'
     | '/environments'
     | '/extensions'
@@ -464,6 +475,7 @@ export interface FileRouteTypes {
     | '/bot'
     | '/capacity'
     | '/chat'
+    | '/costs'
     | '/delivery'
     | '/environments'
     | '/extensions'
@@ -506,6 +518,7 @@ export interface RootRouteChildren {
   BotRoute: typeof BotRoute
   CapacityRoute: typeof CapacityRoute
   ChatRoute: typeof ChatRoute
+  CostsRoute: typeof CostsRoute
   DeliveryRoute: typeof DeliveryRoute
   EnvironmentsRoute: typeof EnvironmentsRoute
   ExtensionsRoute: typeof ExtensionsRoute
@@ -607,6 +620,13 @@ declare module '@tanstack/react-router' {
       path: '/chat'
       fullPath: '/chat'
       preLoaderRoute: typeof ChatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/costs': {
+      id: '/costs'
+      path: '/costs'
+      fullPath: '/costs'
+      preLoaderRoute: typeof CostsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/delivery': {
@@ -826,6 +846,7 @@ const rootRouteChildren: RootRouteChildren = {
   BotRoute: BotRoute,
   CapacityRoute: CapacityRoute,
   ChatRoute: ChatRoute,
+  CostsRoute: CostsRoute,
   DeliveryRoute: DeliveryRoute,
   EnvironmentsRoute: EnvironmentsRoute,
   ExtensionsRoute: ExtensionsRoute,

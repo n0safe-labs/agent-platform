@@ -18,6 +18,8 @@ import { ActivityPanel } from './activity-panel';
 import { AgentTree } from './agent-tree';
 import { DiscussedInAssistant } from './discussed';
 import { DiffAnnotationsPanel } from './diff-review';
+import { JobBulkActions } from './job-bulk-actions';
+import { JobPrivateNote } from './job-pin';
 import { ExtensionPanels, useJobPanels } from './extension-panels';
 import { ReviewFilesPanel } from './review-files-panel';
 import { FlowPanel } from './flow-panel';
@@ -98,7 +100,8 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
     className?: string;
 }) {
     const { session, events, accessRequests, children, sessionLive, live } = data;
-    const { canWrite } = useAuth();
+    const { canWrite, status } = useAuth();
+    const user = status?.user;
     const { panels, counts } = useRailCounts(job, data);
     const anyLive = live || children.some((child) => !TERMINAL_STATES.includes(child.state));
     const hasPlanGraph = planGraphOf(session) !== null;
@@ -146,7 +149,9 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                                 {hasDryRunPanel ? <AgentDryRun session={session} /> : null}
                             </section>
                         ) : null}
-                        <DiffAnnotationsPanel jobId={job.id} />
+                        <DiffAnnotationsPanel jobId={job.id} job={job} />
+                        <JobPrivateNote job={job} user={user?.login} />
+                        <JobBulkActions job={job} children={children} parent={data.parent} session={session} canWrite={canWrite} />
                         <MemoryCitations jobId={job.id} />
                         <FailureAutopsyPanel jobId={job.id} state={job.state} />
                         <CostBreakerPanel jobId={job.id} state={job.state} canWrite={canWrite} />

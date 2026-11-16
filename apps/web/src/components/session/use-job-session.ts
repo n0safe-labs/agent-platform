@@ -34,7 +34,7 @@ export function useJobSession(jobId: string, enabled = true) {
     const on = enabled && isMember;
     // SSE carries every change for this job; the interval only covers a dropped stream.
     const jobQuery = useQuery({ ...orpc.agentJobs.get.queryOptions({ input: { jobId } }), enabled: on, refetchInterval: 30_000 });
-    const eventsInput = { jobId, limit: 500, tail: true };
+    const eventsInput = { jobId, limit: 5000, tail: true };
     const eventsQuery = useQuery({ ...orpc.agentJobs.events.queryOptions({ input: eventsInput }), enabled: on, refetchInterval: 30_000 });
     const accessQuery = useQuery({ ...orpc.projects.jobAccessRequests.queryOptions({ input: { jobId } }), enabled: on, refetchInterval: 30_000 });
     const childrenQuery = useQuery({
