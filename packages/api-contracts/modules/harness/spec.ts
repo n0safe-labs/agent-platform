@@ -85,6 +85,21 @@ export const harnessToolsSchema = z.object({
 });
 export type HarnessTools = z.infer<typeof harnessToolsSchema>;
 
+export const HARNESS_HOOK_EVENTS = ['before_tool', 'after_tool'] as const;
+export type HarnessHookEvent = (typeof HARNESS_HOOK_EVENTS)[number];
+
+/** A command the harness runs around matching tools in the worker sandbox. Opt-in on the worker. */
+export const harnessHookSchema = z.object({
+    id: z.string().trim().min(1).max(64).default('hook'),
+    event: z.enum(HARNESS_HOOK_EVENTS).default('after_tool'),
+    /** Tool globs the hook applies to; empty means every tool. */
+    tools: z.array(z.string().trim().min(1).max(120)).default([]),
+    command: z.string().trim().min(1).max(500),
+    timeoutMs: z.number().int().min(100).max(120_000).default(30_000),
+    enabled: z.boolean().default(true),
+});
+export type HarnessHook = z.infer<typeof harnessHookSchema>;
+
 export const harnessOutputContractSchema = z.object({
     format: z.enum(HARNESS_OUTPUT_FORMATS).default('text'),
     /** Named outputs the phase must produce (a plan, a patch, a verdict...). */
@@ -127,6 +142,8 @@ export const harnessPhaseSchema = z.object({
     stopConditions: z.array(harnessStopConditionSchema).default([]),
     /** A person must approve before or after this phase. */
     approval: z.enum(HARNESS_APPROVAL_KINDS).default('none'),
+    /** Hook library commands attached to this phase; they run around the phase's matching tools. */
+    hooks: z.array(harnessHookSchema).default([]),
     /** Phase-level model routing; absent fields keep the harness/job setting. */
     model: harnessModelSchema.optional(),
 });
@@ -217,21 +234,6 @@ export const harnessCompletionContractSchema = z.object({
     verifyCommand: z.string().trim().max(2000).default(''),
 });
 export type HarnessCompletionContract = z.infer<typeof harnessCompletionContractSchema>;
-
-export const HARNESS_HOOK_EVENTS = ['before_tool', 'after_tool'] as const;
-export type HarnessHookEvent = (typeof HARNESS_HOOK_EVENTS)[number];
-
-/** A command the harness runs around matching tools in the worker sandbox. Opt-in on the worker. */
-export const harnessHookSchema = z.object({
-    id: z.string().trim().min(1).max(64).default('hook'),
-    event: z.enum(HARNESS_HOOK_EVENTS).default('after_tool'),
-    /** Tool globs the hook applies to; empty means every tool. */
-    tools: z.array(z.string().trim().min(1).max(120)).default([]),
-    command: z.string().trim().min(1).max(500),
-    timeoutMs: z.number().int().min(100).max(120_000).default(30_000),
-    enabled: z.boolean().default(true),
-});
-export type HarnessHook = z.infer<typeof harnessHookSchema>;
 
 export const HARNESS_ENVIRONMENT_KINDS = ['postgres', 'redis', 'browser', 'custom'] as const;
 export type HarnessEnvironmentKind = (typeof HARNESS_ENVIRONMENT_KINDS)[number];
@@ -464,6 +466,7 @@ function mergePhase(
             outputContract: { format: 'text', fields: [], schema: '' },
             stopConditions: [],
             approval: 'none',
+            hooks: [],
         } satisfies HarnessPhase);
 
     if (patch.name !== undefined) {
@@ -489,6 +492,10 @@ function mergePhase(
     if (patch.approval !== undefined) {
         next.approval = patch.approval;
         provenance[`${prefix}.approval`] = layer;
+    }
+    if (patch.hooks !== undefined) {
+        next.hooks = [...patch.hooks];
+        provenance[`${prefix}.hooks`] = layer;
     }
     if (patch.model !== undefined) {
         next.model = { ...next.model, ...patch.model };

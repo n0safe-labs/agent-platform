@@ -2,8 +2,26 @@ import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import { documentSchema } from '../documents';
 import { harnessRuntimeCapabilitySchema } from './capabilities';
-import { HARNESS_PHASE_ROLES, harnessLayerSchema, harnessOutputContractSchema, harnessSpecSchema, harnessVariableSchema } from './spec';
+import { harnessCapabilityInventorySchema, harnessCapabilityReportSchema } from './capability-requirements';
+import {
+    harnessExperimentConfigSchema,
+    harnessExperimentOutcomeInputSchema,
+    harnessExperimentOutcomeSchema,
+    harnessExperimentReportSchema,
+} from './experiments';
+import { harnessHookLibraryEntrySchema, harnessHookLibraryItemSchema, harnessHookSafetySchema } from './hook-library';
+import { harnessContractFieldSchema, harnessOutputContractBuildSchema } from './output-contract-builder';
+import { harnessPromptDiffSchema } from './prompt-diff';
+import {
+    HARNESS_OUTPUT_FORMATS,
+    HARNESS_PHASE_ROLES,
+    harnessLayerSchema,
+    harnessOutputContractSchema,
+    harnessSpecSchema,
+    harnessVariableSchema,
+} from './spec';
 import { HARNESS_TEMPLATE_IDS } from './templates';
+import { harnessRunRecordSchema, harnessUsageReportSchema } from './usage';
 
 export * from './spec';
 export * from './variables';
@@ -26,6 +44,12 @@ export * from './templates';
 export * from './variable-inference';
 export * from './estimate';
 export * from './trend';
+export * from './experiments';
+export * from './output-contract-builder';
+export * from './prompt-diff';
+export * from './hook-library';
+export * from './capability-requirements';
+export * from './usage';
 
 /** Names used by the studio integration. */
 export { diffHarnessSpecs as diffHarnessVersions } from './versions';
@@ -268,6 +292,40 @@ const conformanceTrendSchema = z.object({
     runs: z.number(),
 });
 
+const harnessExperimentRefInputSchema = z.object({
+    scope: z.string().trim().min(1).max(200),
+    key: z.string().trim().min(1).max(120),
+});
+
+const harnessVariantDocumentSchema = z.object({
+    kind: z.string(),
+    scope: z.string(),
+    key: z.string(),
+    version: z.number().nullable(),
+});
+
+const harnessExperimentAssignmentSchema = z.object({
+    jobId: z.string(),
+    percentage: z.number(),
+    bucket: z.number(),
+    variant: z.enum(['a', 'b']),
+    document: harnessVariantDocumentSchema,
+});
+
+const harnessPromptSourceSchema = z.union([
+    z.object({ text: z.string().max(50_000) }),
+    z.object({ document: harnessDocumentRefSchema, phaseId: z.string().trim().min(1).max(64).optional() }),
+]);
+
+const harnessHookAttachSchema = z.object({
+    document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+    spec: harnessSpecSchema,
+    attached: z.array(z.string()),
+    safety: z.array(harnessHookSafetySchema.extend({ key: z.string() })),
+    saved: z.boolean(),
+    warnings: z.array(z.string()),
+});
+
 /**
  * Harness Studio: validate, clone, move and preview stored harnesses without running a job.
  * Routes: /harness/*
@@ -475,6 +533,108 @@ export const harnessContract = oc.tag('Harness').prefix('/harness').router({
                 warnings: z.array(z.string()),
             }),
         ),
+    saveExperiment: oc
+        .route({ method: 'POST', path: '/experiments', summary: 'Create or replace a harness A/B experiment: control, candidate, split and guardrails' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200), key: z.string().trim().min(1).max(120), config: harnessExperimentConfigSchema }))
+        .output(z.object({ document: documentSchema })),
+    assignExperiment: oc
+        .route({ method: 'POST', path: '/experiments/assign', summary: 'Deterministically assign job ids to the control or candidate harness version' })
+        .input(
+            z.object({
+                experiment: harnessExperimentRefInputSchema,
+                jobIds: z.array(z.string().trim().min(1).max(200)).min(1).max(500),
+            }),
+        )
+        .output(
+            z.object({
+                experiment: harnessExperimentRefInputSchema,
+                percentage: z.number(),
+                assignments: z.array(harnessExperimentAssignmentSchema),
+            }),
+        ),
+    recordExperiment: oc
+        .route({ method: 'POST', path: '/experiments/record', summary: 'Record one job outcome against the arm its id deterministically lands on' })
+        .input(z.object({ experiment: harnessExperimentRefInputSchema, outcome: harnessExperimentOutcomeInputSchema }))
+        .output(
+            z.object({
+                experiment: harnessExperimentRefInputSchema,
+                assignment: harnessExperimentAssignmentSchema,
+                outcome: harnessExperimentOutcomeSchema.extend({ variant: z.enum(['a', 'b']) }),
+                recorded: z.number().int(),
+            }),
+        ),
+    experimentReport: oc
+        .route({ method: 'POST', path: '/experiments/report', summary: 'Compare both arms on success, duration, cost and eval score; check guardrails and pick a winner' })
+        .input(z.object({ experiment: harnessExperimentRefInputSchema }))
+        .output(harnessExperimentReportSchema),
+    outputContract: oc
+        .route({ method: 'POST', path: '/output-contract', summary: 'Build an output contract and JSON Schema from visual fields, with a sample payload and optional validation' })
+        .input(
+            z.object({
+                fields: z.array(harnessContractFieldSchema).max(100).default([]),
+                format: z.enum(HARNESS_OUTPUT_FORMATS).default('json'),
+                /** A pasted payload to validate against the generated contract. */
+                sample: z.string().max(50_000).optional(),
+            }),
+        )
+        .output(harnessOutputContractBuildSchema),
+    promptDiff: oc
+        .route({ method: 'POST', path: '/prompt-diff', summary: 'Render two prompts, or two stored phases, with chosen variables and diff them line by line and word by word' })
+        .input(
+            z.object({
+                from: harnessPromptSourceSchema,
+                to: harnessPromptSourceSchema,
+                variables: z.record(z.string(), z.unknown()).optional(),
+            }),
+        )
+        .output(harnessPromptDiffSchema),
+    hookLibrary: oc
+        .route({ method: 'GET', path: '/hooks', summary: 'List the reusable named hook commands stored in a scope, with their safety review' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200).default('global') }))
+        .output(z.object({ hooks: z.array(harnessHookLibraryItemSchema) })),
+    saveHook: oc
+        .route({ method: 'POST', path: '/hooks', summary: 'Store a named hook command; unsafe commands are kept but flagged and cannot be attached' })
+        .input(
+            z.object({
+                scope: z.string().trim().min(1).max(200).default('global'),
+                key: z.string().trim().min(1).max(120),
+                entry: harnessHookLibraryEntrySchema,
+            }),
+        )
+        .output(z.object({ document: documentSchema, item: harnessHookLibraryItemSchema })),
+    attachHooks: oc
+        .route({ method: 'POST', path: '/hooks/attach', summary: 'Attach library hooks to one phase; refuses unsafe commands unless they are fixed first' })
+        .input(
+            z.object({
+                document: harnessDocumentRefSchema,
+                phaseId: z.string().trim().min(1).max(64),
+                hooks: z.array(z.string().trim().min(1).max(120)).min(1).max(20),
+                save: z.boolean().default(false),
+            }),
+        )
+        .output(harnessHookAttachSchema),
+    capabilityRequirements: oc
+        .route({ method: 'POST', path: '/capability-requirements', summary: 'MCP, skills, knowledge, models and tools every harness needs, what satisfies them, and install hints by role' })
+        .input(
+            z.object({
+                scope: z.string().trim().min(1).max(200).default('global'),
+                keys: z.array(z.string().trim().min(1).max(120)).optional(),
+                inventory: harnessCapabilityInventorySchema.optional(),
+            }),
+        )
+        .output(harnessCapabilityReportSchema),
+    recordUsage: oc
+        .route({ method: 'POST', path: '/usage/record', summary: 'Record one harness run so the usage audit can aggregate success, duration and cost' })
+        .input(harnessRunRecordSchema)
+        .output(z.object({ document: documentSchema, record: harnessRunRecordSchema })),
+    usage: oc
+        .route({ method: 'GET', path: '/usage', summary: 'Per project and harness job counts, success, median duration and cost, and last use' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200).optional() }))
+        .output(harnessUsageReportSchema),
+    usageCsv: oc
+        .route({ method: 'GET', path: '/usage/csv', summary: 'The usage audit as CSV, one row per project and harness' })
+        .input(z.object({ scope: z.string().trim().min(1).max(200).optional() }))
+        .output(z.object({ csv: z.string() })),
 });
 
 export type HarnessContract = typeof harnessContract;

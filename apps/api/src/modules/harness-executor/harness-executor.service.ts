@@ -1,40 +1,74 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
+    HARNESS_EXPERIMENT_KIND,
+    HARNESS_HOOK_LIBRARY_KIND,
+    HARNESS_USAGE_KIND,
+    appendHarnessRunRecord,
     applyHarnessLintFixes,
     assignHarnessAb,
     assignHarnessCanary,
+    assignHarnessExperiment,
+    assignStoredOutcome,
     appendConformancePoint,
+    buildHarnessCapabilityReport,
     buildHarnessConformanceTrend,
     buildHarnessDag,
+    buildHarnessOutputContract,
     checkHarnessCapabilities,
     compileHarness,
+    diffHarnessPrompts,
     diffHarnessSpecs,
     estimateHarnessCost,
     HARNESS_CONFORMANCE_KIND,
     harnessApprovalMatrix,
+    harnessContractFieldSchema,
+    harnessExperimentOutcomeInputSchema,
+    harnessExperimentOutcomeSchema,
+    harnessHookLibraryEntrySchema,
+    harnessHookSchema,
+    harnessRunRecordSchema,
     harnessSpecSchema,
     harnessTemplateList,
+    harnessUsageCsv,
     importHarnessConfig,
     inferHarnessVariables,
     lintHarness,
+    lintHarnessHookCommand,
     mergeHarnessLayers,
     parseConformancePoints,
+    parseHarnessExperimentConfig,
+    promptSide,
+    renderHarnessPrompt,
     resolveEnvironmentDependencies,
     resolveHarnessCapabilities,
+    resolveHarnessVariables,
     runHarnessSampleSuite,
     suggestHarnessLintFixes,
+    summarizeHarnessExperiment,
+    summarizeHarnessUsage,
     unfixableHarnessLintIssues,
     type HarnessCompileDiagnostic,
     type HarnessConformanceRunPoint,
+    type HarnessExperimentConfig,
+    type HarnessExperimentOutcome,
+    type HarnessExperimentReport,
+    type HarnessExperimentStoredOutcome,
+    type HarnessHook,
+    type HarnessHookLibraryItem,
     type HarnessLayer,
     type HarnessLayerSpec,
     type HarnessLintOptions,
+    type HarnessOutputContractBuild,
     type HarnessPhase,
+    type HarnessPromptDiff,
+    type HarnessPromptSide,
     type HarnessRecordedSample,
+    type HarnessRunRecord,
     type HarnessRuntimeCapabilityInput,
     type HarnessSpec,
     type HarnessSpecDiff,
     type HarnessTemplateEntry,
+    type HarnessUsageReport,
     type HarnessVariableInferenceResult,
 } from '@agent-platform/api-contracts';
 import { z } from 'zod';
@@ -42,6 +76,7 @@ import { DocumentsService, type DocumentView } from '@/modules/documents/documen
 import type {
     HarnessCapabilityGap,
     HarnessCapabilityKind,
+    HarnessCapabilityReportRequest,
     HarnessCloneRequest,
     HarnessConformanceReport,
     HarnessConformanceRequest,
@@ -56,6 +91,12 @@ import type {
     HarnessExecutionProfile,
     HarnessExecutionRefusal,
     HarnessExecutorRequest,
+    HarnessExperimentAssignRequest,
+    HarnessExperimentRecordRequest,
+    HarnessExperimentRef,
+    HarnessExperimentSaveRequest,
+    HarnessHookAttachRequest,
+    HarnessHookSaveRequest,
     HarnessImportRequest,
     HarnessJobCompletionContract,
     HarnessJobContext,
@@ -66,7 +107,11 @@ import type {
     HarnessLintRequest,
     HarnessModelCapability,
     HarnessModelRouting,
+    HarnessOutputContractRequest,
     HarnessPhaseModelRoutingInput,
+    HarnessPromptDiffRequest,
+    HarnessPromptSourceRequest,
+    HarnessUsageRecordRequest,
     HarnessVariableInferenceRequest,
 } from './harness-executor.types';
 
@@ -481,6 +526,7 @@ export class HarnessExecutorService {
                 outputContract: phase.outputContract,
                 stopConditions: phase.stopConditions,
                 approval: phase.approval,
+                hooks: source?.hooks ?? [],
                 model: modelConfig?.model ?? phaseModel(routing, phase),
                 modelConfig,
                 approvals,
@@ -837,6 +883,337 @@ export class HarnessExecutorService {
 
     private async read(ref: HarnessDocumentRef): Promise<DocumentView> {
         return this.documents.get(kindOf(ref), ref.scope, ref.key, ref.version);
+    }
+
+    // ------------------------------------------------------------------ A/B experiments
+
+    /** Store an experiment config. Recorded outcomes are kept when the same experiment is edited. */
+    async saveExperiment(request: HarnessExperimentSaveRequest): Promise<DocumentView> {
+        const config = parseHarnessExperimentConfig(request.config);
+        let outcomes: unknown[] = [];
+        try {
+            const existing = await this.documents.get(HARNESS_EXPERIMENT_KIND, request.scope, request.key);
+            if (Array.isArray(existing.data.outcomes)) outcomes = existing.data.outcomes;
+        } catch (error) {
+            if (!(error instanceof NotFoundException)) throw error;
+        }
+        return this.documents.put(HARNESS_EXPERIMENT_KIND, request.scope, request.key, { config, outcomes });
+    }
+
+    private async readExperiment(ref: HarnessExperimentRef): Promise<{
+        document: DocumentView;
+        config: HarnessExperimentConfig;
+        outcomes: HarnessExperimentStoredOutcome[];
+    }> {
+        const document = await this.documents.get(HARNESS_EXPERIMENT_KIND, ref.scope, ref.key);
+        let config: HarnessExperimentConfig;
+        try {
+            config = parseHarnessExperimentConfig(document.data.config);
+        } catch {
+            throw new BadRequestException(`Experiment “${ref.key}” has no valid control/candidate configuration`);
+        }
+        const stored = z
+            .array(harnessExperimentOutcomeSchema.extend({ variantForAssignment: z.enum(['a', 'b']) }))
+            .safeParse(document.data.outcomes);
+        return { document, config, outcomes: stored.success ? stored.data : [] };
+    }
+
+    async assignExperiment(request: HarnessExperimentAssignRequest): Promise<{
+        experiment: HarnessExperimentRef;
+        percentage: number;
+        assignments: Array<{
+            jobId: string;
+            percentage: number;
+            bucket: number;
+            variant: 'a' | 'b';
+            document: { kind: string; scope: string; key: string; version: number | null };
+        }>;
+    }> {
+        const { config } = await this.readExperiment(request.experiment);
+        const seen = new Set<string>();
+        const assignments = request.jobIds
+            .filter((jobId) => {
+                if (seen.has(jobId)) return false;
+                seen.add(jobId);
+                return true;
+            })
+            .map((jobId) => {
+                const assignment = assignHarnessExperiment(config, jobId);
+                return {
+                    jobId,
+                    percentage: assignment.percentage,
+                    bucket: assignment.bucket,
+                    variant: assignment.variant,
+                    document: {
+                        kind: assignment.document.kind ?? 'harness',
+                        scope: assignment.document.scope,
+                        key: assignment.document.key,
+                        version: assignment.document.version ?? null,
+                    },
+                };
+            });
+        return { experiment: request.experiment, percentage: config.percentage, assignments };
+    }
+
+    async recordExperimentOutcome(request: HarnessExperimentRecordRequest): Promise<{
+        experiment: HarnessExperimentRef;
+        assignment: {
+            jobId: string;
+            percentage: number;
+            bucket: number;
+            variant: 'a' | 'b';
+            document: { kind: string; scope: string; key: string; version: number | null };
+        };
+        outcome: HarnessExperimentOutcome & { variant: 'a' | 'b' };
+        recorded: number;
+    }> {
+        const existing = await this.readExperiment(request.experiment);
+        const parsed = harnessExperimentOutcomeInputSchema.parse(request.outcome);
+        const outcome: HarnessExperimentOutcome = {
+            jobId: parsed.jobId,
+            success: parsed.success,
+            durationMs: parsed.durationMs,
+            costUsd: parsed.costUsd ?? 0,
+            evalScore: parsed.evalScore ?? null,
+            at: parsed.at?.trim() || new Date().toISOString(),
+        };
+        const assignment = assignHarnessExperiment(existing.config, outcome.jobId);
+        const stored = assignStoredOutcome(existing.config, outcome);
+        const outcomes = [...existing.outcomes.filter((entry) => entry.jobId !== stored.jobId), stored];
+        await this.documents.put(HARNESS_EXPERIMENT_KIND, request.experiment.scope, request.experiment.key, {
+            config: existing.config,
+            outcomes,
+        });
+        await this.recordUsage({
+            project: request.experiment.scope,
+            harnessKey: assignment.document.key,
+            harnessVersion: assignment.document.version ?? null,
+            jobId: outcome.jobId,
+            status: outcome.success ? 'succeeded' : 'failed',
+            durationMs: outcome.durationMs,
+            costUsd: outcome.costUsd,
+            evalScore: outcome.evalScore,
+            variant: assignment.variant,
+            experiment: request.experiment.key,
+            at: outcome.at,
+        });
+        return {
+            experiment: request.experiment,
+            assignment: {
+                jobId: assignment.jobId,
+                percentage: assignment.percentage,
+                bucket: assignment.bucket,
+                variant: assignment.variant,
+                document: {
+                    kind: assignment.document.kind ?? 'harness',
+                    scope: assignment.document.scope,
+                    key: assignment.document.key,
+                    version: assignment.document.version ?? null,
+                },
+            },
+            outcome: { ...outcome, variant: stored.variantForAssignment },
+            recorded: outcomes.length,
+        };
+    }
+
+    async experimentReport(ref: HarnessExperimentRef): Promise<HarnessExperimentReport> {
+        const { config, outcomes } = await this.readExperiment(ref);
+        const report = summarizeHarnessExperiment(config, outcomes);
+        return { ...report, experiment: { ...report.experiment, scope: ref.scope, key: ref.key } };
+    }
+
+    // ------------------------------------------------------------------ output contract and prompt diff
+
+    /** Turn the visual field list into a contract plus JSON Schema and a sample payload. */
+    buildOutputContract(request: HarnessOutputContractRequest): HarnessOutputContractBuild {
+        const fields = request.fields.map((field) => harnessContractFieldSchema.parse(field));
+        return buildHarnessOutputContract(fields, request.format ?? 'json', request.sample);
+    }
+
+    /** Render both prompt sources with the same variable values, then diff them. */
+    async promptDiff(request: HarnessPromptDiffRequest): Promise<HarnessPromptDiff> {
+        const variables = request.variables ?? {};
+        const before = await this.renderPromptSource(request.from, variables);
+        const after = await this.renderPromptSource(request.to, variables);
+        return diffHarnessPrompts(before, after);
+    }
+
+    private async renderPromptSource(
+        source: HarnessPromptSourceRequest,
+        variables: Record<string, unknown>,
+    ): Promise<HarnessPromptSide> {
+        if (source.text !== undefined) {
+            const literal = Object.fromEntries(
+                Object.entries(variables).filter(
+                    (entry): entry is [string, string | number | boolean] =>
+                        typeof entry[1] === 'string' || typeof entry[1] === 'number' || typeof entry[1] === 'boolean',
+                ),
+            );
+            const rendered = renderHarnessPrompt(source.text, literal);
+            return promptSide(rendered.text, rendered.missing);
+        }
+        if (!source.document) throw new BadRequestException('A prompt source needs either text or a document');
+        const document = await this.read(source.document);
+        const spec = parseSpec(document.data);
+        const phase = source.phaseId ? spec.phases.find((entry) => entry.id === source.phaseId) : spec.phases[0];
+        if (!phase) {
+            throw new BadRequestException(
+                source.phaseId
+                    ? `Harness “${document.key}” has no phase “${source.phaseId}”`
+                    : `Harness “${document.key}” declares no phase`,
+            );
+        }
+        const resolved = resolveHarnessVariables(spec.variables, variables);
+        const rendered = renderHarnessPrompt(phase.prompt, resolved.values);
+        return promptSide(rendered.text, rendered.missing, {
+            document: { scope: document.scope, key: document.key, version: document.version },
+            phaseId: phase.id,
+        });
+    }
+
+    // ------------------------------------------------------------------ hook library
+
+    /** Reusable named hook commands stored as documents, each with its safety review. */
+    async hookLibrary(scope: string): Promise<{ hooks: HarnessHookLibraryItem[] }> {
+        const documents = await this.documents.list(HARNESS_HOOK_LIBRARY_KIND, scope);
+        const hooks = documents.flatMap((document): HarnessHookLibraryItem[] => {
+            const entry = harnessHookLibraryEntrySchema.safeParse(document.data);
+            if (!entry.success) return [];
+            return [
+                {
+                    key: document.key,
+                    scope: document.scope,
+                    version: document.version,
+                    entry: entry.data,
+                    safety: lintHarnessHookCommand(entry.data.command),
+                },
+            ];
+        });
+        return { hooks };
+    }
+
+    async saveHook(request: HarnessHookSaveRequest): Promise<{ document: DocumentView; item: HarnessHookLibraryItem }> {
+        const entry = harnessHookLibraryEntrySchema.parse({ ...request.entry, name: request.entry.name || request.key });
+        const document = await this.documents.put(HARNESS_HOOK_LIBRARY_KIND, request.scope, request.key, entry);
+        return {
+            document,
+            item: { key: request.key, scope: request.scope, version: document.version, entry, safety: lintHarnessHookCommand(entry.command) },
+        };
+    }
+
+    /** Attach library hooks to one phase. An unsafe command stops the attach and names the issue. */
+    async attachHooks(request: HarnessHookAttachRequest): Promise<{
+        document: { kind: string; scope: string; key: string; version: number };
+        spec: HarnessSpec;
+        attached: string[];
+        safety: Array<{ key: string; safe: boolean; issues: HarnessHookLibraryItem['safety']['issues'] }>;
+        saved: boolean;
+        warnings: string[];
+    }> {
+        const document = await this.read(request.document);
+        const spec = parseSpec(document.data);
+        const phase = spec.phases.find((entry) => entry.id === request.phaseId);
+        if (!phase) throw new BadRequestException(`Harness “${document.key}” has no phase “${request.phaseId}”`);
+
+        const library = await this.documentLibrary(document.scope);
+        const safety: Array<{ key: string; safe: boolean; issues: HarnessHookLibraryItem['safety']['issues'] }> = [];
+        const warnings: string[] = [];
+        const hooks: HarnessHook[] = [];
+        for (const key of request.hooks) {
+            const entry = library.get(key);
+            if (!entry) throw new BadRequestException(`No hook library entry named “${key}” in ${document.scope}`);
+            const review = lintHarnessHookCommand(entry.command);
+            safety.push({ key, ...review });
+            if (!review.safe) {
+                throw new BadRequestException(
+                    `Hook “${key}” is unsafe: ${review.issues.filter((issue) => issue.severity === 'error').map((issue) => issue.message).join('; ')}`,
+                );
+            }
+            for (const issue of review.issues) warnings.push(`Hook “${key}”: ${issue.message}`);
+            hooks.push(
+                harnessHookSchema.parse({
+                    id: key,
+                    event: entry.event,
+                    tools: entry.tools,
+                    command: entry.command,
+                    timeoutMs: entry.timeoutMs,
+                    enabled: true,
+                }),
+            );
+        }
+
+        for (const hook of hooks) {
+            const index = phase.hooks.findIndex((entry) => entry.id === hook.id);
+            if (index === -1) phase.hooks.push(hook);
+            else phase.hooks[index] = hook;
+        }
+        const next = harnessSpecSchema.parse(spec);
+        let saved = false;
+        let address = { kind: document.kind, scope: document.scope, key: document.key, version: document.version };
+        if (request.save) {
+            const written = await this.documents.put(document.kind, document.scope, document.key, { ...next });
+            address = { kind: written.kind, scope: written.scope, key: written.key, version: written.version };
+            saved = true;
+        }
+        return { document: address, spec: next, attached: hooks.map((hook) => hook.id), safety, saved, warnings };
+    }
+
+    private async documentLibrary(scope: string): Promise<Map<string, HarnessHookLibraryItem['entry']>> {
+        const documents = await this.documents.list(HARNESS_HOOK_LIBRARY_KIND, scope);
+        const library = new Map<string, HarnessHookLibraryItem['entry']>();
+        for (const document of documents) {
+            const entry = harnessHookLibraryEntrySchema.safeParse(document.data);
+            if (entry.success) library.set(document.key, entry.data);
+        }
+        return library;
+    }
+
+    // ------------------------------------------------------------------ capability requirements
+
+    /** Aggregate what every harness in a scope needs and whether the supplied inventory covers it. */
+    async capabilityRequirements(request: HarnessCapabilityReportRequest) {
+        const documents = await this.documents.list('harness', request.scope);
+        const wanted = request.keys ? new Set(request.keys) : null;
+        const specs = documents.flatMap((document) => {
+            if (wanted && !wanted.has(document.key)) return [];
+            const parsed = harnessSpecSchema.safeParse(document.data);
+            return parsed.success ? [{ scope: document.scope, key: document.key, spec: parsed.data }] : [];
+        });
+        return buildHarnessCapabilityReport(specs, request.inventory ?? {});
+    }
+
+    // ------------------------------------------------------------------ usage audit
+
+    /** Append one run to the project + harness usage document. */
+    async recordUsage(request: HarnessUsageRecordRequest): Promise<{ document: DocumentView; record: HarnessRunRecord }> {
+        const record = harnessRunRecordSchema.parse({ ...request, at: (request.at ?? '').trim() || new Date().toISOString() });
+        let existing: HarnessRunRecord[] = [];
+        try {
+            const document = await this.documents.get(HARNESS_USAGE_KIND, record.project, record.harnessKey);
+            const parsed = z.array(harnessRunRecordSchema).safeParse(document.data.records);
+            if (parsed.success) existing = parsed.data;
+        } catch (error) {
+            if (!(error instanceof NotFoundException)) throw error;
+        }
+        const document = await this.documents.put(HARNESS_USAGE_KIND, record.project, record.harnessKey, {
+            records: appendHarnessRunRecord(existing, record),
+        });
+        return { document, record };
+    }
+
+    /** Per project and harness: jobs, success, medians and the last run. */
+    async usage(scope?: string): Promise<HarnessUsageReport> {
+        const documents = await this.documents.list(HARNESS_USAGE_KIND, scope);
+        const records = documents.flatMap((document) => {
+            const parsed = z.array(harnessRunRecordSchema).safeParse(document.data.records);
+            return parsed.success ? parsed.data : [];
+        });
+        return summarizeHarnessUsage(records);
+    }
+
+    async usageCsv(scope?: string): Promise<{ csv: string }> {
+        const report = await this.usage(scope);
+        return { csv: harnessUsageCsv(report.rows) };
     }
 
     private async canaryConfigFor(request: HarnessExecutorRequest): Promise<{ percentage: number; document: HarnessDocumentRef | null }> {

@@ -4,24 +4,31 @@ import type {
     HarnessApprovalKind,
     HarnessBudgets,
     HarnessCanaryAssignment,
+    HarnessCapabilityInventoryInput,
     HarnessCompletionCheck,
     HarnessConformanceRunPoint,
     HarnessConformanceTrend,
+    HarnessContractFieldInput,
     HarnessCostAssumptions,
     HarnessCostEstimate,
     HarnessDag,
     HarnessEnvironmentResolution,
     HarnessEnvironmentService,
+    HarnessExperimentConfigInput,
+    HarnessExperimentOutcomeInput,
     HarnessHook,
+    HarnessHookLibraryEntryInput,
     HarnessLayer,
     HarnessLayerSpec,
     HarnessLintFix,
     HarnessLintIssue,
     HarnessOutputContract,
+    HarnessOutputFormat,
     HarnessPhaseRole,
     HarnessRecordedSample,
     HarnessRecordedSampleResult,
     HarnessResolvedCapabilities,
+    HarnessRunRecordInput,
     HarnessRuntimeCapabilityInput,
     HarnessSpec,
     HarnessSpecDiff,
@@ -130,6 +137,8 @@ export interface HarnessExecutionPhase {
     outputContract: HarnessOutputContract;
     stopConditions: HarnessStopCondition[];
     approval: HarnessApprovalKind;
+    /** Hook library commands attached to this phase. */
+    hooks: HarnessHook[];
     /** Model for this phase, from routing; null means the job default applies. */
     model: string | null;
     /** Provider/model/temperature for this phase, resolved from the phase, harness routing and request. */
@@ -331,3 +340,63 @@ export interface HarnessConfigImportRequest {
     id?: string;
     name?: string;
 }
+
+export interface HarnessExperimentRef {
+    scope: string;
+    key: string;
+}
+
+export interface HarnessExperimentSaveRequest {
+    scope: string;
+    key: string;
+    config: HarnessExperimentConfigInput;
+}
+
+export interface HarnessExperimentAssignRequest {
+    experiment: HarnessExperimentRef;
+    jobIds: string[];
+}
+
+export interface HarnessExperimentRecordRequest {
+    experiment: HarnessExperimentRef;
+    outcome: HarnessExperimentOutcomeInput;
+}
+
+export interface HarnessOutputContractRequest {
+    fields: HarnessContractFieldInput[];
+    format?: HarnessOutputFormat;
+    sample?: string;
+}
+
+export interface HarnessPromptSourceRequest {
+    text?: string;
+    document?: HarnessDocumentRef;
+    phaseId?: string;
+}
+
+export interface HarnessPromptDiffRequest {
+    from: HarnessPromptSourceRequest;
+    to: HarnessPromptSourceRequest;
+    variables?: Record<string, unknown>;
+}
+
+export interface HarnessHookSaveRequest {
+    scope: string;
+    key: string;
+    entry: HarnessHookLibraryEntryInput;
+}
+
+export interface HarnessHookAttachRequest {
+    document: HarnessDocumentRef;
+    phaseId: string;
+    hooks: string[];
+    save?: boolean;
+}
+
+export interface HarnessCapabilityReportRequest {
+    scope: string;
+    keys?: string[];
+    inventory?: HarnessCapabilityInventoryInput;
+}
+
+export type HarnessUsageRecordRequest = HarnessRunRecordInput;

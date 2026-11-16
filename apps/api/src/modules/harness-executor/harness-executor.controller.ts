@@ -86,4 +86,71 @@ export class HarnessExecutorController {
     importConfig() {
         return implement(harnessContract.importConfig).handler(async ({ input }) => this.harnesses.importConfig(input));
     }
+
+    @Implement(harnessContract.saveExperiment)
+    saveExperiment() {
+        return implement(harnessContract.saveExperiment).handler(async ({ input }) => ({
+            document: await this.harnesses.saveExperiment(input),
+        }));
+    }
+
+    @Implement(harnessContract.assignExperiment)
+    assignExperiment() {
+        return implement(harnessContract.assignExperiment).handler(async ({ input }) => this.harnesses.assignExperiment(input));
+    }
+
+    @Implement(harnessContract.recordExperiment)
+    recordExperiment() {
+        return implement(harnessContract.recordExperiment).handler(async ({ input }) => this.harnesses.recordExperimentOutcome(input));
+    }
+
+    @Implement(harnessContract.experimentReport)
+    experimentReport() {
+        return implement(harnessContract.experimentReport).handler(async ({ input }) => this.harnesses.experimentReport(input.experiment));
+    }
+
+    @Implement(harnessContract.outputContract)
+    outputContract() {
+        return implement(harnessContract.outputContract).handler(async ({ input }) => this.harnesses.buildOutputContract(input));
+    }
+
+    @Implement(harnessContract.promptDiff)
+    promptDiff() {
+        return implement(harnessContract.promptDiff).handler(async ({ input }) => this.harnesses.promptDiff(input));
+    }
+
+    @Implement(harnessContract.hookLibrary)
+    hookLibrary() {
+        return implement(harnessContract.hookLibrary).handler(async ({ input }) => this.harnesses.hookLibrary(input.scope));
+    }
+
+    @Implement(harnessContract.saveHook)
+    saveHook() {
+        return implement(harnessContract.saveHook).handler(async ({ input }) => this.harnesses.saveHook(input));
+    }
+
+    @Implement(harnessContract.attachHooks)
+    attachHooks() {
+        return implement(harnessContract.attachHooks).handler(async ({ input }) => this.harnesses.attachHooks(input));
+    }
+
+    @Implement(harnessContract.capabilityRequirements)
+    capabilityRequirements() {
+        return implement(harnessContract.capabilityRequirements).handler(async ({ input }) => this.harnesses.capabilityRequirements(input));
+    }
+
+    @Implement(harnessContract.recordUsage)
+    recordUsage() {
+        return implement(harnessContract.recordUsage).handler(async ({ input }) => this.harnesses.recordUsage(input));
+    }
+
+    @Implement(harnessContract.usage)
+    usage() {
+        return implement(harnessContract.usage).handler(async ({ input }) => this.harnesses.usage(input.scope));
+    }
+
+    @Implement(harnessContract.usageCsv)
+    usageCsv() {
+        return implement(harnessContract.usageCsv).handler(async ({ input }) => this.harnesses.usageCsv(input.scope));
+    }
 }

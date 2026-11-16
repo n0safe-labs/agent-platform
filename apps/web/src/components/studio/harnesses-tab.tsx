@@ -17,6 +17,9 @@ import { HarnessTemplateGallery } from './harness-templates';
 import { HarnessConformanceTrendPanel } from './harness-trend';
 import { HarnessVariableInferenceDialog, variableLinesFromInference } from './harness-variables';
 import { HarnessApprovalField, HarnessCapabilitiesFields, approvalText, harnessCapabilityDraft, harnessCapabilityFields, parseApprovalRules } from './harness-capabilities';
+import { HarnessExperimentPanel, HarnessUsagePanel } from './harness-experiments';
+import { HarnessOutputContractPanel, HarnessPromptDiffPanel } from './harness-contract';
+import { HarnessCapabilityReportPanel, HarnessHookLibraryPanel } from './harness-capability-report';
 
 interface PhaseLine {
     id: string;
@@ -414,6 +417,12 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
 
                 <HarnessDiffPanel scope={document.scope} key={document.key} versions={versions.data?.documents ?? []} />
 
+                <HarnessExperimentPanel scope={document.scope} key={document.key} version={document.version} />
+
+                <HarnessOutputContractPanel />
+
+                <HarnessPromptDiffPanel scope={document.scope} key={document.key} version={document.version} />
+
                 <p className="text-xs text-muted-foreground">Tip: Ctrl/Cmd+S saves a new version. Keys are stable; use Duplicate for a new name.</p>
             </div>
         </EditorDialog>
@@ -430,6 +439,9 @@ export function HarnessesTab({ scope, canWrite }: { scope: string; canWrite: boo
             <HarnessTemplateGallery scope={scope} canWrite={canWrite} />
             <HarnessImportConfigPanel scope={scope} />
             <HarnessTransfer scope={scope} documents={documents.data?.documents ?? []} canWrite={canWrite} />
+            <HarnessUsagePanel scope={scope} />
+            <HarnessCapabilityReportPanel scope={scope} />
+            <HarnessHookLibraryPanel scope={scope} />
             <DocumentGrid
                 kind="harness"
                 scope={scope}
