@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@n0safe-labs/ui/compon
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { EmptyState, Field, ListSkeleton, Notice, PageHeader, SelectField, Stat, StatusBadge, TextField, toast, type Tone } from '@/components/app/kit';
 import { ScoreTrend } from '@/components/quality/trend';
+import { QualityFleet } from '@/components/observability/quality-fleet';
 import { orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { relativeTime } from '@/lib/format';
@@ -233,6 +234,7 @@ export function QualityConsole() {
                         <TabsTrigger value="mutation">Mutation plan</TabsTrigger>
                         <TabsTrigger value="flaky">Flaky index</TabsTrigger>
                         <TabsTrigger value="trend">Score trend</TabsTrigger>
+                        <TabsTrigger value="fleet">Fleet</TabsTrigger>
                         <TabsTrigger value="proof">Proof of fix</TabsTrigger>
                         <TabsTrigger value="review">Adversarial review</TabsTrigger>
                     </TabsList>
@@ -495,6 +497,10 @@ export function QualityConsole() {
                     <div className="mt-4">
                         <ScoreTrend runs={flaky.runs} />
                     </div>
+                </TabsContent>
+
+                <TabsContent value="fleet" className="pt-4">
+                    <QualityFleet repository={repository} ready={ready} />
                 </TabsContent>
 
                 <TabsContent value="proof" className="pt-4">
