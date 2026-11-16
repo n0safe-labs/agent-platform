@@ -25,11 +25,41 @@ const write = (key: string, value: boolean): void => {
     }
 };
 
-export function usePersistentOpen(key: string, initial: boolean): [boolean, (value: boolean) => void] {
-    const [open, setOpenState] = useState(() => read(key) ?? initial);
+export function useStoredOpen(key: string | undefined, initial: boolean): [boolean, (value: boolean) => void] {
+    const [open, setOpenState] = useState(() => (key ? (read(key) ?? initial) : initial));
     const setOpen = (value: boolean) => {
-        write(key, value);
+        if (key) write(key, value);
         setOpenState(value);
     };
     return [open, setOpen];
+}
+
+export function usePersistentOpen(key: string, initial: boolean): [boolean, (value: boolean) => void] {
+    return useStoredOpen(key, initial);
+}
+
+const readNumber = (key: string): number | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+        const value = Number(window.sessionStorage.getItem(`${PREFIX}${key}`));
+        return Number.isFinite(value) && value > 0 ? value : null;
+    } catch {
+        return null;
+    }
+};
+
+/** A bounded counter that survives an unmounted windowed row (the group's “show more”). */
+export function usePersistentCount(key: string, initial: number): [number, (value: number) => void] {
+    const [count, setCountState] = useState(() => readNumber(key) ?? initial);
+    const setCount = (value: number) => {
+        if (typeof window !== 'undefined') {
+            try {
+                window.sessionStorage.setItem(`${PREFIX}${key}`, String(value));
+            } catch {
+                // ignore
+            }
+        }
+        setCountState(value);
+    };
+    return [count, setCount];
 }

@@ -26,7 +26,7 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@n0safe-labs/ui/components/shadcn/collapsible';
 import { duration } from '@/lib/format';
 import { describeTool, groupSummary, toolKind, type Chip, type ToolKind } from '@/lib/tool-view';
-import { usePersistentOpen } from '@/lib/expand-state';
+import { usePersistentCount, usePersistentOpen, useStoredOpen } from '@/lib/expand-state';
 import { diffStat, toolDomId } from '@/lib/job-view';
 import { explainToolPrompt } from '@/lib/hitl';
 import { CopyButton } from './copy-button';
@@ -45,8 +45,8 @@ const HARD_CAP = 60_000; // shortcut: a longer output is cut with a note; the fu
 export { CopyButton };
 
 /** Long text is cut to a preview; "Show more" reveals it (up to a hard cap) so a 5 MB log cannot freeze the page. */
-export function CodeBlock({ title, text, error }: { title: string; text: string; error?: boolean }) {
-    const [more, setMore] = useState(false);
+export function CodeBlock({ title, text, error, stateKey }: { title: string; text: string; error?: boolean; stateKey?: string }) {
+    const [more, setMore] = useStoredOpen(stateKey ? `code:${stateKey}` : undefined, false);
     const limit = more ? HARD_CAP : PREVIEW;
     const cut = text.length > limit;
     return (
@@ -64,6 +64,17 @@ export function CodeBlock({ title, text, error }: { title: string; text: string;
                 </div>
             ) : null}
         </div>
+    );
+}
+
+/** A native <details> whose open state survives the virtualized row being unmounted. */
+function PersistentDetails({ stateKey, summary, children }: { stateKey: string; summary: string; children: React.ReactNode }) {
+    const [open, setOpen] = usePersistentOpen(`details:${stateKey}`, false);
+    return (
+        <details className="text-xs text-muted-foreground" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+            <summary className="cursor-pointer">{summary}</summary>
+            {children}
+        </details>
     );
 }
 
@@ -241,9 +252,9 @@ export const ToolCall = memo(function ToolCall({ tool, expand, variant = 'row', 
             <CollapsibleContent forceMount className="min-w-0 max-w-full overflow-hidden">
                 <Activity mode={open ? 'visible' : 'hidden'}>
                     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 px-2 pb-2 pt-1">
-                        {view.kind === 'shell' && view.command && !rich ? <CodeBlock title="Command" text={`$ ${view.command}`} /> : null}
+                        {view.kind === 'shell' && view.command && !rich ? <CodeBlock title="Command" text={`$ ${view.command}`} stateKey={`${tool.id}:command`} /> : null}
                         {view.diff ? <DiffView removed={view.diff.removed} added={view.diff.added} /> : null}
-                        {view.kind === 'write' && view.content ? <CodeBlock title="New file content" text={view.content} /> : null}
+                        {view.kind === 'write' && view.content ? <CodeBlock title="New file content" text={view.content} stateKey={`${tool.id}:write`} /> : null}
                         {view.todos?.length ? <PlanView todos={view.todos} /> : null}
                         {tool.isError && tool.output ? (
                             <div className="rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive" role="alert">
@@ -255,23 +266,21 @@ export const ToolCall = memo(function ToolCall({ tool, expand, variant = 'row', 
                         {tool.output ? (
                             rich
                                 ? (
-                                    <details className="text-xs text-muted-foreground">
-                                        <summary className="cursor-pointer">Raw output</summary>
-                                        <div className="pt-1"><CodeBlock title="Output" text={tool.output} /></div>
-                                    </details>
+                                    <PersistentDetails stateKey={`${tool.id}:raw-output`} summary="Raw output">
+                                        <div className="pt-1"><CodeBlock title="Output" text={tool.output} stateKey={`${tool.id}:raw-output`} /></div>
+                                    </PersistentDetails>
                                 )
-                                : <CodeBlock title={tool.isError ? 'Output · error' : 'Output'} text={tool.output} error={tool.isError} />
+                                : <CodeBlock title={tool.isError ? 'Output · error' : 'Output'} text={tool.output} error={tool.isError} stateKey={`${tool.id}:output`} />
                         ) : null}
                         {detail ? (
                             // Commands, edits, new files and plans are shown above in their own form; the raw call stays one click away.
                             SHOWN_ABOVE.includes(view.kind)
                                 ? (
-                                    <details className="text-xs text-muted-foreground">
-                                        <summary className="cursor-pointer">Raw input · {tool.name}</summary>
-                                        <div className="pt-1"><CodeBlock title="Input" text={detail} /></div>
-                                    </details>
+                                    <PersistentDetails stateKey={`${tool.id}:raw-input`} summary={`Raw input · ${tool.name}`}>
+                                        <div className="pt-1"><CodeBlock title="Input" text={detail} stateKey={`${tool.id}:raw-input`} /></div>
+                                    </PersistentDetails>
                                 )
-                                : <CodeBlock title="Input" text={detail} />
+                                : <CodeBlock title="Input" text={detail} stateKey={`${tool.id}:input`} />
                         ) : null}
                     </div>
                 </Activity>
@@ -288,7 +297,7 @@ export const ToolGroup = memo(function ToolGroup({ tools, expand, focusId, query
     const groupKey = `group:${tools[0]?.id ?? 'empty'}`;
     const [open, setOpen] = usePersistentOpen(groupKey, tools.length <= 4);
     // A very long run of calls shows its latest ones; the rest is one click away, so the page never fills with hundreds of rows.
-    const [shown, setShown] = useState(GROUP_CAP);
+    const [shown, setShown] = usePersistentCount(`group:${tools[0]?.id ?? 'empty'}:shown`, GROUP_CAP);
     const visible = tools.length > shown ? tools.slice(-shown) : tools;
     const hidden = tools.length - visible.length;
     useEffect(() => {
@@ -321,7 +330,7 @@ export const ToolGroup = memo(function ToolGroup({ tools, expand, focusId, query
             <CollapsibleContent className="min-w-0">
                 <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5 border-t p-1">
                     {hidden ? (
-                        <Button type="button" variant="ghost" size="xs" className="justify-self-center text-muted-foreground" onClick={() => setShown((count) => count + GROUP_CAP)}>
+                        <Button type="button" variant="ghost" size="xs" className="justify-self-center text-muted-foreground" onClick={() => setShown(shown + GROUP_CAP)}>
                             Show {Math.min(hidden, GROUP_CAP)} earlier of {hidden}
                         </Button>
                     ) : null}
