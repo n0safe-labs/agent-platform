@@ -96,6 +96,7 @@ export const SAMPLES: Record<string, SampleRule> = {
     'skills.autocomplete': { from: [], build: () => ({ projectScope: 'smoke:project', query: 'release' }) },
     'promptPreview.forJob': { from: ['agentJobs.list'], build: firstJobId },
     'promptPreview.sections': { from: [], build: () => ({ scope: 'github:smoke/project' }) },
+    'runbooks.get': { from: ['runbooks.list'], build: (b) => { const row = first(b['runbooks.list'], 'runbooks'); return row ? all({ scope: str(row.scope), key: str(row.key) }) : undefined; } },
     'insights.search': { from: [], build: () => ({ query: 'smoke' }) },
     'evals.validateSuite': { from: ['evals.listSuites'], build: (b) => { const suite = first(b['evals.listSuites'], 'suites'); return suite ? all({ scope: str(suite.scope), key: str(suite.key) }) : undefined; } },
     'evals.getSuite': { from: ['evals.listSuites'], build: (b) => { const suite = first(b['evals.listSuites'], 'suites'); return suite ? all({ scope: str(suite.scope), key: str(suite.key) }) : undefined; } },
