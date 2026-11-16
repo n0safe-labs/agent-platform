@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { CheckIcon, GitBranchIcon, PinIcon, PinOffIcon, RefreshCwIcon, ThumbsDownIcon, ThumbsUpIcon } from 'lucide-react';
+import { CheckIcon, CpuIcon, GitBranchIcon, PinIcon, PinOffIcon, RefreshCwIcon, ThumbsDownIcon, ThumbsUpIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { CopyButton, CopyLinkButton } from '@/components/session/copy-button';
 import { MAX_MESSAGE, stripContext, type Feedback } from '@/lib/assistant';
@@ -8,15 +9,20 @@ import { cn } from '@/lib/utils';
 import { Time } from './time';
 
 /** Under an assistant reply: copy, pin, regenerate (last reply only), thumbs. Shown on hover or focus, always on touch screens. */
-export function ReplyActions({ content, createdAt, feedback, onFeedback, onRegenerate, regenerating, alwaysVisible, permalink, pinned, onPin, onBranch, branching }: {
+export function ReplyActions({ content, createdAt, feedback, onFeedback, onReason, feedbackReason, onRegenerate, onRegenerateWithModel, regenerating, alwaysVisible, permalink, pinned, onPin, onBranch, branching }: {
     content: string;
     createdAt?: string | undefined;
     /** A link to this reply, copied as-is from the hover actions. */
     permalink?: string | undefined;
     feedback: Feedback | null;
     onFeedback?: ((value: Feedback) => void) | undefined;
+    /** The optional words sent with a thumbs-down, after the thumb was recorded. */
+    onReason?: ((reason: string) => void) | undefined;
+    feedbackReason?: string | null | undefined;
     /** Only given for the last assistant message while the assistant is idle. */
     onRegenerate?: (() => void) | undefined;
+    /** Answer again in a copy of the conversation with another provider/model; the original stays. */
+    onRegenerateWithModel?: (() => void) | undefined;
     regenerating?: boolean | undefined;
     alwaysVisible?: boolean | undefined;
     /** Pinned in this conversation, with the action to toggle it; no pin action when the thread has no pins. */
@@ -26,7 +32,10 @@ export function ReplyActions({ content, createdAt, feedback, onFeedback, onRegen
     onBranch?: (() => void) | undefined;
     branching?: boolean | undefined;
 }) {
+    const [reasonOpen, setReasonOpen] = useState(false);
+    const [reason, setReason] = useState(feedbackReason ?? '');
     return (
+        <>
         <div className={cn('mt-1 flex h-6 items-center gap-0.5 opacity-0 transition-opacity group-hover/msg:opacity-100 group-focus-within/msg:opacity-100 [@media(hover:none)]:opacity-100', alwaysVisible && 'opacity-100')}>
             <CopyButton text={content} label="Copy reply" />
             {permalink ? <CopyLinkButton url={permalink} label="Copy a link to this reply" /> : null}
@@ -45,18 +54,58 @@ export function ReplyActions({ content, createdAt, feedback, onFeedback, onRegen
                     <RefreshCwIcon className={cn(regenerating && 'animate-spin motion-reduce:animate-none')} />
                 </Button>
             ) : null}
+            {onRegenerateWithModel ? (
+                <Button type="button" variant="ghost" size="icon-xs" aria-label="Answer again with another model, keeping this answer" title="Try another model" disabled={regenerating} onClick={onRegenerateWithModel}>
+                    <CpuIcon />
+                </Button>
+            ) : null}
             {onFeedback ? (
                 <>
                     <Button type="button" variant="ghost" size="icon-xs" aria-label="Good answer" aria-pressed={feedback === 'up'} title="Good answer" className={cn(feedback === 'up' && 'bg-success/15 text-success hover:bg-success/20 hover:text-success')} onClick={() => onFeedback('up')}>
                         <ThumbsUpIcon className={cn(feedback === 'up' && 'fill-current')} />
                     </Button>
-                    <Button type="button" variant="ghost" size="icon-xs" aria-label="Poor answer" aria-pressed={feedback === 'down'} title="Poor answer" className={cn(feedback === 'down' && 'bg-destructive/15 text-destructive hover:bg-destructive/20 hover:text-destructive')} onClick={() => onFeedback('down')}>
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="Poor answer"
+                        aria-pressed={feedback === 'down'}
+                        title="Poor answer"
+                        className={cn(feedback === 'down' && 'bg-destructive/15 text-destructive hover:bg-destructive/20 hover:text-destructive')}
+                        onClick={() => {
+                            const next = feedback === 'down' ? null : 'down';
+                            onFeedback('down');
+                            if (next) setReasonOpen(true);
+                        }}
+                    >
                         <ThumbsDownIcon className={cn(feedback === 'down' && 'fill-current')} />
                     </Button>
                 </>
             ) : null}
             {createdAt ? <Time iso={createdAt} className="ml-1" /> : null}
         </div>
+        <Dialog open={reasonOpen} onOpenChange={setReasonOpen}>
+            <DialogContent className="sm:max-w-sm">
+                <DialogHeader>
+                    <DialogTitle>What was wrong?</DialogTitle>
+                    <DialogDescription>Optional. It is kept with the thumb so the answer can be improved.</DialogDescription>
+                </DialogHeader>
+                <Textarea autoFocus rows={3} value={reason} maxLength={500} aria-label="Why the answer was poor" className="min-h-0 resize-y text-sm" onChange={(event) => setReason(event.target.value)} />
+                <DialogFooter>
+                    <Button type="button" variant="ghost" onClick={() => setReasonOpen(false)}>Skip</Button>
+                    <Button
+                        type="button"
+                        onClick={() => {
+                            onReason?.(reason);
+                            setReasonOpen(false);
+                        }}
+                    >
+                        <CheckIcon />Send feedback
+                    </Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
+        </>
     );
 }
 

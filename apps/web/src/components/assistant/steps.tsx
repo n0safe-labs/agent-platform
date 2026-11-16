@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
-import { AlertCircleIcon, CheckIcon, ChevronRightIcon, Loader2Icon, SquareIcon, WrenchIcon, XIcon } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
+import { AlertCircleIcon, CheckIcon, ChevronRightIcon, InfoIcon, Loader2Icon, SquareIcon, WrenchIcon, XIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
+import { Popover, PopoverContent, PopoverTrigger } from '@n0safe-labs/ui/components/shadcn/popover';
 import { argRows, argsPreview, coalesceSteps, runningMs, stepDuration, stepsSummary, type StepView } from '@/lib/assistant';
+import { toolPermission } from '@/lib/assistant-permissions';
 import { cn } from '@/lib/utils';
 import { ToolCard, type ProjectItem } from './cards';
 import type { AssistantMessage } from './cards/types';
@@ -24,6 +27,28 @@ function StatusIcon({ status }: { status: Step['status'] }) {
     if (status === 'running') return <Loader2Icon className="size-3.5 animate-spin text-info motion-reduce:animate-none" aria-label="Running" />;
     if (status === 'error') return <XIcon className="size-3.5 text-destructive" aria-label="Failed" />;
     return <CheckIcon className="size-3.5 text-success" aria-label="Done" />;
+}
+
+/** Why this call could run, what it may touch, and how to allow or refuse it. */
+function PermissionNote({ name, args }: { name: string; args: Record<string, unknown> }) {
+    const permission = toolPermission(name, args);
+    return (
+        <Popover>
+            <PopoverTrigger asChild>
+                <Button type="button" size="icon-xs" variant="ghost" className="size-6 shrink-0 text-muted-foreground" aria-label={`Permissions for ${name}`} title="Why this could run">
+                    <InfoIcon />
+                </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="grid w-80 gap-2 p-3 text-xs">
+                <p className="font-medium text-foreground">{permission.title}</p>
+                <p className="text-muted-foreground">{permission.why}</p>
+                <div><span className="font-medium text-foreground">Can touch: </span><span className="text-muted-foreground">{permission.touches}</span></div>
+                <div><span className="font-medium text-success">Allow: </span><span className="text-muted-foreground">{permission.grant}</span></div>
+                <div><span className="font-medium text-destructive">Refuse: </span><span className="text-muted-foreground">{permission.deny}</span></div>
+                {permission.requestHref ? <Link to={permission.requestHref} className="justify-self-start text-primary underline underline-offset-4">{permission.requestLabel ?? 'Request access'}</Link> : null}
+            </PopoverContent>
+        </Popover>
+    );
 }
 
 /** One tool call: what ran, with what arguments, how long and how it ended; click to see the arguments and the result. */
@@ -53,13 +78,16 @@ function StepRow({ step, now, count }: { step: Step; now: number; count: number 
     );
     return (
         <li className="text-[13px]">
-            {detail ? (
-                <button type="button" className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-                    {head}
-                </button>
-            ) : (
-                <div className="flex w-full items-start gap-2 px-1.5 py-1">{head}</div>
-            )}
+            <div className="flex items-start gap-0.5">
+                {detail ? (
+                    <button type="button" className="flex min-w-0 flex-1 items-start gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+                        {head}
+                    </button>
+                ) : (
+                    <div className="flex min-w-0 flex-1 items-start gap-2 px-1.5 py-1">{head}</div>
+                )}
+                {step.name ? <PermissionNote name={step.name} args={step.args} /> : null}
+            </div>
             {open ? (
                 <div className="mt-1 mb-1.5 ml-7 grid gap-2.5 rounded-lg border bg-muted/30 p-2.5 text-xs">
                     {rows.length ? (

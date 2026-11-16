@@ -71,7 +71,7 @@ function build(script: Array<() => Promise<ChatResult>>, toolRun: (name: string)
     const registry = { list: () => [{ plugin }], isEnabled: async () => true, agentProvider: async () => ({ plugin, ctx: { config: { defaultModel: 'm' } } }) };
     const tools = { forSend: () => ({ definitions: [{ name: 'find_projects', description: '', parameters: { type: 'object' } }], execute: toolRun }) };
     const settings = { getValue: async () => '' };
-    const service = new AssistantService(registry as any, tools as any, repo as any, settings as any);
+    const service = new AssistantService(registry as any, tools as any, repo as any, settings as any, {} as any);
     return { service, repo };
 }
 

@@ -98,6 +98,7 @@ export function cardText(card: AssistantCard): string {
         case 'knowledge': return card.hits.length ? `Knowledge${card.query ? ` for “${card.query}”` : ''}: ${list(card.hits.map((h) => `${h.title} (${h.source})`))}` : 'Nothing found in the knowledge bases.';
         case 'saved': return `Saved ${card.what}: ${card.title}. ${card.detail}`.trim();
         case 'refused': return `Refused: ${card.reason}`;
+        case 'job_draft': return `Job draft “${card.title}” in ${card.repository} (${card.harness}, ${card.status}).`;
         case 'pull_requests': return card.items.length ? `Pull requests of ${card.repository}: ${list(card.items.map((p) => `#${p.number} ${p.title} (${p.state}, ${p.author})`))}` : `No pull requests in ${card.repository}.`;
         case 'pull_request': return `Pull request #${card.item.number} of ${card.repository}: ${card.item.title} (${card.item.state}, ${card.item.author}, ${card.item.headRef} into ${card.item.baseRef})`;
         case 'commits': return card.items.length ? `Commits of ${card.repository} at ${card.ref}: ${list(card.items.map((c) => `${c.sha.slice(0, 7)} ${c.message}`))}` : `No commits in ${card.repository}.`;

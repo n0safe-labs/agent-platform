@@ -7,7 +7,7 @@ import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Notice } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
-import { MAX_MESSAGE, actionTargets, dayKey, dayLabel, findMessageIds, groupTurns, isRepositoryName, lastUserText, mergeMessages, messageUrl, nextFeedback, pollInterval, relatedJobs, rememberConversation, scopeName, visibleSuggestions, withContext, withFeedback, type Feedback, type StepView } from '@/lib/assistant';
+import { MAX_MESSAGE, actionTargets, dayKey, dayLabel, feedbackSubmission, findMessageIds, groupTurns, isRepositoryName, jobFollowUpQuestion, lastUserText, mergeMessages, messageUrl, nextFeedback, pinnedJobLabel, pollInterval, readPinnedJob, relatedJobs, rememberConversation, scopeName, visibleSuggestions, withContext, withFeedback, withPinnedJob, writePinnedJob, type Feedback, type PinnedJob, type StepView } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
 import { backgroundPrompt, collectBackgroundEvents, type BackgroundEvent } from '@/lib/background-events';
 import { stateMeta } from '@/lib/format';
@@ -22,6 +22,7 @@ import { Citations } from './citations';
 import { ModelSelector } from './model-selector';
 import { NextActions } from './next-actions';
 import { ReplyActions, SuggestionChips } from './message-actions';
+import { RegenerateWithModelDialog } from './regenerate-dialog';
 import { AssistantTurn, UserMessage } from './messages';
 import { StepsGroup, Typing } from './steps';
 import { useStickToBottom } from './use-stick-bottom';
@@ -111,6 +112,11 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
         writeChoice(conversationId ?? 'new', next);
     };
     const [pending, setPending] = useState<string | null>(null);
+    const [pinnedJob, setPinnedJob] = useState<PinnedJob | null>(() => readPinnedJob(conversationId ?? 'new'));
+    const [anotherModelOpen, setAnotherModelOpen] = useState(false);
+    useEffect(() => {
+        setPinnedJob(readPinnedJob(conversationId ?? 'new'));
+    }, [conversationId]);
     const [findOpen, setFindOpen] = useState(false);
     const [findQuery, setFindQuery] = useState('');
     const [findAt, setFindAt] = useState(-1);
@@ -217,7 +223,27 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
         }),
     );
     const idle = !busy && !send.isPending && !regenerate.isPending && !edit.isPending;
-    const rate = (message: { id: string; feedback: Feedback | null }, clicked: Feedback) => feedback.mutate({ messageId: message.id, value: nextFeedback(message.feedback, clicked) });
+    const rate = (message: { id: string; feedback: Feedback | null }, clicked: Feedback) => {
+        const payload = feedbackSubmission(nextFeedback(message.feedback, clicked));
+        feedback.mutate({ messageId: message.id, value: payload.value });
+    };
+
+    /** The words under a thumbs-down; the thumb is already stored, this only adds why. */
+    const explain = (message: { id: string }, reason: string) => {
+        const payload = feedbackSubmission('down', reason);
+        feedback.mutate({ messageId: message.id, value: 'down', ...(payload.reason ? { reason: payload.reason } : {}) });
+    };
+
+    const pinJob = (job: PinnedJob | null) => {
+        setPinnedJob(job);
+        writePinnedJob(conversationId ?? 'new', job);
+    };
+
+    const askAboutJob = (job: { id: string; title: string; sourceRef?: string | null }) => {
+        const next = { id: job.id, title: job.title, sourceRef: job.sourceRef ?? null };
+        pinJob(next);
+        fill(jobFollowUpQuestion(next));
+    };
 
     const submit = (raw: string, attachmentText?: string) => {
         const text = raw.trim();
@@ -227,7 +253,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
         setDraft('');
         setPending(text);
         send.mutate({
-            text: withContext(withFiles, context, !conversationId).slice(0, MAX_MESSAGE),
+            text: withPinnedJob(withContext(withFiles, context, !conversationId), pinnedJob).slice(0, MAX_MESSAGE),
             ...(conversationId ? { conversationId } : scope ? { scope } : {}),
             ...(choice.provider ? { provider: choice.provider } : {}),
             ...(choice.model ? { model: choice.model } : {}),
@@ -331,7 +357,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
     const permalinkFor = (id: string) => (conversationId ? messageUrl(conversationId, id) : undefined);
 
     return (
-        <CardActionsProvider value={{ compose: fill }}>
+        <CardActionsProvider value={{ compose: fill, askAboutJob }}>
         <div className="flex h-full min-h-0 flex-col">
             <div className="relative min-h-0 flex-1">
                 <div className="absolute top-2 right-2 z-20">
@@ -444,8 +470,11 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                                                     createdAt={reply.createdAt}
                                                     permalink={permalinkFor(reply.id)}
                                                     feedback={reply.feedback}
+                                                    feedbackReason={reply.feedbackReason}
                                                     onFeedback={(value) => rate(reply, value)}
+                                                    onReason={(reason) => explain(reply, reason)}
                                                     onRegenerate={isLastReply && idle && !pending ? () => regenerate.mutate({ conversationId: reply.conversationId }) : undefined}
+                                                    onRegenerateWithModel={isLastReply && idle && !pending ? () => setAnotherModelOpen(true) : undefined}
                                                     regenerating={regenerate.isPending}
                                                     alwaysVisible={Boolean(reply.feedback)}
                                                     pinned={onTogglePin ? pinnedIds.has(reply.id) : undefined}
@@ -489,6 +518,13 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                         </Notice>
                     ) : null}
                     {regenerate.isError ? <Notice tone="err" title="Could not answer again">{regenerate.error.message}</Notice> : null}
+                    {pinnedJob ? (
+                        <div className="flex items-center gap-1.5 rounded-full border border-primary/30 bg-primary/5 py-0.5 pr-1 pl-2.5 text-xs" role="status">
+                            <span className="shrink-0 font-medium text-primary">Pinned job</span>
+                            <span className="min-w-0 truncate" title={pinnedJob.id}>{pinnedJobLabel(pinnedJob)}</span>
+                            <Button type="button" size="icon-xs" variant="ghost" className="size-5 shrink-0 rounded-full" aria-label="Unpin this job" onClick={() => pinJob(null)}><XIcon /></Button>
+                        </div>
+                    ) : null}
                     <ModelSelector storageKey={conversationId ?? 'new'} choice={choice} onChange={pickModel} effective={status.data ? { provider: status.data.provider, model: status.data.model } : null} />
                     <Composer
                         draft={draft}
@@ -513,6 +549,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                     />
                 </div>
             </div>
+            {conversationId ? <RegenerateWithModelDialog open={anotherModelOpen} onOpenChange={setAnotherModelOpen} conversationId={conversationId} onCreated={(id) => onConversationId(id)} /> : null}
         </div>
         </CardActionsProvider>
     );

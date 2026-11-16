@@ -97,6 +97,7 @@ export function toolLabel(name: string, args: Record<string, unknown>, phase: 'r
         case 'list_playbooks': return q ? `${done ? 'Listed' : 'Listing'} playbooks matching “${q}”` : done ? 'Listed playbooks' : 'Listing playbooks';
         case 'run_playbook': return `${done ? 'Ran' : 'Running'} the playbook ${str(args.slug, 60) ?? ''}`.trim();
         case 'propose_action': return `${done ? 'Proposed' : 'Proposing'}: ${str(args.title, 80) ?? 'an action'}`;
+        case 'propose_job': return `${done ? 'Drafted' : 'Drafting'} a job${str(args.title, 80) ? `: ${str(args.title, 80)}` : ''}`;
         default: return `${done ? 'Ran' : 'Running'} ${name}`;
     }
 }
@@ -293,6 +294,27 @@ export const proposalCard = (input: ProposalInput, status: 'pending' | 'confirme
     title: cut(input.title, 160),
     summary: cut(input.summary, 600),
     details: input.details.slice(0, 12).map((d) => ({ label: cut(d.label, 60), value: cut(d.value, 300) })),
+    status,
+    jobId: extra.jobId ?? null,
+    error: extra.error ?? null,
+});
+
+// ---------------------------------------------------------------- job draft
+
+export interface JobDraftInput {
+    repository: string;
+    title: string;
+    prompt: string;
+    harness: 'review' | 'test' | 'investigate';
+}
+
+/** A job the person edits in place and confirms; the prompt is the person's own words, kept as they are. */
+export const jobDraftCard = (input: JobDraftInput, status: 'pending' | 'created' | 'failed' = 'pending', extra: { jobId?: string | null; error?: string | null } = {}): AssistantCard => ({
+    type: 'job_draft',
+    repository: cut(input.repository.trim(), 300),
+    title: cut(input.title.trim(), 160),
+    prompt: cut(input.prompt.trim(), 5000),
+    harness: input.harness,
     status,
     jobId: extra.jobId ?? null,
     error: extra.error ?? null,

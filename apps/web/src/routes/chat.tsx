@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
-import { ArrowLeftIcon, DownloadIcon, LinkIcon, MenuIcon, MessageSquarePlusIcon, MoreHorizontalIcon, PencilIcon, PinIcon, PinOffIcon, Share2Icon, Trash2Icon } from 'lucide-react';
+import { ArrowLeftIcon, CopyIcon, DownloadIcon, LinkIcon, MenuIcon, MessageSquarePlusIcon, MoreHorizontalIcon, PencilIcon, PinIcon, PinOffIcon, Share2Icon, Trash2Icon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@n0safe-labs/ui/components/shadcn/dropdown-menu';
@@ -13,6 +13,7 @@ import { PinnedPopover, usePinnedMessages } from '@/components/assistant/pinned'
 import { ProjectMemory } from '@/components/assistant/project-memory';
 import { RelatedWork } from '@/components/assistant/related-work';
 import { ShareConversationDialog } from '@/components/assistant/share';
+import { SharedSnapshotView } from '@/components/assistant/shared-snapshot';
 import { ConversationTabs } from '@/components/assistant/tabs';
 import { AssistantThread } from '@/components/assistant/thread';
 import { downloadTextFile } from '@/components/assistant/download';
@@ -29,6 +30,8 @@ interface ChatSearch {
     ask?: string;
     /** A message to scroll to (a search hit). */
     m?: string;
+    /** A read-only shared snapshot, carried in the address. */
+    s?: string;
 }
 
 export const Route = createFileRoute('/chat')({
@@ -39,6 +42,7 @@ export const Route = createFileRoute('/chat')({
             ...(typeof search.c === 'string' && search.c ? { c: search.c } : {}),
             ...(typeof search.m === 'string' && search.m ? { m: search.m } : {}),
             ...(ask ? { ask } : {}),
+            ...(typeof search.s === 'string' && search.s ? { s: search.s.slice(0, 48_000) } : {}),
         };
     },
     component: ChatPage,
@@ -123,7 +127,7 @@ function ChatPage() {
 
     // Come back to the conversation the panel was using when no address names one.
     useEffect(() => {
-        if (mounted && !search.c && !search.ask && window.matchMedia('(min-width: 768px)').matches) {
+        if (mounted && !search.c && !search.ask && !search.s && window.matchMedia('(min-width: 768px)').matches) {
             const last = readLastConversation();
             if (last) void navigate({ to: '/chat', search: { c: last }, replace: true });
         }
@@ -213,6 +217,22 @@ function ChatPage() {
         onSuccess: (data, id) => downloadTextFile(exportFilename(data.filename, conversationTitle(list.find((entry) => entry.id === id)?.title ?? '')), data.markdown),
         onError: (error) => toast.error(error instanceof Error ? error.message : 'Could not export the conversation'),
     });
+    // A copy of the typed messages, without tool steps or thumbs; the server redacts it again.
+    const duplicate = useMutation(
+        orpc.assistant.importSnapshot.mutationOptions({
+            onSuccess: (data) => {
+                toast.success('Conversation duplicated');
+                void invalidateRouters(queryClient, 'assistant');
+                open(data.conversation.id);
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const duplicateCurrent = () => {
+        const messages = (currentThread.data?.messages ?? []).filter((message) => message.role !== 'tool' && message.content.trim()).map((message) => ({ role: message.role === 'assistant' ? ('assistant' as const) : ('user' as const), content: message.content }));
+        if (!current || !messages.length) return;
+        duplicate.mutate({ title: `${conversationTitle(current.title)} (copy)`, ...(current.scope ? { scope: current.scope } : {}), messages });
+    };
 
     const current = list.find((entry) => entry.id === conversationId);
     const tabViews = tabIds.map((id) => {
@@ -224,6 +244,8 @@ function ChatPage() {
         setRenameValue(current.title);
         setRenameOpen(true);
     };
+
+    if (search.s) return <SharedSnapshotView token={search.s} onImported={(id) => void navigate({ to: '/chat', search: { c: id } })} />;
 
     return (
         <div className="grid h-[calc(100dvh-5rem)] min-h-[28rem] overflow-hidden rounded-xl border bg-card md:h-[calc(100dvh-4rem)] md:grid-cols-[18rem_minmax(0,1fr)]">
@@ -277,6 +299,7 @@ function ChatPage() {
                                         {current.pinned ? <PinOffIcon /> : <PinIcon />}{current.pinned ? 'Unpin' : 'Pin to the top'}
                                     </DropdownMenuItem>
                                     <DropdownMenuItem onSelect={() => exportMarkdown.mutate(current.id)}><DownloadIcon />Export as Markdown</DropdownMenuItem>
+                                    <DropdownMenuItem onSelect={duplicateCurrent} disabled={duplicate.isPending}><CopyIcon />Duplicate</DropdownMenuItem>
                                     <DropdownMenuItem onSelect={() => setShareOpen(true)}><Share2Icon />Share a transcript</DropdownMenuItem>
                                     <DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(`${window.location.origin}/chat?c=${encodeURIComponent(current.id)}`).then(() => toast.success('Link copied'), () => toast.error('Could not copy the link'))}>
                                         <LinkIcon />Copy link

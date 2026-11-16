@@ -7,7 +7,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@n0safe-labs/ui/compone
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { Spinner, toast } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
-import { applyMention, charCounter, detectMention, expandSlash, firstPlaceholder, matchPlaces, pullRequestRef, readDraft, sendBlock, shouldSend, slashCommand, slashMatches, writeDraft } from '@/lib/assistant';
+import { applyMention, charCounter, commandPreview, detectMention, expandSlash, firstPlaceholder, matchPlaces, pullRequestRef, readDraft, sendBlock, shouldSend, slashCommand, slashMatches, writeDraft } from '@/lib/assistant';
 import { MAX_ATTACHMENT_CHARS, attachmentContext, formatBytes, toAttachment, validateAttachment, type Attachment } from '@/lib/assistant-attachments';
 import { detectJobMention, jobMentionInsert, matchJobs } from '@/lib/job-mentions';
 import { cn } from '@/lib/utils';
@@ -146,6 +146,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
     const [menuClosed, setMenuClosed] = useState(false);
     const matches = slashMatches(draft);
     const menu = !menuClosed && matches && matches.length > 0 ? matches : null;
+    const preview = slashCommand(draft) ? commandPreview(draft) : null;
     const [caret, setCaret] = useState(0);
     const [closedAt, setClosedAt] = useState<number | null>(null);
     const [jobsClosedAt, setJobsClosedAt] = useState<number | null>(null);
@@ -316,6 +317,16 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                     <ScopePicker places={places} value={scope} onChange={onScope} />
                 ) : null}
             </div>
+            {preview ? (
+                <div className="rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-xs" role="status" aria-live="polite">
+                    <p className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                        <span className="font-mono text-foreground">/{preview.command.name}</span>
+                        <span className="font-medium text-foreground">will send:</span>
+                        <span className="min-w-0 break-words">{preview.text}</span>
+                    </p>
+                    {preview.missing.length ? <p className="mt-0.5 text-warning">Needs {preview.missing.join(', ')} · {preview.command.hint}</p> : <p className="mt-0.5 text-muted-foreground">Ready to send.</p>}
+                </div>
+            ) : null}
             <form
                 className={cn('relative rounded-2xl border bg-card shadow-xs transition-shadow focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40', !ready && 'opacity-70', dragging && 'border-info ring-2 ring-info/30')}
                 onSubmit={(event) => {

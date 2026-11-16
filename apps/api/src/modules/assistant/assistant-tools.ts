@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { validateJobDraft } from '@agent-platform/api-contracts';
 import type { ChatTool } from '@agent-platform/plugin-sdk';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { AgentJobsService } from '@/modules/agent-jobs/services/agent-jobs.service';
@@ -18,6 +19,7 @@ import {
     inboxCard,
     jobCard,
     jobsCard,
+    jobDraftCard,
     knowledgeCard,
     projectsCard,
     proposalCard,
@@ -279,6 +281,20 @@ const NEW_DEFINITIONS: ChatTool[] = [
             required: ['kind', 'title', 'summary', 'request'],
         },
     },
+    {
+        name: 'propose_job',
+        description: 'Draft a job the person reviews and edits in place (repository, title, prompt, what it does), then confirms in the dashboard. Does NOTHING by itself. Use it when the person wants to create a job they will tweak, or when a proposal needs edits rather than a yes/no.',
+        parameters: {
+            type: 'object',
+            properties: {
+                repository: { type: 'string', description: 'The repository as owner/name or platform:owner/name. For a loose name, call find_projects first and use its repository.' },
+                title: { type: 'string', description: 'Short job title, e.g. "Nightly flaky checkout test".' },
+                prompt: { type: 'string', description: 'Exactly what the job must do, in the person\'s words.' },
+                harness: { type: 'string', enum: ['review', 'test', 'investigate'], description: 'review reads and reports, test exercises an environment, investigate answers a question.' },
+            },
+            required: ['repository', 'title', 'prompt', 'harness'],
+        },
+    },
 ];
 
 export const TOOL_DEFINITIONS: ChatTool[] = [...BASE_DEFINITIONS, ...NEW_DEFINITIONS];
@@ -382,6 +398,7 @@ class ToolRun {
             case 'list_playbooks': return await this.listPlaybooks(args);
             case 'run_playbook': return await this.runPlaybook(args);
             case 'propose_action': return await this.proposeAction(args);
+            case 'propose_job': return await this.proposeJob(args);
             default: return { text: `Error: there is no tool called "${name}".` };
         }
     }
@@ -863,6 +880,23 @@ class ToolRun {
             actions: [{ kind: 'lookup', label: `Proposed: ${title.slice(0, 80)}`, jobId: null, href: null }],
             card: proposalCard({ kind, title, summary, details }),
             request: { tool, args: request },
+        };
+    }
+
+    /** A job as an editable card: resolving the repository here means the card can already say where it will run. */
+    private async proposeJob(args: Args): Promise<ToolOutcome> {
+        const checked = validateJobDraft({
+            repository: args.repository,
+            title: args.title,
+            prompt: args.prompt,
+            harness: args.harness,
+        });
+        if (!checked.ok) return { text: `Error: ${Object.entries(checked.errors).map(([field, reason]) => `${field}: ${reason}`).join('; ')}` };
+        const draft = checked.draft;
+        return {
+            text: 'Shown to the person as an editable job card. NOTHING was created. Tell them in one short sentence that they can adjust it and confirm; do not repeat its fields.',
+            actions: [{ kind: 'lookup', label: `Drafted a job: ${draft.title.slice(0, 80)}`, jobId: null, href: null }],
+            card: jobDraftCard(draft),
         };
     }
 }

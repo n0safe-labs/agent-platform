@@ -57,11 +57,13 @@ export interface ShareInput {
  * unless asked for; artifacts can be left out too, which keeps the prose and drops the code.
  */
 export function shareTranscript(input: ShareInput, options: ShareOptions = DEFAULT_SHARE_OPTIONS, now = new Date()): string {
-    const lines: string[] = [`# ${input.title.trim() || 'Conversation'}`, ''];
+    const title = redactText(input.title.trim()) || 'Conversation';
+    const scope = input.scope ? redactText(input.scope.trim()) : '';
+    const lines: string[] = [`# ${title}`, ''];
     lines.push('_Shareable export of an assistant conversation. This is a file, not a public link: check it before sending it anywhere._');
     lines.push('');
     lines.push('_Redacted: emails, credentials and local paths are masked._');
-    lines.push(`_Exported ${now.toISOString().slice(0, 10)}${input.scope ? ` · ${input.scope}` : ''}._`);
+    lines.push(`_Exported ${now.toISOString().slice(0, 10)}${scope ? ` · ${scope}` : ''}._`);
     lines.push('');
     if (!options.includeToolSteps) lines.push('_Tool calls are left out._', '');
     if (!options.includeArtifacts) lines.push('_Code and artifacts are left out._', '');

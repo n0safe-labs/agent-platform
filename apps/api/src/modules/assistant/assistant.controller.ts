@@ -58,12 +58,12 @@ export class AssistantController {
 
     @Implement(assistantContract.feedback)
     feedback() {
-        return implement(assistantContract.feedback).handler(async ({ input }) => ({ ok: await this.assistant.feedback(input.messageId, input.value) }));
+        return implement(assistantContract.feedback).handler(async ({ input }) => ({ ok: await this.assistant.feedback(input.messageId, input.value, input.reason) }));
     }
 
     @Implement(assistantContract.regenerate)
     regenerate() {
-        return implement(assistantContract.regenerate).handler(async ({ input }) => await this.assistant.regenerate(input.conversationId));
+        return implement(assistantContract.regenerate).handler(async ({ input }) => await this.assistant.regenerate(input.conversationId, { provider: input.provider, model: input.model, keepOriginal: input.keepOriginal }));
     }
 
     @Implement(assistantContract.edit)
@@ -79,6 +79,16 @@ export class AssistantController {
     @Implement(assistantContract.decide)
     decide() {
         return implement(assistantContract.decide).handler(async ({ input }) => await this.assistant.decide(input.messageId, input.decision));
+    }
+
+    @Implement(assistantContract.createJobDraft)
+    createJobDraft() {
+        return implement(assistantContract.createJobDraft).handler(async ({ input }) => await this.assistant.createJobDraft(input.messageId, { repository: input.repository, title: input.title, prompt: input.prompt, harness: input.harness }));
+    }
+
+    @Implement(assistantContract.importSnapshot)
+    importSnapshot() {
+        return implement(assistantContract.importSnapshot).handler(async ({ input }) => await this.assistant.importSnapshot(input));
     }
 
     @Implement(assistantContract.exportMarkdown)

@@ -1,4 +1,4 @@
-import type { AssistantCard } from '@agent-platform/api-contracts';
+import { validateJobDraft, type AssistantCard } from '@agent-platform/api-contracts';
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import type { ChatMessage } from '@agent-platform/plugin-sdk';
 import type { AgentAssistantConversationRow, AgentAssistantMessageRow } from '@/config/drizzle/schema';
@@ -13,6 +13,7 @@ import { proposalCard, toolLabel, trimArgs } from './assistant-cards';
 import { TITLE_SYSTEM_PROMPT, buildMarkdown, cleanTitle, exportFilename, placeholderTitle } from './assistant-conversation';
 import { AssistantToolsService, PROPOSAL_TOOLS } from './assistant-tools';
 import { AssistantRepository } from './assistant.repository';
+import { ReviewsService } from '@/modules/agent-jobs/services/reviews.service';
 
 const STATUS_TTL_MS = 30_000;
 
@@ -53,6 +54,7 @@ export interface MessageView {
     actions: Array<{ kind: 'job_started' | 'message_sent' | 'environment_saved' | 'memory_saved' | 'lookup'; label: string; jobId: string | null; href: string | null }>;
     suggestions: string[];
     feedback: 'up' | 'down' | null;
+    feedbackReason: string | null;
     createdAt: string;
 }
 
@@ -67,18 +69,38 @@ const toolView = (row: AgentAssistantMessageRow): ToolView | null => {
     return { name, label: row.tool.label, status: row.tool.status, args: row.tool.args ?? {}, ms: row.tool.ms, card: row.tool.card, error: row.tool.error };
 };
 
-export const messageView = (row: AgentAssistantMessageRow): MessageView => ({
-    id: row.id,
-    conversationId: row.conversationId,
-    role: row.role === 'tool' ? 'tool' : row.role === 'assistant' ? 'assistant' : 'user',
-    content: row.role === 'tool' ? summarizeTool(row.content) : row.content,
-    toolName: row.toolName,
-    tool: toolView(row),
-    actions: row.actions,
-    suggestions: row.suggestions ?? [],
-    feedback: row.feedback === 'up' || row.feedback === 'down' ? row.feedback : null,
-    createdAt: row.createdAt.toISOString(),
-});
+/** The stored thumb: a bare `up`/`down`, or JSON with the reason typed with it. Unknown values mean no thumb. */
+export function parseFeedback(raw: string | null | undefined): { value: 'up' | 'down' | null; reason: string | null } {
+    if (raw === 'up' || raw === 'down') return { value: raw, reason: null };
+    if (!raw) return { value: null, reason: null };
+    try {
+        const parsed = JSON.parse(raw) as { value?: unknown; reason?: unknown };
+        if (parsed.value === 'up' || parsed.value === 'down') {
+            const reason = typeof parsed.reason === 'string' && parsed.reason.trim() ? parsed.reason.trim().slice(0, 500) : null;
+            return { value: parsed.value, reason };
+        }
+    } catch {
+        /* not ours */
+    }
+    return { value: null, reason: null };
+}
+
+export const messageView = (row: AgentAssistantMessageRow): MessageView => {
+    const thumb = parseFeedback(row.feedback);
+    return {
+        id: row.id,
+        conversationId: row.conversationId,
+        role: row.role === 'tool' ? 'tool' : row.role === 'assistant' ? 'assistant' : 'user',
+        content: row.role === 'tool' ? summarizeTool(row.content) : row.content,
+        toolName: row.toolName,
+        tool: toolView(row),
+        actions: row.actions,
+        suggestions: row.suggestions ?? [],
+        feedback: thumb.value,
+        feedbackReason: thumb.reason,
+        createdAt: row.createdAt.toISOString(),
+    };
+};
 
 export const conversationView = (row: AgentAssistantConversationRow, messageCount: number, busy = false): ConversationView => ({ id: row.id, title: row.title, scope: row.scope, messageCount, busy, pinned: row.pinned ?? false, updatedAt: row.updatedAt.toISOString() });
 
@@ -125,6 +147,7 @@ export class AssistantService implements OnModuleInit {
         private readonly tools: AssistantToolsService,
         private readonly repository: AssistantRepository,
         private readonly settings: SettingsService,
+        private readonly reviews: ReviewsService,
     ) {}
 
     /** A restart leaves nothing running: tool rows that never finished are closed. */
@@ -313,17 +336,20 @@ export class AssistantService implements OnModuleInit {
         return conversationView(row, await this.repository.countVisible(row.id), this.runs.has(row.id));
     }
 
-    async feedback(messageId: string, value: 'up' | 'down' | null): Promise<boolean> {
+    async feedback(messageId: string, value: 'up' | 'down' | null, reason?: string): Promise<boolean> {
         const found = await this.repository.findMessageOwned(messageId, actorLabel());
         if (!found) throw new NotFoundException('Message not found');
         if (found.message.role !== 'assistant') throw new BadRequestException('Only the assistant\'s messages can be rated');
-        await this.repository.setFeedback(found.message.id, value);
+        await this.repository.setFeedback(found.message.id, value, reason);
         return true;
     }
 
-    /** Drops the last answer (the assistant's messages and tool steps after the last message of the person) and answers again. */
-    async regenerate(conversationId: string): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
-        const { actor, role, status } = await this.begin();
+    /**
+     * Drops the last answer (the assistant's messages and tool steps after the last message of the person) and answers again.
+     * With `keepOriginal`, the answer is written in a copy of the conversation instead, so the first one is kept untouched.
+     */
+    async regenerate(conversationId: string, options: { provider?: string; model?: string; keepOriginal?: boolean } = {}): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
+        const { actor, role, status } = await this.begin({ provider: options.provider, model: options.model });
         const conversation = await this.owned(conversationId);
         this.assertIdle(conversation.id);
         const rows = await this.repository.messages(conversation.id);
@@ -332,6 +358,12 @@ export class AssistantService implements OnModuleInit {
             if (row.role === 'user') last = index;
         });
         if (last < 0) throw new BadRequestException('There is no message of yours to answer');
+        if (options.keepOriginal) {
+            const copy = await this.repository.branch(rows[last]!.id, actor, `${conversation.title} (another model)`);
+            if (!copy) throw new NotFoundException('Message not found');
+            this.launch(copy.conversation, actor, role, status);
+            return await this.messages(copy.conversation.id);
+        }
         await this.repository.deleteMessages(rows.slice(last + 1).map((row) => row.id));
         this.launch(conversation, actor, role, status);
         return await this.messages(conversation.id);
@@ -415,6 +447,58 @@ export class AssistantService implements OnModuleInit {
         }
     }
 
+    /**
+     * The person edited a job draft and confirmed it: the job is created from exactly those fields, through the same review
+     * service the dashboard uses. The card keeps the state so the thread says what happened.
+     */
+    async createJobDraft(messageId: string, fields: { repository: string; title: string; prompt: string; harness: 'review' | 'test' | 'investigate' }): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
+        const actor = actorLabel();
+        const checked = validateJobDraft(fields);
+        if (!checked.ok) throw new BadRequestException(Object.values(checked.errors)[0] ?? 'The draft is not complete');
+        const found = await this.repository.findMessageOwned(messageId, actor);
+        if (!found) throw new NotFoundException('Draft not found');
+        const { message, conversation } = found;
+        if (message.role !== 'tool' || message.toolName !== 'propose_job' || !message.tool || message.tool.card?.type !== 'job_draft') throw new BadRequestException('That message is not a job draft');
+        if (message.tool.card.status !== 'pending') throw new ConflictException(`This draft was already ${message.tool.card.status}`);
+        this.assertIdle(conversation.id);
+        const tool = message.tool;
+        const draft = checked.draft;
+        const close = async (card: AssistantCard, content: string, actionLabel?: string, jobId?: string) => {
+            const actions = actionLabel && jobId ? [{ kind: 'job_started' as const, label: actionLabel, jobId, href: `/jobs/${jobId}` }] : message.actions;
+            await this.repository.finishTool(message.id, { content, tool: { ...tool, card }, actions });
+        };
+        try {
+            const { job, created } = await this.reviews.request(
+                {
+                    repository: draft.repository,
+                    target: { type: 'task' },
+                    mode: draft.harness,
+                    instruction: `${draft.title}\n\n${draft.prompt}`.slice(0, 4000),
+                },
+                actor,
+            );
+            if (created) await this.tools.deps.jobs.attachConversation(job.id, conversation.id).catch(() => undefined);
+            await close({ ...message.tool.card, status: 'created', jobId: job.id, error: null }, `Created job ${job.id}${created ? '' : ' (already running)'}.`, `Started ${draft.title}`, job.id);
+            await this.repository.addMessages(conversation.id, [{ role: 'assistant', content: `Started “${draft.title}”. Follow it at /jobs/${job.id}.` }]);
+            return await this.messages(conversation.id);
+        } catch (error) {
+            const reason = sanitizeError(error).split('\n')[0]!.slice(0, 300);
+            await close({ ...message.tool.card, status: 'failed', error: reason }, `The job could not be created: ${reason}`);
+            return await this.messages(conversation.id);
+        }
+    }
+
+    /** A shared snapshot copied into the person's own conversations; it never talks to the model. */
+    async importSnapshot(input: { title: string; scope?: string; messages: Array<{ role: 'user' | 'assistant'; content: string }> }): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
+        const actor = actorLabel();
+        const conversation = await this.repository.createConversation({ owner: actor, title: input.title.trim().slice(0, 120) || 'Shared conversation', scope: input.scope?.trim() || null });
+        await this.repository.addMessages(
+            conversation.id,
+            input.messages.slice(0, 100).map((message) => ({ role: message.role, content: redactSecrets(message.content).text.slice(0, 20000) })),
+        );
+        return await this.messages(conversation.id);
+    }
+
     /** The conversation as markdown, for download. */
     async exportMarkdown(conversationId: string): Promise<{ filename: string; markdown: string }> {
         const thread = await this.repository.thread(conversationId, actorLabel());
@@ -430,6 +514,8 @@ export class AssistantService implements OnModuleInit {
         if (!thread) throw new NotFoundException('Conversation not found');
         const { conversation, messages } = thread;
         let redactions = 0;
+        const sharedTitle = redactSecrets(conversation.title);
+        redactions += sharedTitle.total;
         const rows = messages
             .filter((row) => !hidden(row) && (includeToolCalls || row.role !== 'tool'))
             .map((row) => {
@@ -437,7 +523,7 @@ export class AssistantService implements OnModuleInit {
                 redactions += result.total;
                 return { role: row.role, content: result.text, toolName: row.toolName, tool: includeToolCalls ? (row.tool ?? null) : null, createdAt: row.createdAt };
             });
-        return { filename: exportFilename(`${conversation.title} (shared)`, conversation.createdAt), markdown: buildMarkdown({ title: conversation.title, createdAt: conversation.createdAt, rows }), redactions };
+        return { filename: exportFilename(`${conversation.title} (shared)`, conversation.createdAt), markdown: buildMarkdown({ title: sharedTitle.text, createdAt: conversation.createdAt, rows }), redactions };
     }
 
     /** The background work of one message. It never throws: whatever goes wrong becomes an assistant message. */

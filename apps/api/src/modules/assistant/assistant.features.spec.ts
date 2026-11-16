@@ -73,7 +73,7 @@ function build(script: Array<() => Promise<ChatResult>>, execute: (name: string,
     const registry = { list: () => [{ plugin }], isEnabled: async () => true, agentProvider: async () => ({ plugin, ctx: { config: { defaultModel: 'm' } } }) };
     const exec = vi.fn(execute);
     const forSend = vi.fn(() => ({ definitions: [{ name: 'find_projects', description: '', parameters: { type: 'object' } }], execute: exec }));
-    const service = new AssistantService(registry as any, { forSend } as any, repo as any, { getValue: async () => '' } as any);
+    const service = new AssistantService(registry as any, { forSend } as any, repo as any, { getValue: async () => '' } as any, {} as any);
     return { service, repo, plugin, exec, forSend };
 }
 

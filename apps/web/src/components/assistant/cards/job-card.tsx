@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { BugIcon, ExternalLinkIcon, FlaskConicalIcon, GitPullRequestIcon, BriefcaseIcon, GitBranchIcon, UserCogIcon } from 'lucide-react';
+import { BugIcon, ExternalLinkIcon, FlaskConicalIcon, GitPullRequestIcon, BriefcaseIcon, GitBranchIcon, MessageSquareIcon, UserCogIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { StatusBadge } from '@/components/app/kit';
 import { toTone } from '@/components/session/summary';
@@ -9,6 +9,7 @@ import { orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { ROLE_LABEL, TERMINAL_STATES, relativeTime, stateMeta } from '@/lib/format';
 import { Chip } from './frame';
+import { useCardActions } from './context';
 import { excerpt, intentMeta, type IntentKind } from './view-models';
 import type { AssistantCard } from './types';
 import { cn } from '@/lib/utils';
@@ -52,6 +53,7 @@ export function JobCardView({ card }: { card: JobCard }) {
     const intent = intentMeta(card.intent);
     const Icon = INTENT_ICON[intent.kind];
     const [more, setMore] = useState(false);
+    const { askAboutJob } = useCardActions();
     const text = excerpt(live.summary, 260);
     return (
         <article className="relative overflow-hidden rounded-xl border bg-card text-sm shadow-xs">
@@ -77,6 +79,11 @@ export function JobCardView({ card }: { card: JobCard }) {
                 ) : null}
                 <div>
                     <Button asChild size="sm"><Link to="/jobs/$jobId" params={{ jobId: job.id }}><ExternalLinkIcon />Open job</Link></Button>
+                    {askAboutJob ? (
+                        <Button type="button" size="sm" variant="outline" className="ml-2" onClick={() => askAboutJob({ id: job.id, title: job.title })}>
+                            <MessageSquareIcon />Ask about this job
+                        </Button>
+                    ) : null}
                 </div>
             </div>
         </article>

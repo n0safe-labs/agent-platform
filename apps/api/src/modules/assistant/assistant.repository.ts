@@ -218,8 +218,14 @@ export class AssistantRepository {
         return rows.length > 0;
     }
 
-    async setFeedback(messageId: string, value: 'up' | 'down' | null): Promise<void> {
-        await this.db.update(agentAssistantMessages).set({ feedback: value }).where(eq(agentAssistantMessages.id, messageId));
+    async setFeedback(messageId: string, value: 'up' | 'down' | null, reason?: string | null): Promise<void> {
+        if (!value) {
+            await this.db.update(agentAssistantMessages).set({ feedback: null }).where(eq(agentAssistantMessages.id, messageId));
+            return;
+        }
+        const why = reason?.trim().slice(0, 500);
+        // Existing rows hold a bare `up`/`down`; a reason is kept next to it in the same text column.
+        await this.db.update(agentAssistantMessages).set({ feedback: why ? JSON.stringify({ value, reason: why }) : value }).where(eq(agentAssistantMessages.id, messageId));
     }
 
     async deleteMessages(ids: string[]): Promise<void> {

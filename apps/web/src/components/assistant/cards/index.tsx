@@ -2,6 +2,7 @@ import { ChecksCardView } from './checks-card';
 import { CommitsCardView } from './commits-card';
 import { EnvironmentsCardView } from './environments-card';
 import { JobCardView } from './job-card';
+import { JobDraftCardView } from './job-draft-card';
 import { JobsCardView } from './jobs-card';
 import { InboxCardView } from './inbox-card';
 import { KnowledgeCardView } from './knowledge-card';
@@ -53,6 +54,8 @@ export function ToolCard({ card, onUseProject, messageId }: { card: AssistantCar
             return <StatsCardView card={card} />;
         case 'proposal':
             return <ProposalCardView card={card} messageId={messageId} />;
+        case 'job_draft':
+            return <JobDraftCardView card={card} messageId={messageId} />;
         default:
             return null;
     }

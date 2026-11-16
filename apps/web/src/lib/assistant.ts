@@ -335,13 +335,57 @@ export interface SlashCommand {
 }
 
 export const SLASH_COMMANDS: SlashCommand[] = [
-    { name: 'review', title: 'Review a pull request', hint: 'owner/repo and number', template: 'Review pull request <number> of <owner/repo>' },
+    { name: 'review', title: 'Review a pull request', hint: 'repository and number', template: 'Review pull request <number> of <owner/repo>' },
+    { name: 'job', title: 'Explain a job', hint: 'job id', template: 'Explain what happened in job <job-id> and suggest the next step' },
+    { name: 'triage', title: 'Triage what is waiting', hint: 'no arguments', template: 'Triage what is waiting for me: list the approvals and requests, then suggest what to handle first' },
+    { name: 'compare', title: 'Compare two jobs', hint: 'two job ids', template: 'Compare jobs <job-a> and <job-b>: what differed in the result and why' },
+    { name: 'learn', title: 'Remember a convention', hint: 'the convention', template: 'Remember that <convention to keep>' },
     { name: 'test', title: 'Test an app', hint: 'app and environment', template: 'Test <what to check> of <app> on staging with real API calls' },
     { name: 'investigate', title: 'Investigate a problem', hint: 'a job or symptom', template: 'Investigate why <job or symptom> failed' },
-    { name: 'job', title: 'Look at a job', hint: 'job id', template: 'job <job-id>' },
     { name: 'projects', title: 'List projects', hint: 'optional filter', template: 'List the projects I can work on' },
     { name: 'environments', title: 'Show environments', hint: 'what runs where', template: 'What runs where for <project>?' },
 ];
+
+/** The placeholders of a template, in the order the person fills them. */
+export function commandPlaceholders(template: string): string[] {
+    return [...template.matchAll(/<([^<>]+)>/g)].map((match) => match[1]!.trim()).filter(Boolean);
+}
+
+/** The arguments typed after `/command`; empty when nothing follows it. */
+export function commandArguments(draft: string): string[] {
+    return draft.replace(/^\/[a-z]+\s*/i, '').trim().split(/\s+/).filter(Boolean);
+}
+
+export interface CommandPreview {
+    command: SlashCommand;
+    args: string[];
+    /** Placeholders the person still has to fill. */
+    missing: string[];
+    ready: boolean;
+    /** The exact instruction that would be sent, placeholders left in until they are filled. */
+    text: string;
+}
+
+/**
+ * What `/command args` will send, before it is sent. Arguments fill the template's placeholders in order; what is left over
+ * stays a placeholder and is named in `missing`. Null when the draft is not a known command.
+ */
+export function commandPreview(draft: string): CommandPreview | null {
+    const command = slashCommand(draft);
+    if (!command) return null;
+    const args = commandArguments(draft);
+    const holes = commandPlaceholders(command.template);
+    // One placeholder takes the whole tail (a convention is several words); several take one argument each.
+    const filled = holes.length === 1 ? (args.length ? [args.join(' ')] : []) : args;
+    let text = command.template;
+    for (const arg of filled) {
+        const hole = /<[^<>]+>/.exec(text);
+        if (!hole) break;
+        text = `${text.slice(0, hole.index)}${arg}${text.slice(hole.index + hole[0].length)}`;
+    }
+    const missing = holes.slice(filled.length);
+    return { command, args, missing, ready: missing.length === 0, text };
+}
 
 /** While the composer holds only `/word`, the commands that match it; null when it is something else. */
 export function slashMatches(draft: string): SlashCommand[] | null {
@@ -511,6 +555,53 @@ export function jobQuestion(job: { id: string; sourceRef: string; issueTitle?: s
     return `Explain what happened in job ${job.sourceRef}${job.issueTitle ? ` (${job.issueTitle})` : ''}, job ID ${job.id}, and suggest the next step.`;
 }
 
+/** A job the conversation keeps in front of it: every message carries it until the person clears it. */
+export interface PinnedJob {
+    id: string;
+    title: string;
+    sourceRef?: string | null;
+}
+
+/** The first question about a pinned job; ids stay exact so the assistant quotes the right one. */
+export function jobFollowUpQuestion(job: PinnedJob): string {
+    return `About job ${job.sourceRef ? `${job.sourceRef} ` : ''}(${job.id}${job.title ? `, “${job.title}”` : ''}): what should I know, and what is the next step?`;
+}
+
+/** The pinned job added to the front of a message the person sends while it is pinned. */
+export function withPinnedJob(text: string, job: PinnedJob | null | undefined): string {
+    if (!job) return text;
+    return `[Job context: ${job.title || job.sourceRef || 'job'} · ${job.id}]\n\n${text}`;
+}
+
+/** What the chip says; the full id is in the title attribute. */
+export function pinnedJobLabel(job: PinnedJob): string {
+    return job.title.trim() || job.sourceRef?.trim() || `Job ${job.id.slice(0, 8)}`;
+}
+
+const JOB_CONTEXT_PREFIX = 'ap-assistant-job-context:';
+
+export function readPinnedJob(conversationId: string | null): PinnedJob | null {
+    if (typeof window === 'undefined' || !conversationId) return null;
+    try {
+        const raw = window.localStorage.getItem(`${JOB_CONTEXT_PREFIX}${conversationId}`);
+        const parsed = raw ? (JSON.parse(raw) as Partial<PinnedJob>) : null;
+        return parsed && typeof parsed.id === 'string' && parsed.id ? { id: parsed.id, title: String(parsed.title ?? ''), sourceRef: typeof parsed.sourceRef === 'string' ? parsed.sourceRef : null } : null;
+    } catch {
+        return null;
+    }
+}
+
+export function writePinnedJob(conversationId: string | null, job: PinnedJob | null): void {
+    if (typeof window === 'undefined' || !conversationId) return;
+    try {
+        const key = `${JOB_CONTEXT_PREFIX}${conversationId}`;
+        if (job) window.localStorage.setItem(key, JSON.stringify(job));
+        else window.localStorage.removeItem(key);
+    } catch {
+        /* storage blocked */
+    }
+}
+
 export const ASSISTANT_OPEN_EVENT = 'ap-assistant-open';
 
 export interface AssistantOpenDetail {
@@ -597,6 +688,17 @@ export type Feedback = 'up' | 'down';
 /** Clicking the selected thumb clears it; clicking the other one switches. */
 export function nextFeedback(current: Feedback | null | undefined, clicked: Feedback): Feedback | null {
     return current === clicked ? null : clicked;
+}
+
+/** Why the thumb was given, trimmed and bounded; empty means no reason. */
+export function feedbackReason(reason: string | null | undefined): string | null {
+    const text = (reason ?? '').trim().slice(0, 500);
+    return text || null;
+}
+
+/** What is sent for a thumb: clearing it carries no reason, a value carries the optional words. */
+export function feedbackSubmission(value: Feedback | null, reason?: string | null): { value: Feedback | null; reason: string | null } {
+    return { value, reason: value ? feedbackReason(reason) : null };
 }
 
 /** The same messages with one message's thumb changed. */

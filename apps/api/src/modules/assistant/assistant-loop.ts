@@ -167,6 +167,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
         '- Platform: list_inbox (what waits for a decision), platform_stats (today or this week), list_environments, get_environment, list_test_runs, list_knowledge_sources, search_knowledge.',
         '- Playbooks (reusable task templates such as a security review or a weekly summary): list_playbooks, run_playbook (by slug, with the variables it asks for; it starts a job like start_review).',
         '- propose_action: asks the person to confirm an action in the dashboard; it does nothing by itself.',
+        '- propose_job: shows an editable job card (repository, title, prompt, what it does); the person adjusts it and confirms, and only then is the job created. Use it when they want to create a job they will tweak.',
         '',
         'Rules:',
         '- ALWAYS look things up instead of asking the person for what a tool can find: pull request numbers (list_pull_requests), branches, releases, commits, environments, jobs, repositories. Never ask a question whose answer is in a tool result.',

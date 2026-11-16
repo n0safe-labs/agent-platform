@@ -52,6 +52,35 @@ const proposalCardSchema = z.object({
     error: z.string().nullable(),
 });
 
+/** What a job draft may do. The card says "harness" because that is what the person picks for the job. */
+export const JOB_DRAFT_HARNESSES = ['review', 'test', 'investigate'] as const;
+
+export const assistantJobDraftSchema = z.object({
+    repository: z.string().trim().min(3).max(300).regex(/^(?:[\w.-]+:)?[\w.-]+\/[\w.-]+$/, 'Use owner/name, or a platform:owner/name'),
+    title: z.string().trim().min(3).max(160),
+    prompt: z.string().trim().min(1).max(5000),
+    harness: z.enum(JOB_DRAFT_HARNESSES),
+});
+export type AssistantJobDraft = z.infer<typeof assistantJobDraftSchema>;
+
+/** Field-by-field reason a draft cannot be created; empty when it can. */
+export function jobDraftErrors(value: unknown): Record<string, string> {
+    const parsed = assistantJobDraftSchema.safeParse(value);
+    if (parsed.success) return {};
+    const errors: Record<string, string> = {};
+    for (const issue of parsed.error.issues) {
+        const field = String(issue.path[0] ?? 'form');
+        if (!errors[field]) errors[field] = issue.message;
+    }
+    return errors;
+}
+
+/** The draft with its fields trimmed, or the errors that stop it; what the card and the server both use. */
+export function validateJobDraft(value: unknown): { ok: true; draft: AssistantJobDraft } | { ok: false; errors: Record<string, string> } {
+    const parsed = assistantJobDraftSchema.safeParse(value);
+    return parsed.success ? { ok: true, draft: parsed.data } : { ok: false, errors: jobDraftErrors(value) };
+}
+
 const jobCardSchema = z.object({
     id: z.string(),
     title: z.string(),
@@ -91,6 +120,17 @@ export const assistantCardSchema = z.discriminatedUnion('type', [
     z.object({ type: z.literal('checks'), repository: z.string(), ref: z.string(), state: z.enum(['success', 'failure', 'pending', 'none']), items: z.array(z.object({ name: z.string(), status: z.enum(['success', 'failure', 'pending', 'skipped']), url: z.string().nullable(), summary: z.string().nullable() })) }),
     z.object({ type: z.literal('inbox'), items: z.array(z.object({ kind: z.enum(['repository_access', 'capability', 'person', 'environment']), title: z.string(), detail: z.string(), href: z.string() })) }),
     z.object({ type: z.literal('stats'), title: z.string(), items: z.array(z.object({ label: z.string(), value: z.string(), hint: z.string().nullable() })) }),
+    /** A job the assistant drafted: the person edits it in place, then confirms; nothing runs before that. */
+    z.object({
+        type: z.literal('job_draft'),
+        repository: z.string(),
+        title: z.string(),
+        prompt: z.string(),
+        harness: z.enum(JOB_DRAFT_HARNESSES),
+        status: z.enum(['pending', 'created', 'failed']),
+        jobId: z.string().nullable(),
+        error: z.string().nullable(),
+    }),
     /** Something the assistant wants a person to confirm before it does it. */
     proposalCardSchema,
 ]);
@@ -125,6 +165,8 @@ export const assistantMessageSchema = z.object({
     suggestions: z.array(z.string()),
     /** The person's thumbs on an assistant message. */
     feedback: z.enum(['up', 'down']).nullable(),
+    /** Why the thumb was given, when the person said. */
+    feedbackReason: z.string().nullable(),
     createdAt: z.string(),
 });
 
@@ -204,12 +246,20 @@ export const assistantContract = oc.tag('Assistant').prefix('/assistant').router
         .input(z.object({ conversationId: z.string(), pinned: z.boolean() }))
         .output(z.object({ conversation: assistantConversationSchema })),
     feedback: oc
-        .route({ method: 'POST', path: '/feedback', summary: 'Thumbs up or down on an assistant message (or clear it)' })
-        .input(z.object({ messageId: z.string(), value: z.enum(['up', 'down']).nullable() }))
+        .route({ method: 'POST', path: '/feedback', summary: 'Thumbs up or down on an assistant message, with an optional reason (or clear it)' })
+        .input(z.object({ messageId: z.string(), value: z.enum(['up', 'down']).nullable(), reason: z.string().trim().max(500).optional() }))
         .output(z.object({ ok: z.boolean() })),
     regenerate: oc
-        .route({ method: 'POST', path: '/regenerate', summary: 'Answer the last message again' })
-        .input(z.object({ conversationId: z.string() }))
+        .route({ method: 'POST', path: '/regenerate', summary: 'Answer the last message again, possibly with another model; keep the original answer in its own conversation' })
+        .input(
+            z.object({
+                conversationId: z.string(),
+                provider: z.string().trim().max(120).optional(),
+                model: z.string().trim().max(200).optional(),
+                /** Answer in a copy of the conversation so the original answer stays as it was. */
+                keepOriginal: z.boolean().default(false),
+            }),
+        )
         .output(z.object({ conversation: assistantConversationSchema, messages: z.array(assistantMessageSchema) })),
     edit: oc
         .route({ method: 'POST', path: '/edit', summary: 'Change one of your messages: everything after it is dropped and the assistant answers again' })
@@ -222,6 +272,20 @@ export const assistantContract = oc.tag('Assistant').prefix('/assistant').router
     decide: oc
         .route({ method: 'POST', path: '/decide', summary: 'Confirm or cancel something the assistant proposed' })
         .input(z.object({ messageId: z.string(), decision: z.enum(['confirm', 'cancel']) }))
+        .output(z.object({ conversation: assistantConversationSchema, messages: z.array(assistantMessageSchema) })),
+    createJobDraft: oc
+        .route({ method: 'POST', path: '/job-draft', summary: 'Create the job of an editable draft, with the fields as the person left them' })
+        .input(z.object({ messageId: z.string() }).and(assistantJobDraftSchema))
+        .output(z.object({ conversation: assistantConversationSchema, messages: z.array(assistantMessageSchema) })),
+    importSnapshot: oc
+        .route({ method: 'POST', path: '/import', summary: 'Copy a shared conversation into the person’s own conversations' })
+        .input(
+            z.object({
+                title: z.string().trim().min(1).max(160),
+                scope: z.string().trim().max(300).optional(),
+                messages: z.array(z.object({ role: z.enum(['user', 'assistant']), content: z.string().max(20000) })).min(1).max(100),
+            }),
+        )
         .output(z.object({ conversation: assistantConversationSchema, messages: z.array(assistantMessageSchema) })),
     exportMarkdown: oc
         .route({ method: 'GET', path: '/export', summary: 'The conversation as a markdown document' })
