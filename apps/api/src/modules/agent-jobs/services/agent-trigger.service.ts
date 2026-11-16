@@ -1,10 +1,12 @@
 import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Interval } from '@nestjs/schedule';
+import { ModuleRef } from '@nestjs/core';
 import type { BotIdentity, HostEvent } from '@agent-platform/plugin-sdk';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { PlatformEventsService } from '@/core/events/platform-events.service';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
+import { AUTOMATION_EVENTS, type AutomationEvents } from '@/modules/automations/automation-events';
 import { AgentRepositoryConfigsRepository } from '../repositories/agent-repository-configs.repository';
 import { AgentWebhookDeliveriesRepository } from '../repositories/agent-webhook-deliveries.repository';
 import { AgentJobsService } from './agent-jobs.service';
@@ -105,7 +107,28 @@ export class AgentTriggerService {
         @Optional() private readonly ciFollowUp?: CiFollowUpService,
         @Optional() private readonly ciInvestigation?: CiInvestigationService,
         @Optional() private readonly settings?: SettingsService,
+        @Optional() private readonly moduleRef?: ModuleRef,
     ) {}
+
+    /** The automations module, when this deployment installed it; the token keeps this file off its module graph. */
+    private automations(): AutomationEvents | null {
+        try {
+            return this.moduleRef?.get<AutomationEvents>(AUTOMATION_EVENTS, { strict: false }) ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    /** Forwards an event to the automations engine without ever failing the delivery. */
+    private async forwardAutomation(run: (events: AutomationEvents) => Promise<void>): Promise<void> {
+        const events = this.automations();
+        if (!events) return;
+        try {
+            await run(events);
+        } catch (error) {
+            this.logger.warn(`Automation hook failed: ${sanitizeError(error)}`);
+        }
+    }
 
     /** The bot as the platform the event came from sees it (null before it exists or when the platform is disabled). */
     private async currentBot(source: string): Promise<BotIdentity | null> {
@@ -477,6 +500,7 @@ export class AgentTriggerService {
         // Finished checks are not requests: they may continue an agent's own pull request, or investigate a failure on
         // the default branch. An agent branch never starts an investigation, and the default branch never a follow-up.
         if (event.type === 'ci_completed') {
+            await this.forwardAutomation((events) => events.handleCiCompleted(event, source));
             const outcome = (await this.ciFollowUp?.onCompleted(event)) ?? { handled: true, reason: 'CI follow-up is not available' };
             if (outcome.jobId) return await settle({ status: 'created', jobId: outcome.jobId, duplicate: false, role: 'issue_solver' });
             const investigation = isAgentBranch(event.branch) ? null : await this.ciInvestigation?.onCompleted(event, source);
@@ -485,6 +509,7 @@ export class AgentTriggerService {
         }
 
         const { work, trigger } = event;
+        await this.forwardAutomation((events) => events.handleIssueEvent(event, source));
         const config = await this.configsRepository.findByScope(source, work.scope);
         // The bot's handles and labels come from the registered bot itself (never from typed settings).
         const bot = await this.currentBot(source);
