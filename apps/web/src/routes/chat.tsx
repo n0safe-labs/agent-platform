@@ -8,6 +8,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { toast } from '@/components/app/kit';
 import { ArtifactButton } from '@/components/assistant/artifacts';
+import { SubAgentsButton, SubAgentsRail, SubAgentsSheet, subAgentsView } from '@/components/assistant/agents-panel';
+import { useSubAgents } from '@/components/assistant/use-sub-agents';
 import { ConversationList } from '@/components/assistant/conversation-list';
 import { PinnedPopover, usePinnedMessages } from '@/components/assistant/pinned';
 import { ProjectMemory } from '@/components/assistant/project-memory';
@@ -68,6 +70,9 @@ function ChatPage() {
     const [tabsReady, setTabsReady] = useState(false);
     // On a phone the conversation list slides over the thread instead of replacing it.
     const [drawerOpen, setDrawerOpen] = useState(false);
+    // The right rail of sub-agents; the same panel opens as a sheet on a phone.
+    const [agentsOpen, setAgentsOpen] = useState(true);
+    const [agentsSheetOpen, setAgentsSheetOpen] = useState(false);
     // What was last read per conversation, so the list can mark the ones with something new.
     const [seen, setSeen] = useState<SeenMap>({});
     // A message to jump to, with a tick so jumping to the same one again still scrolls.
@@ -89,6 +94,8 @@ function ChatPage() {
     });
     const work = useMemo(() => relatedJobs(currentThread.data?.messages ?? []), [currentThread.data]);
     const artifacts = useMemo(() => artifactsFromMessages(currentThread.data?.messages ?? []), [currentThread.data]);
+    const subAgents = useSubAgents(conversationId, Boolean(currentThread.data?.conversation.busy));
+    const agentsView = subAgentsView(conversationId ?? '', subAgents);
 
     useEffect(() => {
         setTabIds(readTabs());
@@ -283,6 +290,12 @@ function ChatPage() {
                             {current?.scope ? <ProjectMemory scope={current.scope} /> : null}
                             {conversationId ? <RelatedWork jobs={work} conversationId={conversationId} /> : null}
                         </span>
+                        {conversationId ? (
+                            <>
+                                <SubAgentsButton counts={agentsView.counts} expanded={agentsOpen} onClick={() => setAgentsOpen((open) => !open)} className="hidden xl:inline-flex" />
+                                <SubAgentsButton counts={agentsView.counts} expanded={agentsSheetOpen} onClick={() => setAgentsSheetOpen(true)} className="xl:hidden" />
+                            </>
+                        ) : null}
                         <Button size="icon" variant="ghost" className="shrink-0" aria-label="New conversation" title="New conversation (Ctrl+Shift+O)" onClick={startNew}><MessageSquarePlusIcon /></Button>
                         {conversationId ? <PinnedPopover pins={pins} onJump={jumpTo} onRemove={removePin} /> : null}
                         {conversationId ? (
@@ -315,25 +328,30 @@ function ChatPage() {
                         )}
                     </div>
                 </div>
-                <div className="min-h-0 flex-1">
-                    {ready ? (
-                        <AssistantThread
-                            key={thread}
-                            conversationId={conversationId}
-                            onConversationId={(id) => {
-                                setFresh(false);
-                                void navigate({ to: '/chat', search: { c: id }, replace: true });
-                            }}
-                            autoSend={search.ask ?? null}
-                            onAutoSent={() => setFresh(true)}
-                            focusMessageId={focus?.id ?? search.m ?? null}
-                            focusTick={focus?.tick ?? 0}
-                            pins={pins}
-                            onTogglePin={togglePin}
-                        />
-                    ) : null}
+                <div className="flex min-h-0 flex-1">
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                        {ready ? (
+                            <AssistantThread
+                                key={thread}
+                                conversationId={conversationId}
+                                onConversationId={(id) => {
+                                    setFresh(false);
+                                    void navigate({ to: '/chat', search: { c: id }, replace: true });
+                                }}
+                                autoSend={search.ask ?? null}
+                                onAutoSent={() => setFresh(true)}
+                                focusMessageId={focus?.id ?? search.m ?? null}
+                                focusTick={focus?.tick ?? 0}
+                                pins={pins}
+                                onTogglePin={togglePin}
+                            />
+                        ) : null}
+                    </div>
+                    {conversationId ? <SubAgentsRail view={agentsView} open={agentsOpen} onOpenChange={setAgentsOpen} /> : null}
                 </div>
             </section>
+
+            {conversationId ? <SubAgentsSheet view={agentsView} open={agentsSheetOpen} onOpenChange={setAgentsSheetOpen} /> : null}
 
             <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
                 <DialogContent className="sm:max-w-sm">
