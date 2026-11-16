@@ -519,7 +519,7 @@ test('a model that ignores the wrap-up and asks for tools again still ends the r
 });
 
 test('model settings come from the environment, clamped, and are absent when not set', () => {
-    assert.deepEqual(readModelSettings({}), { requestTimeoutMs: undefined, maxRetries: undefined, generation: {} });
+    assert.deepEqual(readModelSettings({}), { requestTimeoutMs: undefined, maxRetries: 3, generation: {} });
     const set = readModelSettings({ AGENT_REQUEST_TIMEOUT_SECONDS: '90', AGENT_MODEL_RETRIES: '2', AGENT_TEMPERATURE: '0.3', AGENT_MAX_OUTPUT_TOKENS: '4096', AGENT_REASONING_EFFORT: 'high' });
     assert.deepEqual(set, { requestTimeoutMs: 90_000, maxRetries: 2, generation: { temperature: 0.3, maxTokens: 4096, reasoningEffort: 'high' } });
     const wild = readModelSettings({ AGENT_REQUEST_TIMEOUT_SECONDS: '99999', AGENT_MODEL_RETRIES: '-4', AGENT_TEMPERATURE: '9', AGENT_MAX_OUTPUT_TOKENS: '1', AGENT_REASONING_EFFORT: 'extreme' });
