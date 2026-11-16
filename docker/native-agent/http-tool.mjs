@@ -1,7 +1,12 @@
 // http_request: lets the agent call the environments it may test (see env-policy.mjs) and its own sandbox on localhost.
-// Redirects are followed by hand so that every hop is checked again.
+// Redirects are followed by hand so that every hop is checked again. Link-local/metadata targets and non-http schemes
+// are refused before any connection; tool output and errors are redacted before the model sees them.
+// DNS for an operator-registered origin is trusted: only literal metadata/link-local addresses are refused here. The web
+// tools (web_fetch, browser) go through web-policy's pinned fetch, which re-checks resolved addresses at connect time.
 import { ToolError, truncate } from './tools.mjs';
 import { checkRequest } from './env-policy.mjs';
+import { isLinkLocalAddress, isMetadataAddress } from './web-policy.mjs';
+import { redactSecrets } from './guards.mjs';
 
 export const MAX_BODY_BYTES = 100_000;
 export const MAX_RESPONSE_CHARS = 20_000;
@@ -32,27 +37,49 @@ export const HTTP_REQUEST = {
     },
 };
 
-/** `{definitions, names, call}` like createTools: handlers throw ToolError, call never throws. */
-export function makeToolset(definitions, handlers) {
+/** `{definitions, names, call}` like createTools: handlers throw ToolError, call never throws. `sanitize` sees every
+ * string before the model does, so a secret in a body or an error message is redacted at the boundary. */
+export function makeToolset(definitions, handlers, { sanitize = (text) => text } = {}) {
+    const clean = (value) => {
+        const text = String(value ?? '');
+        try {
+            return sanitize(text);
+        } catch {
+            return text;
+        }
+    };
     return {
         definitions,
         names: Object.keys(handlers),
         async call(name, rawArguments) {
             const handler = handlers[name];
-            if (!handler) return { ok: false, output: `Unknown tool "${name}"` };
+            if (!handler) return { ok: false, output: clean(`Unknown tool "${name}"`) };
             let args;
             try {
                 args = typeof rawArguments === 'string' && rawArguments.trim() ? JSON.parse(rawArguments) : (rawArguments ?? {});
             } catch {
-                return { ok: false, output: 'Arguments are not valid JSON' };
+                return { ok: false, output: clean('Arguments are not valid JSON') };
             }
             try {
-                return { ok: true, output: await handler(args && typeof args === 'object' ? args : {}) };
+                return { ok: true, output: clean(await handler(args && typeof args === 'object' ? args : {})) };
             } catch (error) {
-                return { ok: false, output: error instanceof ToolError ? error.message : `Tool failed: ${error?.code ?? error?.message ?? 'error'}` };
+                return { ok: false, output: clean(error instanceof ToolError ? error.message : `Tool failed: ${error?.code ?? error?.message ?? 'error'}`) };
             }
         },
     };
+}
+
+/** Why a literal target may never be connected to, even on an operator-listed host; null when it is fine. */
+function targetRefusal(url) {
+    let host;
+    try {
+        host = new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    } catch {
+        return 'invalid URL.';
+    }
+    if (isMetadataAddress(host)) return `${host} is the cloud metadata service; it is never reachable.`;
+    if (isLinkLocalAddress(host)) return `${host} is a link-local address; it is never reachable.`;
+    return null;
 }
 
 function cleanHeaders(headers) {
@@ -90,7 +117,7 @@ async function readExcerpt(response) {
     return more && text.length <= MAX_RESPONSE_CHARS ? `${text}\n... [truncated]` : truncate(text, MAX_RESPONSE_CHARS);
 }
 
-export function createHttpTool({ environments = [], fetchImpl = fetch } = {}) {
+export function createHttpTool({ environments = [], fetchImpl = fetch, env = process.env } = {}) {
     async function httpRequest(args) {
         let url = typeof args.url === 'string' ? args.url.trim() : '';
         if (!url) throw new ToolError('url is required');
@@ -107,6 +134,8 @@ export function createHttpTool({ environments = [], fetchImpl = fetch } = {}) {
         const trail = [];
         let response;
         for (let hop = 0; ; hop++) {
+            const refused = targetRefusal(url);
+            if (refused) throw new ToolError(`Refused${hop ? ` (redirect to ${url.slice(0, 200)})` : ''}: ${refused}`);
             const verdict = checkRequest({ environments, method, url });
             if (!verdict.ok) throw new ToolError(`Refused${hop ? ` (redirect to ${url.slice(0, 200)})` : ''}: ${verdict.reason}`);
             try {
@@ -145,5 +174,5 @@ export function createHttpTool({ environments = [], fetchImpl = fetch } = {}) {
         lines.push(...shown, '', excerpt);
         return lines.join('\n').trimEnd();
     }
-    return makeToolset([HTTP_REQUEST], { http_request: httpRequest });
+    return makeToolset([HTTP_REQUEST], { http_request: httpRequest }, { sanitize: (text) => redactSecrets(text, { env }) });
 }

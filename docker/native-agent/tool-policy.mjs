@@ -1,8 +1,8 @@
-// Per-tool runtime policy: destructive commands are denied unless the operator allowed them, repeated calls and per-tool
-// totals are capped, and every enforcement (denial, limit, fallback) becomes an audit line in the final answer.
-// The loop performs the checks before dispatch; this module only decides and remembers.
+// Per-tool runtime policy: shell rules (destructive, credential access, host escape) are denied unless the operator
+// allowed them, repeated calls and per-tool totals are capped, and every enforcement (denial, limit, fallback) becomes
+// an audit line in the final answer. The loop performs the checks before dispatch; this module only decides and remembers.
 import { canonicalToolName } from './tool-styles.mjs';
-import { callSignature } from './guards.mjs';
+import { SHELL_RULES, callSignature, checkShellCommand } from './guards.mjs';
 
 const MAX_AUDIT = 100;
 
@@ -11,22 +11,11 @@ const int = (value, min, max, fallback) => {
     return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
 };
 
-/** Shell patterns that can destroy the checkout, the container or a host. Each has a stable name for the audit line. */
-export const DESTRUCTIVE_PATTERNS = [
-    ['remove root or home', /\brm\b[^;&|\n]*(?:^|\s)-[A-Za-z]*[rRfF][A-Za-z]*[^;&|\n]*\s(?:\/|~\/?|\$HOME\/?|\.{1,2}\/?)(?:\s|$)/],
-    ['remove everything', /\brm\b[^;&|\n]*-[A-Za-z]*[rRfF][A-Za-z]*[^;&|\n]*\s\*/],
-    ['format a filesystem', /\bmkfs(?:\.[A-Za-z0-9]+)?\b/],
-    ['write a block device', /\bdd\b[^;&|\n]*\bof=\/dev\/(?:sd|nvme|hd|vd|xvd)/],
-    ['overwrite a device', />\s*\/dev\/(?:sd|nvme|hd|vd|xvd)/],
-    ['power off the host', /\b(?:shutdown|reboot|halt|poweroff)\b/],
-    ['world-writable root', /\bchmod\b[^;&|\n]*(?:-R\s+)?777\s+\/(?:\s|$)/],
-    ['pipe a download into a shell', /\b(?:curl|wget)\b[^;&|\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh)\b/],
-    ['escalate privileges', /(?:^|[;&|\s])sudo\s/],
-    ['change git history or remotes', /\bgit\b[^;&|\n]*\b(?:push|reset\s+--hard|clean\s+-[A-Za-z]*[fFdD]|commit)\b/],
-    ['remove docker state', /\bdocker\b[^;&|\n]*\b(?:rm|rmi|system\s+prune|volume\s+rm)\b/],
-    ['fork bomb', /:\(\)\s*\{[^}]*:[^}]*\|[^}]*&[^}]*\};:/],
-    ['publish a package', /\b(?:npm|pnpm|yarn|bun)\s+publish\b/],
-];
+/** Kept for callers that only want the destructive rules; the shell policy now also covers credentials and host escape. */
+export const DESTRUCTIVE_PATTERNS = SHELL_RULES.filter(([category]) => category === 'destructive').map(([, name, pattern]) => [name, pattern]);
+
+/** How the audit line and the refusal name a category. */
+const label = (category) => (category === 'destructive' ? 'destructive pattern' : `${category.replace(/\s+/g, '-')} rule`);
 
 const commandText = (args) => (typeof args?.command === 'string' ? args.command : '');
 
@@ -82,18 +71,6 @@ export class ToolPolicy {
         this.events = [];
     }
 
-    allowedPattern(name, command) {
-        if (this.allowDestructive) return true;
-        return this.allowDestructivePatterns.some((entry) => {
-            if (entry.toLowerCase() === name.toLowerCase()) return true;
-            try {
-                return new RegExp(entry, 'i').test(command);
-            } catch {
-                return false;
-            }
-        });
-    }
-
     record(kind, tool, reason, step) {
         if (!this.auditEnabled) return;
         this.events.push({ kind, tool, reason: String(reason ?? '').slice(0, 300), step });
@@ -105,15 +82,12 @@ export class ToolPolicy {
         const canonical = canonicalToolName(tool);
         const command = commandText(args);
         if (canonical === 'run_command' || canonical === 'run_tests') {
-            for (const [name, pattern] of DESTRUCTIVE_PATTERNS) {
-                if (!command || !pattern.test(command)) continue;
-                if (this.allowedPattern(name, command)) {
-                    this.record('allowed', canonical, `destructive pattern "${name}" allowed by the operator`, step);
-                    break;
-                }
-                this.record('denied', canonical, `destructive pattern "${name}"`, step);
-                return { allowed: false, canonical, output: `BLOCKED BY TOOL POLICY: this command matches the destructive pattern "${name}". It was not run. If the task truly needs it, ask for approval or explain why in your final answer; do not try a variant.` };
+            const verdict = checkShellCommand(command, { allow: this.allowDestructivePatterns, allowAll: this.allowDestructive });
+            if (!verdict.allowed) {
+                this.record('denied', canonical, `${label(verdict.category)} "${verdict.rule}"`, step);
+                return { allowed: false, canonical, output: `BLOCKED BY TOOL POLICY: ${verdict.reason}. It was not run. If the task truly needs it, ask for approval or explain why in your final answer; do not try a variant.` };
             }
+            if (verdict.rule) this.record('allowed', canonical, `${label(verdict.category)} "${verdict.rule}" allowed by the operator`, step);
         }
         const toolLimit = this.limits[canonical];
         if (toolLimit) {

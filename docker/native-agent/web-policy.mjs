@@ -123,6 +123,20 @@ function isLinkLocal(address) {
     return Boolean(g && (g[0] & 0xffc0) === 0xfe80);
 }
 
+export const isLinkLocalAddress = isLinkLocal;
+
+/** Cloud metadata services (AWS, GCP, ECS, Alibaba...). Never reachable, not even from an allowed host list. */
+export function isMetadataAddress(address) {
+    const text = String(address ?? '').replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+    if (text === 'metadata.google.internal') return true;
+    const v4 = parseIPv4(text);
+    if (v4) return (v4[0] === 169 && v4[1] === 254) || (v4[0] === 100 && v4[1] === 100 && v4[2] === 100 && v4[3] === 200);
+    const g = parseIPv6(text);
+    if (!g) return false;
+    if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) return isMetadataAddress([g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255].join('.'));
+    return g[0] === 0xfd00 && g[1] === 0x0ec2; // fd00:ec2::/96 (GCP, EKS pod identity)
+}
+
 /** Names that point inside the machine or the cluster, and bare single-label hosts ("intranet", "db"). */
 export function isInternalHostname(hostname) {
     const host = String(hostname ?? '').toLowerCase().replace(/\.+$/, '');
@@ -167,8 +181,8 @@ export async function checkWebUrl(url, { mode = 'off', hosts = [], resolve = def
         const entries = list.filter(matches);
         if (!entries.length) return { ok: false, reason: `${host} is not in the list of hosts the agent may reach.` };
         if (!STANDARD_PORTS.has(port) && !entries.some((entry) => entry.port === port)) return { ok: false, reason: `Port ${port} is not allowed for ${host}.` };
-        // The operator named these hosts, so private names are theirs to allow; link-local (cloud metadata) never is.
-        if (isLinkLocal(host.replace(/^\[|\]$/g, ''))) return { ok: false, reason: 'Link-local addresses are never allowed.' };
+        // The operator named these hosts, so private names are theirs to allow; link-local and metadata never are.
+        if (isLinkLocal(host.replace(/^\[|\]$/g, '')) || isMetadataAddress(host)) return { ok: false, reason: 'Link-local and cloud metadata addresses are never allowed.' };
         return { ok: true, host, mode };
     }
 
