@@ -20,6 +20,7 @@ import { HarnessApprovalField, HarnessCapabilitiesFields, approvalText, harnessC
 import { HarnessExperimentPanel, HarnessUsagePanel } from './harness-experiments';
 import { HarnessOutputContractPanel, HarnessPromptDiffPanel } from './harness-contract';
 import { HarnessCapabilityReportPanel, HarnessHookLibraryPanel } from './harness-capability-report';
+import { HarnessCompositionPanel, HarnessHealthPanel, HarnessMigrationPanel, HarnessPhasePanel, HarnessPresetPanel } from './harness-advanced';
 
 interface PhaseLine {
     id: string;
@@ -403,6 +404,14 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
 
                 <HarnessDagPanel scope={document.scope} key={document.key} version={document.version} />
 
+                <HarnessCompositionPanel scope={document.scope} key={document.key} version={document.version} />
+
+                <HarnessPresetPanel scope={document.scope} key={document.key} version={document.version} canWrite={canWrite} />
+
+                <HarnessMigrationPanel scope={document.scope} key={document.key} version={document.version} canWrite={canWrite} />
+
+                <HarnessPhasePanel scope={document.scope} key={document.key} version={document.version} />
+
                 <HarnessValidationPanel scope={document.scope} key={document.key} version={document.version} />
 
                 <HarnessLintFixPanel scope={document.scope} key={document.key} version={document.version} />
@@ -440,6 +449,7 @@ export function HarnessesTab({ scope, canWrite }: { scope: string; canWrite: boo
             <HarnessImportConfigPanel scope={scope} />
             <HarnessTransfer scope={scope} documents={documents.data?.documents ?? []} canWrite={canWrite} />
             <HarnessUsagePanel scope={scope} />
+            <HarnessHealthPanel scope={scope} />
             <HarnessCapabilityReportPanel scope={scope} />
             <HarnessHookLibraryPanel scope={scope} />
             <DocumentGrid

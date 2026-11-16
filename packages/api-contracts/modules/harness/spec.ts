@@ -126,6 +126,28 @@ export const harnessModelSchema = z.object({
 export type HarnessModel = z.infer<typeof harnessModelSchema>;
 export type HarnessModelInput = z.input<typeof harnessModelSchema>;
 
+/** Knowledge the run should read before working: a bounded search over the project's knowledge sources. */
+export const harnessKnowledgeSchema = z.object({
+    /** Source names or ids; empty means every source the job can see. */
+    sources: z.array(z.string().trim().min(1).max(200)).default([]),
+    /** Empty means "use the task as the query". */
+    query: z.string().trim().max(500).default(''),
+    maxChars: z.number().int().positive().max(200_000).default(12_000),
+});
+export type HarnessKnowledge = z.infer<typeof harnessKnowledgeSchema>;
+export type HarnessKnowledgeInput = z.input<typeof harnessKnowledgeSchema>;
+
+/** Capabilities a single phase narrows: merged with the harness level, never widened past it. */
+export const harnessPhaseCapabilitiesSchema = z.object({
+    /** MCP server names; empty means "whatever the harness level selected". */
+    mcp: z.array(z.string().trim().min(1).max(120)).default([]),
+    /** Skill keys; empty means "whatever the harness level selected". */
+    skills: z.array(z.string().trim().min(1).max(120)).default([]),
+    knowledge: harnessKnowledgeSchema.partial().optional(),
+});
+export type HarnessPhaseCapabilities = z.infer<typeof harnessPhaseCapabilitiesSchema>;
+export type HarnessPhaseCapabilitiesInput = z.input<typeof harnessPhaseCapabilitiesSchema>;
+
 export const harnessPhaseSchema = z.object({
     id: z.string().trim().min(1).max(64),
     name: z.string().trim().min(1).max(120),
@@ -146,20 +168,13 @@ export const harnessPhaseSchema = z.object({
     hooks: z.array(harnessHookSchema).default([]),
     /** Phase-level model routing; absent fields keep the harness/job setting. */
     model: harnessModelSchema.optional(),
+    /** A safe boolean expression over checks, outputs, context and variables; empty means "always run". */
+    when: z.string().trim().max(500).default(''),
+    /** Phase-level MCP, skills and knowledge narrowing, merged over the harness level. */
+    capabilities: harnessPhaseCapabilitiesSchema.optional(),
 });
 export type HarnessPhase = z.infer<typeof harnessPhaseSchema>;
 export type HarnessPhaseInput = z.input<typeof harnessPhaseSchema>;
-
-/** Knowledge the run should read before working: a bounded search over the project's knowledge sources. */
-export const harnessKnowledgeSchema = z.object({
-    /** Source names or ids; empty means every source the job can see. */
-    sources: z.array(z.string().trim().min(1).max(200)).default([]),
-    /** Empty means "use the task as the query". */
-    query: z.string().trim().max(500).default(''),
-    maxChars: z.number().int().positive().max(200_000).default(12_000),
-});
-export type HarnessKnowledge = z.infer<typeof harnessKnowledgeSchema>;
-export type HarnessKnowledgeInput = z.input<typeof harnessKnowledgeSchema>;
 
 export const harnessSubagentBudgetSchema = z.object({
     /** 0 means no limit from the harness (the repository policy still applies). */
@@ -246,6 +261,17 @@ export const harnessEnvironmentDependencySchema = z.object({
 });
 export type HarnessEnvironmentDependency = z.infer<typeof harnessEnvironmentDependencySchema>;
 
+/** Another stored harness this one inherits from and overrides. */
+export const harnessExtendsSchema = z.object({
+    kind: z.string().trim().min(2).max(40).default('harness'),
+    scope: z.string().trim().min(1).max(200),
+    key: z.string().trim().min(1).max(120),
+    /** Pin the base to this version; absent means the current one. */
+    version: z.coerce.number().int().min(1).optional(),
+});
+export type HarnessExtends = z.infer<typeof harnessExtendsSchema>;
+export type HarnessExtendsInput = z.input<typeof harnessExtendsSchema>;
+
 export const harnessSpecSchema = z.object({
     id: z.string().trim().min(1).max(120),
     name: z.string().trim().min(1).max(200),
@@ -273,6 +299,8 @@ export const harnessSpecSchema = z.object({
     environments: z.array(harnessEnvironmentDependencySchema).default([]),
     /** Harness-wide step cap. 0 means unlimited. */
     maxSteps: z.number().int().nonnegative().default(0),
+    /** Stored base harness whose fields this document inherits; absent means standalone. */
+    extends: harnessExtendsSchema.optional(),
     metadata: z.record(z.string(), z.unknown()).default({}),
 });
 export type HarnessSpec = z.infer<typeof harnessSpecSchema>;
@@ -467,6 +495,7 @@ function mergePhase(
             stopConditions: [],
             approval: 'none',
             hooks: [],
+            when: '',
         } satisfies HarnessPhase);
 
     if (patch.name !== undefined) {
@@ -496,6 +525,21 @@ function mergePhase(
     if (patch.hooks !== undefined) {
         next.hooks = [...patch.hooks];
         provenance[`${prefix}.hooks`] = layer;
+    }
+    if (patch.when !== undefined) {
+        next.when = patch.when;
+        provenance[`${prefix}.when`] = layer;
+    }
+    if (patch.capabilities !== undefined) {
+        const baseCapabilities = next.capabilities ?? { mcp: [], skills: [] };
+        next.capabilities = {
+            mcp: union(baseCapabilities.mcp, patch.capabilities.mcp ?? []),
+            skills: union(baseCapabilities.skills, patch.capabilities.skills ?? []),
+            ...(baseCapabilities.knowledge || patch.capabilities.knowledge
+                ? { knowledge: { ...baseCapabilities.knowledge, ...patch.capabilities.knowledge } }
+                : {}),
+        } as HarnessPhase['capabilities'];
+        provenance[`${prefix}.capabilities`] = layer;
     }
     if (patch.model !== undefined) {
         next.model = { ...next.model, ...patch.model };

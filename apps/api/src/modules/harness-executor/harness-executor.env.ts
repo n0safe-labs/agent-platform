@@ -97,6 +97,8 @@ export function harnessPolicyEnv(profile: {
         id: string;
         modelConfig?: { provider?: string | null; model: string | null; temperature: number | null; reasoning?: string | null } | null;
         outputContract?: { format: string; fields: string[]; schema: string };
+        capabilities?: { mcp: string[]; skills: string[]; knowledge: { sources: string[]; query: string; maxChars: number } | null };
+        skipped?: boolean;
     }>;
     approvals?: Array<{ tool: string; mode: string }>;
     hooks?: Array<{ id: string; event: string; tools: string[]; command: string; timeoutMs: number; enabled: boolean }>;
@@ -115,6 +117,12 @@ export function harnessPolicyEnv(profile: {
         }),
     );
     if (Object.keys(models).length > 0) out.AGENT_PHASE_MODELS = JSON.stringify(models);
+    const phaseCapabilities = Object.fromEntries(
+        profile.phases.flatMap((phase) => (phase.capabilities ? [[phase.id, phase.capabilities] as const] : [])),
+    );
+    if (Object.keys(phaseCapabilities).length > 0) out.AGENT_PHASE_CAPABILITIES = JSON.stringify(phaseCapabilities);
+    const skipped = profile.phases.filter((phase) => phase.skipped === true).map((phase) => phase.id);
+    if (skipped.length > 0) out.AGENT_PHASE_SKIPPED = JSON.stringify(skipped);
     if (profile.approvals?.length) out.AGENT_TOOL_APPROVALS = JSON.stringify(profile.approvals);
     const hooks = (profile.hooks ?? []).filter((hook) => hook.enabled);
     if (hooks.length > 0) {

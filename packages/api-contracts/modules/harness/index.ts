@@ -11,6 +11,7 @@ import {
 } from './experiments';
 import { harnessHookLibraryEntrySchema, harnessHookLibraryItemSchema, harnessHookSafetySchema } from './hook-library';
 import { harnessContractFieldSchema, harnessOutputContractBuildSchema } from './output-contract-builder';
+import { HARNESS_POLICY_PRESET_IDS } from './presets';
 import { harnessPromptDiffSchema } from './prompt-diff';
 import {
     HARNESS_OUTPUT_FORMATS,
@@ -50,6 +51,12 @@ export * from './prompt-diff';
 export * from './hook-library';
 export * from './capability-requirements';
 export * from './usage';
+export * from './composition';
+export * from './presets';
+export * from './migration';
+export * from './conditions';
+export * from './phase-capabilities';
+export * from './health';
 
 /** Names used by the studio integration. */
 export { diffHarnessSpecs as diffHarnessVersions } from './versions';
@@ -79,6 +86,11 @@ const harnessLintCodeSchema = z.enum([
     'missing_prompt',
     'budget_conflict',
     'unresolved_variable',
+    'invalid_condition',
+    'phase_capability_conflict',
+    'composition_cycle',
+    'composition_missing_base',
+    'composition_invalid_base',
 ]);
 
 const lintIssueSchema = z.object({
@@ -324,6 +336,69 @@ const harnessHookAttachSchema = z.object({
     safety: z.array(harnessHookSafetySchema.extend({ key: z.string() })),
     saved: z.boolean(),
     warnings: z.array(z.string()),
+});
+
+const harnessPolicyPresetSchema = z.object({
+    id: z.enum(['safe', 'balanced', 'autonomous']),
+    name: z.string(),
+    description: z.string(),
+    allow: z.array(z.string()),
+    deny: z.array(z.string()),
+    approval: z.array(z.object({ tool: z.string(), mode: z.enum(['none', 'before', 'after']) })),
+    phaseApproval: z.enum(['none', 'before', 'after']),
+    budgets: budgetsSchema,
+    maxSteps: z.number(),
+    subagents: z.object({ enabled: z.boolean(), max: z.number() }),
+});
+
+const harnessCompositionRefSchema = z.object({
+    kind: z.string(),
+    scope: z.string(),
+    key: z.string(),
+    version: z.number().nullable(),
+});
+
+const harnessCompositionIssueSchema = z.object({
+    code: z.enum(['composition_cycle', 'composition_missing_base', 'composition_invalid_base']),
+    message: z.string(),
+    key: z.string().nullable(),
+});
+
+const harnessMigrationStepSchema = z.object({
+    path: z.string(),
+    before: z.unknown(),
+    after: z.unknown(),
+    reason: z.string(),
+});
+
+const harnessMigrationPlanSchema = z.object({
+    ok: z.boolean(),
+    spec: harnessSpecSchema.nullable(),
+    steps: z.array(harnessMigrationStepSchema),
+    legacyFields: z.array(z.string()),
+    issues: z.array(z.string()),
+});
+
+const harnessHealthComponentSchema = z.object({
+    id: z.enum(['lint', 'conformance', 'usage', 'canary', 'coverage']),
+    label: z.string(),
+    weight: z.number(),
+    score: z.number(),
+    reasons: z.array(z.string()),
+});
+
+const harnessHealthReportSchema = z.object({
+    score: z.number(),
+    grade: z.enum(['healthy', 'fair', 'at_risk', 'critical']),
+    components: z.array(harnessHealthComponentSchema),
+    reasons: z.array(z.string()),
+    trend: z.object({ direction: z.enum(['up', 'down', 'flat']), delta: z.number(), points: z.array(z.number()) }),
+});
+
+const harnessHealthEntrySchema = z.object({
+    document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+    health: harnessHealthReportSchema,
+    lint: z.object({ ok: z.boolean(), errors: z.number(), warnings: z.number() }),
 });
 
 /**
@@ -635,6 +710,78 @@ export const harnessContract = oc.tag('Harness').prefix('/harness').router({
         .route({ method: 'GET', path: '/usage/csv', summary: 'The usage audit as CSV, one row per project and harness' })
         .input(z.object({ scope: z.string().trim().min(1).max(200).optional() }))
         .output(z.object({ csv: z.string() })),
+    composition: oc
+        .route({ method: 'POST', path: '/composition', summary: 'Resolve an extends chain: base documents, overridden fields, merged spec and lint' })
+        .input(z.object({ document: harnessDocumentRefSchema }))
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                base: harnessCompositionRefSchema.nullable(),
+                chain: z.array(harnessCompositionRefSchema),
+                spec: harnessSpecSchema,
+                overriddenFields: z.array(z.string()),
+                inheritedFields: z.array(z.string()),
+                issues: z.array(harnessCompositionIssueSchema),
+                ok: z.boolean(),
+                lint: lintReportSchema,
+            }),
+        ),
+    presets: oc
+        .route({ method: 'GET', path: '/presets', summary: 'The Safe, Balanced and Autonomous policy bundles: tools, approvals, budgets and phase rules' })
+        .output(z.object({ presets: z.array(harnessPolicyPresetSchema) })),
+    applyPreset: oc
+        .route({ method: 'POST', path: '/presets/apply', summary: 'Apply a policy preset to a stored harness, previewing the diff and lint or saving a new version' })
+        .input(
+            z.object({
+                document: harnessDocumentRefSchema,
+                preset: z.enum(HARNESS_POLICY_PRESET_IDS),
+                save: z.boolean().default(false),
+            }),
+        )
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                spec: harnessSpecSchema,
+                preset: harnessPolicyPresetSchema,
+                changes: z.array(z.string()),
+                diff: specDiffSchema,
+                lint: lintReportSchema,
+                saved: z.boolean(),
+            }),
+        ),
+    migrationPlan: oc
+        .route({ method: 'POST', path: '/migration/plan', summary: 'Detect legacy and missing harness fields and propose the deterministic migration' })
+        .input(z.object({ document: harnessDocumentRefSchema }))
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                migration: harnessMigrationPlanSchema,
+            }),
+        ),
+    migrationApply: oc
+        .route({ method: 'POST', path: '/migration/apply', summary: 'Preview or save the migrated harness as a new version, with diff and lint' })
+        .input(z.object({ document: harnessDocumentRefSchema, save: z.boolean().default(false) }))
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                spec: harnessSpecSchema,
+                diff: specDiffSchema.nullable(),
+                lint: lintReportSchema,
+                applied: z.array(z.string()),
+                saved: z.boolean(),
+            }),
+        ),
+    health: oc
+        .route({ method: 'POST', path: '/health', summary: 'Weighted harness health over lint, eval/conformance, usage, canary and coverage, with reasons and trend' })
+        .input(
+            z.object({
+                scope: z.string().trim().min(1).max(200),
+                keys: z.array(z.string().trim().min(1).max(120)).optional(),
+                knownTools: z.array(z.string()).optional(),
+                runtime: harnessRuntimeCapabilitySchema.optional(),
+            }),
+        )
+        .output(z.object({ scope: z.string(), harnesses: z.array(harnessHealthEntrySchema), average: z.number() })),
 });
 
 export type HarnessContract = typeof harnessContract;

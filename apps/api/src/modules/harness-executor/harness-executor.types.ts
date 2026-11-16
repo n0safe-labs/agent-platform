@@ -6,6 +6,10 @@ import type {
     HarnessCanaryAssignment,
     HarnessCapabilityInventoryInput,
     HarnessCompletionCheck,
+    HarnessComposition,
+    HarnessCompositionIssue,
+    HarnessCompositionRef,
+    HarnessConditionScope,
     HarnessConformanceRunPoint,
     HarnessConformanceTrend,
     HarnessContractFieldInput,
@@ -18,13 +22,17 @@ import type {
     HarnessExperimentOutcomeInput,
     HarnessHook,
     HarnessHookLibraryEntryInput,
+    HarnessHealthReport,
     HarnessLayer,
     HarnessLayerSpec,
     HarnessLintFix,
     HarnessLintIssue,
+    HarnessMigrationPlan,
     HarnessOutputContract,
     HarnessOutputFormat,
     HarnessPhaseRole,
+    HarnessPolicyPreset,
+    HarnessPolicyPresetId,
     HarnessRecordedSample,
     HarnessRecordedSampleResult,
     HarnessResolvedCapabilities,
@@ -84,6 +92,8 @@ export interface HarnessExecutorRequest {
     /** Subject for A/B routing. The same job id always lands on the same variant. */
     jobId?: string;
     variables?: Record<string, unknown>;
+    /** Values a phase `when` expression reads: checks, outputs, context and variables. */
+    conditionContext?: HarnessConditionScope;
     /** Extra patches merged over the stored document, org < project < repository. */
     layers?: HarnessLayerSpec[];
     /** What the worker declares it can do; absence skips capability negotiation. */
@@ -145,6 +155,13 @@ export interface HarnessExecutionPhase {
     modelConfig: HarnessModelCapability | null;
     /** Approval matrix for the tools this phase may use. */
     approvals: HarnessToolApprovalEntry[];
+    /** The `when` expression as declared; empty means "always run". */
+    when: string;
+    /** True when the condition evaluated false for this job. The worker skips it. */
+    skipped: boolean;
+    skipReason: string | null;
+    /** MCP, skills and knowledge this phase gets after merging its narrowing over the harness level. */
+    capabilities: Pick<HarnessResolvedCapabilities, 'mcp' | 'skills' | 'knowledge'>;
     gate: HarnessPhaseGate;
 }
 
@@ -400,3 +417,79 @@ export interface HarnessCapabilityReportRequest {
 }
 
 export type HarnessUsageRecordRequest = HarnessRunRecordInput;
+
+// ------------------------------------------------------------------ composition, presets, migration, health
+
+export interface HarnessCompositionReport {
+    document: ResolvedHarnessDocument;
+    /** The immediate base, when one was declared and read. */
+    base: HarnessCompositionRef | null;
+    /** Oldest base first, the composed document last. */
+    chain: HarnessCompositionRef[];
+    spec: HarnessSpec;
+    overriddenFields: string[];
+    inheritedFields: string[];
+    issues: HarnessCompositionIssue[];
+    ok: boolean;
+    lint: HarnessLintReport;
+}
+
+/** The pure composition result plus the base pointer. */
+export type HarnessResolvedComposition = Pick<HarnessComposition, 'chain' | 'spec' | 'overriddenFields' | 'inheritedFields' | 'issues' | 'ok'>;
+
+export interface HarnessPresetApplyRequest {
+    document: HarnessDocumentRef;
+    preset: HarnessPolicyPresetId;
+    save?: boolean;
+    knownTools?: string[];
+}
+
+export interface HarnessPresetApplyResult {
+    document: ResolvedHarnessDocument;
+    spec: HarnessSpec;
+    preset: HarnessPolicyPreset;
+    changes: string[];
+    diff: HarnessSpecDiff;
+    lint: HarnessLintReport;
+    saved: boolean;
+}
+
+export interface HarnessMigrationPlanReport {
+    document: ResolvedHarnessDocument;
+    migration: HarnessMigrationPlan;
+}
+
+export interface HarnessMigrationApplyRequest {
+    document: HarnessDocumentRef;
+    save?: boolean;
+    knownTools?: string[];
+}
+
+export interface HarnessMigrationApplyResult {
+    document: ResolvedHarnessDocument;
+    spec: HarnessSpec;
+    /** Null when the stored document was too malformed to diff. */
+    diff: HarnessSpecDiff | null;
+    lint: HarnessLintReport;
+    applied: string[];
+    saved: boolean;
+}
+
+export interface HarnessHealthRequest {
+    scope: string;
+    keys?: string[];
+    knownTools?: string[];
+    runtime?: HarnessRuntimeCapabilityInput;
+}
+
+export interface HarnessHealthEntry {
+    document: ResolvedHarnessDocument;
+    health: HarnessHealthReport;
+    lint: { ok: boolean; errors: number; warnings: number };
+}
+
+export interface HarnessHealthResponse {
+    scope: string;
+    harnesses: HarnessHealthEntry[];
+    average: number;
+}

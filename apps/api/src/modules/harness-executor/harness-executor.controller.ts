@@ -153,4 +153,34 @@ export class HarnessExecutorController {
     usageCsv() {
         return implement(harnessContract.usageCsv).handler(async ({ input }) => this.harnesses.usageCsv(input.scope));
     }
+
+    @Implement(harnessContract.composition)
+    composition() {
+        return implement(harnessContract.composition).handler(async ({ input }) => this.harnesses.composition(input.document));
+    }
+
+    @Implement(harnessContract.presets)
+    presets() {
+        return implement(harnessContract.presets).handler(async () => ({ presets: this.harnesses.presets() }));
+    }
+
+    @Implement(harnessContract.applyPreset)
+    applyPreset() {
+        return implement(harnessContract.applyPreset).handler(async ({ input }) => this.harnesses.applyPreset(input));
+    }
+
+    @Implement(harnessContract.migrationPlan)
+    migrationPlan() {
+        return implement(harnessContract.migrationPlan).handler(async ({ input }) => this.harnesses.migrationPlan(input.document));
+    }
+
+    @Implement(harnessContract.migrationApply)
+    migrationApply() {
+        return implement(harnessContract.migrationApply).handler(async ({ input }) => this.harnesses.migrationApply(input));
+    }
+
+    @Implement(harnessContract.health)
+    health() {
+        return implement(harnessContract.health).handler(async ({ input }) => this.harnesses.health(input));
+    }
 }

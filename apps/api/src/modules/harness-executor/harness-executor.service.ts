@@ -2,9 +2,11 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import {
     HARNESS_EXPERIMENT_KIND,
     HARNESS_HOOK_LIBRARY_KIND,
+    HARNESS_POLICY_PRESETS,
     HARNESS_USAGE_KIND,
     appendHarnessRunRecord,
     applyHarnessLintFixes,
+    applyHarnessPolicyPreset,
     assignHarnessAb,
     assignHarnessCanary,
     assignHarnessExperiment,
@@ -16,9 +18,14 @@ import {
     buildHarnessOutputContract,
     checkHarnessCapabilities,
     compileHarness,
+    composeHarnessPatches,
+    compositionKey,
     diffHarnessPrompts,
     diffHarnessSpecs,
     estimateHarnessCost,
+    evaluateHarnessCondition,
+    explicitHarnessPatch,
+    extendsOf,
     HARNESS_CONFORMANCE_KIND,
     harnessApprovalMatrix,
     harnessContractFieldSchema,
@@ -37,17 +44,23 @@ import {
     mergeHarnessLayers,
     parseConformancePoints,
     parseHarnessExperimentConfig,
+    phaseCapabilityConflicts,
+    planHarnessMigration,
+    planPhaseCapabilities,
     promptSide,
     renderHarnessPrompt,
     resolveEnvironmentDependencies,
     resolveHarnessCapabilities,
     resolveHarnessVariables,
     runHarnessSampleSuite,
+    scoreHarnessHealth,
     suggestHarnessLintFixes,
     summarizeHarnessExperiment,
     summarizeHarnessUsage,
     unfixableHarnessLintIssues,
     type HarnessCompileDiagnostic,
+    type HarnessCompositionIssue,
+    type HarnessCompositionRef,
     type HarnessConformanceRunPoint,
     type HarnessExperimentConfig,
     type HarnessExperimentOutcome,
@@ -60,6 +73,7 @@ import {
     type HarnessLintOptions,
     type HarnessOutputContractBuild,
     type HarnessPhase,
+    type HarnessPolicyPreset,
     type HarnessPromptDiff,
     type HarnessPromptSide,
     type HarnessRecordedSample,
@@ -67,6 +81,7 @@ import {
     type HarnessRuntimeCapabilityInput,
     type HarnessSpec,
     type HarnessSpecDiff,
+    type HarnessSpecPatch,
     type HarnessTemplateEntry,
     type HarnessUsageReport,
     type HarnessVariableInferenceResult,
@@ -78,6 +93,7 @@ import type {
     HarnessCapabilityKind,
     HarnessCapabilityReportRequest,
     HarnessCloneRequest,
+    HarnessCompositionReport,
     HarnessConformanceReport,
     HarnessConformanceRequest,
     HarnessConformanceTrendReport,
@@ -95,6 +111,9 @@ import type {
     HarnessExperimentRecordRequest,
     HarnessExperimentRef,
     HarnessExperimentSaveRequest,
+    HarnessHealthEntry,
+    HarnessHealthRequest,
+    HarnessHealthResponse,
     HarnessHookAttachRequest,
     HarnessHookSaveRequest,
     HarnessImportRequest,
@@ -105,12 +124,18 @@ import type {
     HarnessLintFixReport,
     HarnessLintReport,
     HarnessLintRequest,
+    HarnessMigrationApplyRequest,
+    HarnessMigrationApplyResult,
+    HarnessMigrationPlanReport,
     HarnessModelCapability,
     HarnessModelRouting,
     HarnessOutputContractRequest,
     HarnessPhaseModelRoutingInput,
+    HarnessPresetApplyRequest,
+    HarnessPresetApplyResult,
     HarnessPromptDiffRequest,
     HarnessPromptSourceRequest,
+    HarnessResolvedComposition,
     HarnessUsageRecordRequest,
     HarnessVariableInferenceRequest,
 } from './harness-executor.types';
@@ -409,6 +434,18 @@ function buildRefusal(
     return { reasons, missingVariables, invalidVariables, unresolvedPlaceholders, missingCapabilities };
 }
 
+/** Add reasons to a refusal, keeping the same shape whether or not one already existed. */
+function appendRefusalReasons(refusal: HarnessExecutionRefusal | null, reasons: readonly string[]): HarnessExecutionRefusal | null {
+    if (reasons.length === 0) return refusal;
+    return {
+        reasons: [...(refusal?.reasons ?? []), ...reasons],
+        missingVariables: refusal?.missingVariables ?? [],
+        invalidVariables: refusal?.invalidVariables ?? [],
+        unresolvedPlaceholders: refusal?.unresolvedPlaceholders ?? [],
+        missingCapabilities: refusal?.missingCapabilities ?? [],
+    };
+}
+
 /**
  * Turns a stored harness document into the profile one job runs under: merged layers, rendered prompts,
  * capability negotiation, phase gates and per-phase models. No worker, no model, no database beyond DocumentsService.
@@ -452,8 +489,9 @@ export class HarnessExecutorService {
         }
 
         const selected = variant === 'b' && abConfig.b ? await this.read(abConfig.b) : variantA;
-        const spec = parseSpec(selected.data);
-        const merged = mergeSpec(spec, request.layers);
+        const composition = await this.resolveComposition(selected);
+        for (const issue of composition.issues) warnings.push(issue.message);
+        const merged = mergeSpec(composition.spec, request.layers);
 
         const phaseIds = new Set<string>();
         for (const phase of merged.spec.phases) {
@@ -492,16 +530,9 @@ export class HarnessExecutorService {
             warnings.push('the harness requests environment services but none were supplied; they were not negotiated');
         }
         let refusal = buildRefusal(compiled.diagnostics, gaps, request.requireCapabilities !== false);
-        if (environmentResolution?.refused) {
-            const reasons = [...(refusal?.reasons ?? []), ...environmentResolution.reasons];
-            refusal = {
-                reasons,
-                missingVariables: refusal?.missingVariables ?? [],
-                invalidVariables: refusal?.invalidVariables ?? [],
-                unresolvedPlaceholders: refusal?.unresolvedPlaceholders ?? [],
-                missingCapabilities: refusal?.missingCapabilities ?? [],
-            };
-        }
+        if (environmentResolution?.refused) refusal = appendRefusalReasons(refusal, environmentResolution.reasons);
+        const capabilityConflicts = phaseCapabilityConflicts(merged.spec);
+        refusal = appendRefusalReasons(refusal, capabilityConflicts.map((conflict) => conflict.reason));
         const routing = resolveModelRouting(metadataOf(selected.data), request.models, warnings);
         if (routing) {
             for (const id of Object.keys(routing.byPhase)) {
@@ -509,11 +540,24 @@ export class HarnessExecutorService {
             }
         }
         const approvals = harnessApprovalMatrix(merged.spec);
+        const phasePlans = planPhaseCapabilities(merged.spec);
 
         const phases: HarnessExecutionPhase[] = compiled.phases.map((phase) => {
             const gate = ordering.gates.get(phase.id) ?? { order: Number.MAX_SAFE_INTEGER, unknownRequires: [] };
             const source = merged.spec.phases.find((entry) => entry.id === phase.id);
             const modelConfig = source ? phaseModelConfig(source, routing, capabilities) : null;
+            let skipped = false;
+            let skipReason: string | null = null;
+            if (source?.when.trim()) {
+                const outcome = evaluateHarnessCondition(source.when, request.conditionContext ?? {});
+                if (!outcome.ok) {
+                    warnings.push(`phase "${phase.id}" condition is invalid: ${outcome.error}`);
+                } else if (!outcome.value) {
+                    skipped = true;
+                    skipReason = `condition "${source.when}" is false`;
+                    warnings.push(`phase "${phase.id}" will be skipped: ${source.when} is false`);
+                }
+            }
             return {
                 id: phase.id,
                 name: phase.name,
@@ -530,6 +574,10 @@ export class HarnessExecutorService {
                 model: modelConfig?.model ?? phaseModel(routing, phase),
                 modelConfig,
                 approvals,
+                when: source?.when ?? '',
+                skipped,
+                skipReason,
+                capabilities: phasePlans[phase.id] ?? { mcp: [], skills: [], knowledge: null },
                 gate: {
                     phaseId: phase.id,
                     order: gate.order,
@@ -603,7 +651,8 @@ export class HarnessExecutorService {
     /** Static validation of a stored harness, including the runtime features it would need. No job is created. */
     async lint(request: HarnessLintRequest): Promise<HarnessLintReport> {
         const document = await this.read(request.document);
-        return this.lintSpec(document, parseSpec(document.data), request);
+        const composition = await this.resolveComposition(document);
+        return this.lintSpec(document, composition.spec, request, composition.issues);
     }
 
     /** Lint any spec against a document address; used for the stored version and for lint-fix previews alike. */
@@ -611,8 +660,10 @@ export class HarnessExecutorService {
         document: { kind: string; scope: string; key: string; version: number },
         spec: HarnessSpec,
         request: HarnessLintRequest,
+        compositionIssues: readonly HarnessCompositionIssue[] = [],
     ): HarnessLintReport {
-        const result = lintHarness(spec, this.lintOptions(request));
+        const options = this.lintOptions(request);
+        const result = lintHarness(spec, compositionIssues.length > 0 ? { ...options, compositionIssues } : options);
         const capabilities = {
             required: [...spec.requiredCapabilities],
             checked: request.runtime !== undefined,
@@ -649,6 +700,210 @@ export class HarnessExecutorService {
             ...(request.knownKnowledgeSources ? { knownKnowledgeSources: request.knownKnowledgeSources } : {}),
             ...(request.knownSubagentRoles ? { knownSubagentRoles: request.knownSubagentRoles } : {}),
         };
+    }
+
+    /**
+     * Walk the `extends` chain from this document up to its oldest base. The document's own explicit fields are the
+     * last patch; nothing a base never declared resets a value below it. Cycles and missing bases become issues, and
+     * the local document is still returned so the Studio can show what it wrote.
+     */
+    async resolveComposition(document: DocumentView): Promise<HarnessResolvedComposition & { base: HarnessCompositionRef | null }> {
+        const collected: Array<{ ref: HarnessCompositionRef; patch: HarnessSpecPatch }> = [];
+        const issues: HarnessCompositionIssue[] = [];
+        const walk: string[] = [];
+        const seen = new Set<string>();
+        let current: DocumentView | null = document;
+
+        while (current) {
+            const ref: HarnessCompositionRef = { kind: current.kind, scope: current.scope, key: current.key, version: current.version };
+            const id = compositionKey(ref);
+            if (seen.has(id)) {
+                issues.push({ code: 'composition_cycle', message: `extends cycle: ${[...walk, id].join(' → ')}`, key: current.key });
+                break;
+            }
+            seen.add(id);
+            walk.push(id);
+            try {
+                collected.push({ ref, patch: explicitHarnessPatch(current.data) });
+            } catch (error) {
+                issues.push({ code: 'composition_invalid_base', message: `harness “${current.key}” is not a valid base: ${errorMessage(error)}`, key: current.key });
+                break;
+            }
+            const parent = extendsOf(current.data);
+            if (!parent) break;
+            try {
+                current = await this.documents.get(parent.kind, parent.scope, parent.key, parent.version);
+            } catch (error) {
+                if (!(error instanceof NotFoundException)) throw error;
+                issues.push({ code: 'composition_missing_base', message: `base harness “${parent.key}” was not found in ${parent.scope}`, key: parent.key });
+                current = null;
+            }
+        }
+
+        const chain = collected.map((entry) => entry.ref).reverse();
+        let spec: HarnessSpec;
+        let overriddenFields: string[] = [];
+        let inheritedFields: string[] = [];
+        try {
+            if (!extendsOf(document.data)) {
+                // A standalone document must be a complete harness; only `extends` chains may be partial overrides.
+                spec = parseSpec(document.data);
+                overriddenFields = Object.keys(explicitHarnessPatch(document.data)).sort();
+            } else {
+                if (chain.length === 0) throw new Error('no readable harness document in the chain');
+                const composed = composeHarnessPatches(collected.map((entry) => entry.patch).reverse());
+                spec = composed.spec;
+                overriddenFields = composed.overriddenFields;
+                inheritedFields = composed.inheritedFields;
+            }
+        } catch (error) {
+            issues.push({ code: 'composition_invalid_base', message: `the composition could not be merged: ${errorMessage(error)}`, key: document.key });
+            spec = parseSpec(document.data);
+        }
+        return {
+            base: chain.length > 1 ? chain[chain.length - 2]! : null,
+            chain,
+            spec,
+            overriddenFields,
+            inheritedFields,
+            issues,
+            ok: issues.length === 0,
+        };
+    }
+
+    /** The composition report the Studio shows: base chain, overridden fields, merged spec and lint. */
+    async composition(ref: HarnessDocumentRef): Promise<HarnessCompositionReport> {
+        const document = await this.read(ref);
+        const composed = await this.resolveComposition(document);
+        return {
+            document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+            base: composed.base,
+            chain: composed.chain,
+            spec: composed.spec,
+            overriddenFields: composed.overriddenFields,
+            inheritedFields: composed.inheritedFields,
+            issues: composed.issues,
+            ok: composed.ok,
+            lint: this.lintSpec(document, composed.spec, { document: ref }, composed.issues),
+        };
+    }
+
+    /** The policy bundle library, in a stable order. */
+    presets(): HarnessPolicyPreset[] {
+        return [...HARNESS_POLICY_PRESETS];
+    }
+
+    /** Apply a policy preset to a stored harness. Without `save` this only previews the spec, diff and lint. */
+    async applyPreset(request: HarnessPresetApplyRequest): Promise<HarnessPresetApplyResult> {
+        const document = await this.read(request.document);
+        const before = parseSpec(document.data);
+        const result = applyHarnessPolicyPreset(before, request.preset);
+        const written = request.save ? await this.documents.put(document.kind, document.scope, document.key, { ...result.spec }) : document;
+        const address = { kind: written.kind, scope: written.scope, key: written.key, version: written.version };
+        return {
+            document: address,
+            spec: result.spec,
+            preset: result.preset,
+            changes: result.changes,
+            diff: diffHarnessSpecs(before, result.spec),
+            lint: this.lintSpec(address, result.spec, {
+                document: { ...request.document, version: written.version },
+                ...(request.knownTools ? { knownTools: request.knownTools } : {}),
+            }),
+            saved: Boolean(request.save),
+        };
+    }
+
+    /** Detect legacy or missing fields and propose the deterministic migration. Nothing is written. */
+    async migrationPlan(ref: HarnessDocumentRef): Promise<HarnessMigrationPlanReport> {
+        const document = await this.read(ref);
+        return {
+            document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+            migration: planHarnessMigration(document.data, { key: document.key }),
+        };
+    }
+
+    /** Preview or save the migrated harness as a new version, with the diff against the stored document and lint. */
+    async migrationApply(request: HarnessMigrationApplyRequest): Promise<HarnessMigrationApplyResult> {
+        const document = await this.read(request.document);
+        const plan = planHarnessMigration(document.data, { key: document.key });
+        if (!plan.spec) {
+            throw new BadRequestException(`The harness cannot be migrated: ${plan.issues.join('; ') || 'the document is not an object'}`);
+        }
+        let before: HarnessSpec | null = null;
+        try {
+            before = parseSpec(document.data);
+        } catch {
+            before = null;
+        }
+        const written = request.save ? await this.documents.put(document.kind, document.scope, document.key, { ...plan.spec }) : document;
+        const address = { kind: written.kind, scope: written.scope, key: written.key, version: written.version };
+        return {
+            document: address,
+            spec: plan.spec,
+            diff: before ? diffHarnessSpecs(before, plan.spec) : null,
+            lint: this.lintSpec(address, plan.spec, {
+                document: { ...request.document, version: written.version },
+                ...(request.knownTools ? { knownTools: request.knownTools } : {}),
+            }),
+            applied: plan.steps.map((step) => step.path),
+            saved: Boolean(request.save),
+        };
+    }
+
+    /** Weighted harness health for every harness in a scope: lint, eval/conformance, usage, canary and coverage. */
+    async health(request: HarnessHealthRequest): Promise<HarnessHealthResponse> {
+        const documents = await this.documents.list('harness', request.scope);
+        const wanted = request.keys ? new Set(request.keys) : null;
+        const usage = await this.usage(request.scope);
+        const harnesses: HarnessHealthEntry[] = [];
+
+        for (const document of documents) {
+            if (wanted && !wanted.has(document.key)) continue;
+            let composed: Awaited<ReturnType<HarnessExecutorService['resolveComposition']>>;
+            try {
+                composed = await this.resolveComposition(document);
+            } catch {
+                continue;
+            }
+            const spec = composed.spec;
+            const lintRequest: HarnessLintRequest = {
+                document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+                ...(request.knownTools ? { knownTools: request.knownTools } : {}),
+                ...(request.runtime ? { runtime: request.runtime } : {}),
+            };
+            const lint = lintHarness(spec, { ...this.lintOptions(lintRequest), ...(composed.issues.length > 0 ? { compositionIssues: composed.issues } : {}) });
+            const points = await this.storedConformancePoints(document.scope, document.key);
+            const trend = buildHarnessConformanceTrend(document.key, points);
+            const row = usage.rows.find((entry) => entry.project === document.scope && entry.harnessKey === document.key) ?? null;
+            const metadata = abMetadataSchema.safeParse(metadataOf(document.data));
+            const canary = metadata.success ? metadata.data : {};
+            const health = scoreHarnessHealth({
+                spec,
+                lint: { ok: lint.ok, errors: lint.errors.length, warnings: lint.warnings.length },
+                conformance:
+                    trend.runs > 0
+                        ? {
+                              latestScore: trend.latest?.score ?? null,
+                              regressions: trend.latest?.regressions ?? 0,
+                              runs: trend.runs,
+                              delta: trend.delta,
+                              points: points.map((point) => point.score),
+                          }
+                        : null,
+                usage: row ? { jobs: row.jobs, successRate: row.successRate, meanEvalScore: row.meanEvalScore } : null,
+                canary: { configured: Boolean(canary.canaryKey), percentage: canary.canaryPercentage ?? 0 },
+            });
+            harnesses.push({
+                document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+                health,
+                lint: { ok: lint.ok, errors: lint.errors.length, warnings: lint.warnings.length },
+            });
+        }
+
+        harnesses.sort((left, right) => left.health.score - right.health.score || left.document.key.localeCompare(right.document.key));
+        const average = harnesses.length === 0 ? 0 : Math.round(harnesses.reduce((sum, entry) => sum + entry.health.score, 0) / harnesses.length);
+        return { scope: request.scope, harnesses, average };
     }
 
     /** Lint a stored harness and return one concrete patch per fixable issue, plus the issues that need a person. */

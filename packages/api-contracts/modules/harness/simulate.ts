@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { conditionScopeForEvent, evaluateHarnessCondition, type HarnessConditionScope } from './conditions';
 import { effectiveHarnessTools, resolveHarnessCapabilities, type HarnessBudgets, type HarnessPhase, type HarnessResolvedCapabilities, type HarnessSpec } from './spec';
 
 export const harnessSimulationEventSchema = z.object({
@@ -15,6 +16,11 @@ export interface HarnessSimulationOptions {
     secondsPerStep?: number;
     /** Used when no explicit cost budget exists, to price the token budget. */
     costPerMillionTokens?: number;
+    /** Values a phase `when` expression may read. Absent namespaces stay empty. */
+    checks?: Record<string, unknown>;
+    outputs?: Record<string, unknown>;
+    variables?: Record<string, unknown>;
+    context?: Record<string, unknown>;
 }
 
 export interface SimulatedHarnessPhase {
@@ -44,6 +50,8 @@ export interface HarnessSimulation {
     ok: boolean;
     event: HarnessSimulationEvent;
     plan: SimulatedHarnessPhase[];
+    /** Phases a `when` expression excluded, with the expression and the reason. */
+    skipped: Array<{ phaseId: string; expression: string; reason: string }>;
     /** Union of the selected phases' effective allowlists. */
     toolAllowlist: string[];
     budgets: HarnessBudgets;
@@ -84,7 +92,35 @@ export function simulateHarness(
     const diagnostics: string[] = [];
     if (selected.length === 0) diagnostics.push(`no phase matches event "${event.kind}"`);
 
-    const plan: SimulatedHarnessPhase[] = selected.map((phase) => ({
+    const baseScope = conditionScopeForEvent(event);
+    const scope: HarnessConditionScope = {
+        context: { ...baseScope.context, ...(options.context ?? {}) },
+        checks: options.checks ?? {},
+        outputs: options.outputs ?? {},
+        variables: options.variables ?? {},
+    };
+    const skipped: HarnessSimulation['skipped'] = [];
+    const active = selected.filter((phase) => {
+        if (phase.when.trim() === '') return true;
+        const outcome = evaluateHarnessCondition(phase.when, scope);
+        if (!outcome.ok) {
+            diagnostics.push(`phase "${phase.id}" has an invalid condition: ${outcome.error}`);
+            return true;
+        }
+        if (outcome.value) return true;
+        skipped.push({ phaseId: phase.id, expression: phase.when, reason: 'the condition is false for this event' });
+        diagnostics.push(`phase "${phase.id}" is skipped: ${phase.when} is false`);
+        return false;
+    });
+    const activeIds = new Set(active.map((phase) => phase.id));
+    const definedIds = new Set(spec.phases.map((phase) => phase.id));
+    for (const phase of active) {
+        for (const required of phase.requires) {
+            if (!activeIds.has(required) && definedIds.has(required)) diagnostics.push(`phase "${phase.id}" requires skipped phase "${required}"`);
+        }
+    }
+
+    const plan: SimulatedHarnessPhase[] = active.map((phase) => ({
         phaseId: phase.id,
         name: phase.name,
         role: phase.role,
@@ -127,6 +163,7 @@ export function simulateHarness(
         ok: plan.length > 0,
         event,
         plan,
+        skipped,
         toolAllowlist: [...new Set(plan.flatMap((phase) => phase.tools))],
         budgets,
         approvals,

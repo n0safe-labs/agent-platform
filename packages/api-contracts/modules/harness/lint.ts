@@ -1,3 +1,5 @@
+import { validateHarnessCondition } from './conditions';
+import { phaseCapabilityConflicts } from './phase-capabilities';
 import { effectiveHarnessTools, HARNESS_REASONING_LEVELS, resolveHarnessCapabilities, type HarnessPhaseRole, type HarnessResolvedCapabilities, type HarnessSpec } from './spec';
 import { promptVariableNames, resolveHarnessVariables } from './variables';
 
@@ -17,7 +19,12 @@ export type HarnessLintCode =
     | 'invalid_subagents'
     | 'missing_prompt'
     | 'budget_conflict'
-    | 'unresolved_variable';
+    | 'unresolved_variable'
+    | 'invalid_condition'
+    | 'phase_capability_conflict'
+    | 'composition_cycle'
+    | 'composition_missing_base'
+    | 'composition_invalid_base';
 
 export type HarnessLintSeverity = 'error' | 'warning';
 
@@ -45,6 +52,8 @@ export interface HarnessLintOptions {
     knownProviders?: readonly string[];
     /** Roles a sub-agent may take; unknown roles are reported when this is supplied. */
     knownSubagentRoles?: readonly string[];
+    /** Composition problems the caller already detected while resolving an `extends` chain. */
+    compositionIssues?: readonly { code: 'composition_cycle' | 'composition_missing_base' | 'composition_invalid_base'; message: string }[];
 }
 
 export interface HarnessLintResult {
@@ -67,6 +76,10 @@ export function lintHarness(spec: HarnessSpec, options: HarnessLintOptions = {})
     const issue = (code: HarnessLintCode, severity: HarnessLintSeverity, message: string, phaseId: string | null = null) =>
         issues.push({ code, severity, message, phaseId });
 
+    for (const compositionIssue of options.compositionIssues ?? []) {
+        issue(compositionIssue.code, 'error', compositionIssue.message);
+    }
+
     if (spec.phases.length === 0) issue('no_phases', 'error', 'harness declares no phases');
 
     const phaseIds = new Map<string, number>();
@@ -79,6 +92,11 @@ export function lintHarness(spec: HarnessSpec, options: HarnessLintOptions = {})
 
     for (const phase of spec.phases) {
         if (phase.prompt.trim() === '') issue('missing_prompt', 'error', `phase "${phase.id}" has no prompt`, phase.id);
+
+        if (phase.when.trim() !== '') {
+            const problem = validateHarnessCondition(phase.when);
+            if (problem !== null) issue('invalid_condition', 'error', `phase "${phase.id}" condition "${phase.when}" is invalid: ${problem}`, phase.id);
+        }
 
         for (const required of phase.requires) {
             if (!phaseIds.has(required)) {
@@ -127,6 +145,9 @@ export function lintHarness(spec: HarnessSpec, options: HarnessLintOptions = {})
     }
 
     const capabilities = resolveHarnessCapabilities(spec);
+    for (const conflict of phaseCapabilityConflicts(spec)) {
+        issue('phase_capability_conflict', 'error', conflict.reason, conflict.phaseId);
+    }
     if (options.knownMcpServers) {
         const known = new Set(options.knownMcpServers);
         for (const name of capabilities.mcp) {
