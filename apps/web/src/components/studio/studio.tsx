@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { Link } from '@tanstack/react-router';
 import { BookOpenIcon, BoxesIcon, FileCode2Icon, FlaskConicalIcon, GitBranchIcon, MessageSquareTextIcon, ShieldAlertIcon, SparklesIcon, TagIcon, TestTubeIcon } from 'lucide-react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@n0safe-labs/ui/components/shadcn/tabs';
+import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Notice, PageHeader, SelectField, Spinner } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
 import { scopeChoices, scopeLabel } from '@/lib/studio';
@@ -40,7 +42,9 @@ export function PlatformStudio({ canWrite }: { canWrite: boolean }) {
                 title="Platform Studio"
                 description="Harnesses, workflows, skills, prompts, templates and experiments, stored as versioned documents. Playbooks keep working exactly as before."
                 actions={
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="outline" size="sm" asChild><Link to="/runbooks">Runbooks</Link></Button>
+                        <Button variant="outline" size="sm" asChild><Link to="/workflow-runs">Workflow runs</Link></Button>
                         {scopes.isLoading ? <Spinner /> : null}
                         <SelectField label="Scope" value={scope} options={options} onChange={(value) => setScope(value || 'global')} className="min-w-56" />
                     </div>

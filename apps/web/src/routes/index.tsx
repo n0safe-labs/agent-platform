@@ -173,6 +173,14 @@ function JobsPage() {
                 description={bots.length ? `Everything ${bots.map((bot) => bot.handle).join(', ')} ${bots.length > 1 ? 'are' : 'is'} working on, or has worked on.` : 'Work the bot picks up from your platforms shows up here.'}
                 actions={
                     <>
+                        <ToggleGroup type="single" variant="outline" value="list" aria-label="Jobs views">
+                            <ToggleGroupItem value="list" asChild className="h-8 px-3 text-xs">
+                                <Link to="/">List</Link>
+                            </ToggleGroupItem>
+                            <ToggleGroupItem value="board" asChild className="h-8 px-3 text-xs">
+                                <Link to="/board">Board</Link>
+                            </ToggleGroupItem>
+                        </ToggleGroup>
                         {health.data ? (
                             <span title={health.data.workerRuntime.detail ?? undefined}>
                                 <StatusBadge tone={health.data.workerRuntime.ok ? 'ok' : 'err'}>

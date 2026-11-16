@@ -14,12 +14,6 @@ export interface LabConsole {
 
 export const LAB_CONSOLES: readonly LabConsole[] = [
     {
-        id: 'releases-center',
-        path: '/releases-center',
-        title: 'Releases center',
-        purpose: 'Release readiness across projects: what is queued, what is blocked and what is ready to ship.',
-    },
-    {
         id: 'capacity',
         path: '/capacity',
         title: 'Capacity',
@@ -44,34 +38,16 @@ export const LAB_CONSOLES: readonly LabConsole[] = [
         purpose: 'Review findings, test outcomes and quality trends across jobs.',
     },
     {
-        id: 'time-travel',
-        path: '/time-travel',
-        title: 'Time travel',
-        purpose: 'Replay a session step by step: prompts, tool calls and the results they produced.',
-    },
-    {
-        id: 'agent-docs',
-        path: '/agent-docs',
-        title: 'Agent docs',
-        purpose: 'The reference agents read: conventions, runbooks and project instructions.',
-    },
-    {
-        id: 'workflow-runs',
-        path: '/workflow-runs',
-        title: 'Workflow runs',
-        purpose: 'Start durable workflows and follow their steps, gates, approvals and child jobs.',
-    },
-    {
         id: 'tool-catalog',
         path: '/tool-catalog',
         title: 'Tool catalogue',
         purpose: 'Every native and platform tool, what it can touch, and which roles are offered it.',
     },
     {
-        id: 'playbooks',
-        path: '/playbooks',
-        title: 'Playbooks',
-        purpose: 'Harnesses, workflows, skills, prompts and templates agents run with.',
+        id: 'workflow-runs',
+        path: '/workflow-runs',
+        title: 'Workflow runs',
+        purpose: 'Start durable workflows and follow their steps, gates, approvals and child jobs.',
     },
 ];
 

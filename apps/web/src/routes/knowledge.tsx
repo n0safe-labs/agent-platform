@@ -48,7 +48,12 @@ function KnowledgePage() {
             <PageHeader
                 title="Knowledge"
                 description="Pages agents can search before they answer, what the platform remembers between runs, and what a project's context is made of."
-                actions={isAdmin && tab === 'sources' ? <Button onClick={() => setDialog('new')}><PlusIcon />Add a source</Button> : null}
+                actions={
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button variant="outline" asChild><Link to="/agent-docs">Agent docs</Link></Button>
+                        {isAdmin && tab === 'sources' ? <Button onClick={() => setDialog('new')}><PlusIcon />Add a source</Button> : null}
+                    </div>
+                }
             />
             <Tabs value={tab} onValueChange={setTab}>
                 <TabsList>

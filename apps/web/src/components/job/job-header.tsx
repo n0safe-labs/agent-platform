@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
-import { CoinsIcon, FileDiffIcon, GitBranchIcon, GitForkIcon, TimerIcon, TriangleAlertIcon, UserIcon, WrenchIcon } from 'lucide-react';
+import { CoinsIcon, FileDiffIcon, GitBranchIcon, GitForkIcon, HistoryIcon, TimerIcon, TriangleAlertIcon, UserIcon, WrenchIcon } from 'lucide-react';
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from '@n0safe-labs/ui/components/shadcn/breadcrumb';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { StatusBadge } from '@/components/app/kit';
@@ -137,6 +137,9 @@ export function JobHeader({ job, parent, session, events, sessionLive, subAgents
                 ) : null}
                 {split ? <span className="text-muted-foreground">code in <strong className="font-medium text-foreground">{job.codePlugin}: {job.repositoryFullName}</strong></span> : null}
                 <LastCheckpoint jobId={job.id} live={live} />
+                <Link to="/time-travel" search={{ jobId: job.id }} className="inline-flex items-center gap-1.5 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" title="Replay this run step by step">
+                    <HistoryIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />Time travel
+                </Link>
             </div>
 
             <StepBar {...steps} />

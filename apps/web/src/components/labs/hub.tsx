@@ -1,20 +1,18 @@
 import type { ReactNode } from 'react';
 import { Link, useRouter } from '@tanstack/react-router';
-import { ArrowUpRightIcon, BadgeCheckIcon, FileTextIcon, FlaskConicalIcon, GaugeIcon, HistoryIcon, LayersIcon, RocketIcon, ScaleIcon, ShieldCheckIcon } from 'lucide-react';
+import { ArrowUpRightIcon, BadgeCheckIcon, FlaskConicalIcon, GaugeIcon, GitBranchIcon, ScaleIcon, ShieldCheckIcon, WrenchIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { Notice, PageHeader, StatusBadge } from '@/components/app/kit';
 import { LAB_CONSOLES, isInstalled } from './consoles';
 
 const ICONS: Record<string, ReactNode> = {
-    'releases-center': <RocketIcon />,
     capacity: <GaugeIcon />,
     governance: <ScaleIcon />,
     safety: <ShieldCheckIcon />,
     quality: <BadgeCheckIcon />,
-    'time-travel': <HistoryIcon />,
-    'agent-docs': <FileTextIcon />,
-    playbooks: <LayersIcon />,
+    'tool-catalog': <WrenchIcon />,
+    'workflow-runs': <GitBranchIcon />,
 };
 
 /**

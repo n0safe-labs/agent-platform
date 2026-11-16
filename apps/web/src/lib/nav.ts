@@ -31,23 +31,21 @@ export interface NavContext {
 }
 
 const ASSISTANT: NavItem = { id: 'assistant', to: '/chat', label: 'Assistant', description: 'Ask the assistant about your projects, jobs and settings.', icon: 'chat', match: ['/chat'] };
-const JOBS: NavItem = { id: 'jobs', to: '/', label: 'Jobs', description: 'Every agent run: live, waiting and finished.', icon: 'jobs', match: ['/', '/jobs'] };
+// Jobs owns the list, the board and the single-job pages: one entry, so a deep link lights it up too.
+const JOBS: NavItem = { id: 'jobs', to: '/', label: 'Jobs', description: 'Every agent run: list, board, live, waiting and finished.', icon: 'jobs', match: ['/', '/jobs', '/board'] };
 const REVIEWS: NavItem = { id: 'reviews', to: '/reviews', label: 'Reviews', description: 'Pull requests the agents reviewed, and what they found.', icon: 'reviews', match: ['/reviews'] };
-const RUNBOOKS: NavItem = { id: 'runbooks', to: '/runbooks', label: 'Runbooks', description: 'Team runbooks with variables that start a supervised job.', icon: 'studio', match: ['/runbooks'] };
 const AUDIT: NavItem = { id: 'audit', to: '/audit', label: 'Audit', description: 'Grants, tool calls, policy changes and approvals in one searchable ledger.', icon: 'rules', match: ['/audit'] };
 const DELIVERY: NavItem = { id: 'delivery', to: '/delivery', label: 'Delivery', description: 'Release gates, security fixes, previews, rollback rehearsals and multi-repo changesets.', icon: 'rules', match: ['/delivery'] };
-const BOARD: NavItem = { id: 'board', to: '/board', label: 'Board', description: 'Jobs as a project board: columns, swimlanes, priority and actions.', icon: 'jobs', match: ['/board'] };
-const COMPARE: NavItem = { id: 'compare-jobs', to: '/job-compare', label: 'Compare jobs', description: 'Two runs side by side: state, duration, changes and what differs.', icon: 'jobs', match: ['/job-compare'] };
 const ACTIVITY: NavItem = { id: 'activity', to: '/orchestrator', label: 'Activity', description: 'What the orchestrator is doing right now: workers, queue and health.', icon: 'activity', match: ['/orchestrator'] };
 const KNOWLEDGE: NavItem = { id: 'knowledge', to: '/knowledge', label: 'Knowledge', description: 'Pages, websites and wikis agents can search.', icon: 'knowledge', match: ['/knowledge'] };
 const ENVIRONMENTS: NavItem = { id: 'environments', to: '/environments', label: 'Environments', description: 'The places agents can run and test code.', icon: 'environments', match: ['/environments'] };
 const INBOX: NavItem = { id: 'inbox', to: '/approvals', label: 'Inbox', description: 'Everything waiting for a decision: repository access, agent requests and people asking to sign in.', icon: 'inbox', match: ['/approvals', '/requests'] };
-const MY_REQUESTS: NavItem = { id: 'inbox', to: '/requests', label: 'Requests', description: 'What agents asked for beyond what they were given, and the answers.', icon: 'inbox', match: ['/requests'] };
-const STUDIO: NavItem = { id: 'studio', to: '/playbooks', label: 'Studio', description: 'Harnesses, workflows, skills, prompts and templates agents run with.', icon: 'studio', match: ['/playbooks'] };
+const MY_REQUESTS: NavItem = { id: 'requests', to: '/requests', label: 'Requests', description: 'What agents asked for beyond what they were given, and the answers.', icon: 'inbox', match: ['/requests'] };
+const STUDIO: NavItem = { id: 'studio', to: '/playbooks', label: 'Studio', description: 'Harnesses, workflows, skills, prompts, templates and the runbooks built on them.', icon: 'studio', match: ['/playbooks', '/runbooks'] };
 const PROJECTS: NavItem = { id: 'projects', to: '/repositories', label: 'Projects', description: 'The repositories and boards agents work on, and their policies.', icon: 'projects', match: ['/repositories'] };
 const RULES: NavItem = { id: 'rules', to: '/links', label: 'Project rules', description: 'Links between platforms, scoped settings and AI routing.', icon: 'rules', match: ['/links', '/scopes', '/routing'] };
-// /playbooks already belongs to Studio; Labs owns the rest so two entries never light up at once.
-const LABS: NavItem = { id: 'labs', to: '/labs', label: 'Labs', description: 'Operational consoles: releases, capacity, governance, safety, quality, time travel, docs and playbooks.', icon: 'labs', match: ['/labs', ...LAB_CONSOLE_PATHS.filter((path) => path !== STUDIO.to)] };
+// Labs owns only the operational consoles; pages that moved into Jobs, Delivery or Studio keep their routes.
+const LABS: NavItem = { id: 'labs', to: '/labs', label: 'Labs', description: 'Operational consoles: capacity, governance, safety, quality, tools and workflow runs.', icon: 'labs', match: ['/labs', ...LAB_CONSOLE_PATHS] };
 const SETTINGS: NavItem = { id: 'settings', to: '/settings', label: 'Settings', description: 'Platform behaviour: web access, approvals, assistant, limits. Each shows where its value comes from.', icon: 'settings', match: ['/settings'] };
 const PEOPLE: NavItem = { id: 'people', to: '/access', label: 'People', description: 'Who can sign in, their roles and API tokens.', icon: 'people', match: ['/access'] };
 const integrations = (isAdmin: boolean): NavItem => ({
@@ -64,7 +62,7 @@ export function navSections({ isAdmin, setup }: NavContext): NavSection[] {
     if (setup) return [{ title: 'Setup', items: [integrations(false)] }];
     const sections: NavSection[] = [
         { title: null, items: [ASSISTANT, JOBS] },
-        { title: 'Work', items: [REVIEWS, BOARD, DELIVERY, RUNBOOKS, ACTIVITY, COMPARE] },
+        { title: 'Work', items: [REVIEWS, DELIVERY, ACTIVITY] },
         { title: 'Context', items: [KNOWLEDGE, ENVIRONMENTS] },
         { title: 'Inbox', items: [isAdmin ? INBOX : MY_REQUESTS] },
         { title: 'Setup', items: [integrations(isAdmin), STUDIO, PROJECTS, RULES, LABS, SETTINGS] },
