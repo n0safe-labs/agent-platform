@@ -8,6 +8,9 @@ import { EmptyState, StatusBadge } from '@/components/app/kit';
 import { Mermaid, RichText } from '@/components/rich-text';
 import { RetryDialog } from '@/components/session/retry-dialog';
 import { OutcomeActions } from '@/components/job/outcome-actions';
+import { ArtifactDiff } from '@/components/job/artifact-diff';
+import { ArtifactPanel } from '@/components/job/artifact-panel';
+import { BestOfNPanel } from '@/components/job/best-of-n-panel';
 import { duration, FAILURE_LABEL, STATE_META } from '@/lib/format';
 import { failureAction, validationProblems, type FailureAction } from '@/lib/job-view';
 import { finalText, sessionActivity, type Session } from '@/lib/session';
@@ -177,6 +180,10 @@ export function JobOutcome({ job, session, live, onOpenSession, onTell }: { job:
             </Section>
 
             <OutcomeActions job={job} live={live} />
+
+            {!live ? <ArtifactDiff jobId={job.id} /> : null}
+            <ArtifactPanel jobId={job.id} />
+            <BestOfNPanel jobId={job.id} />
 
             {published || extras.length || comments || reviewed || (job.state === 'SUCCEEDED' && job.validation?.publication === 'skipped') ? (
                 <Section title="Published" icon={<GitPullRequestIcon />}>

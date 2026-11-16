@@ -9,6 +9,8 @@ import { AgentJobsService } from './agent-jobs.service';
 import { WorkGateways } from './repository-gateway';
 import { FollowUpService } from './follow-up.service';
 import { PlatformLinksService } from './platform-links.service';
+import { AgentJobsRepository } from '../repositories/agent-jobs.repository';
+import { budgetPool, budgetShortfall, childBudgetOf, perChildBudget, remainingBudget, reserveBudget } from '../orchestration/spawn-budget';
 
 export interface SpawnOutcome {
     requested: number;
@@ -32,6 +34,7 @@ export class AgentSpawnService {
         private readonly work: WorkGateways,
         @Optional() private readonly links?: PlatformLinksService,
         @Optional() private readonly followUp?: FollowUpService,
+        @Optional() private readonly flags?: AgentJobsRepository,
     ) {}
 
     async process(job: AgentJob, config: AgentRepositoryConfig | null, agentOutput: string | null): Promise<SpawnOutcome> {
@@ -56,8 +59,12 @@ export class AgentSpawnService {
         const jobScope = job.sourceScope ?? job.repositoryFullName;
         const scope = { primary: jobScope, allowed: config?.scopeRepositories ?? [] };
         // Capacity is checked BEFORE any GitHub write so a refused sub-agent never leaves an orphan issue.
-        const existingChildren = (await this.jobs.listChildren(job.id)).length;
-        let remaining = Math.max(0, (config?.maxSubAgents ?? 0) - existingChildren);
+        const existingChildren = await this.jobs.listChildren(job.id);
+        let capacity = Math.max(0, (config?.maxSubAgents ?? 0) - existingChildren.length);
+        // Every child carries its own bound; a parent may not reserve one its remaining pool cannot cover.
+        const pool = budgetPool(job.policySnapshot, config);
+        const childBudget = perChildBudget(pool, config?.maxSubAgents ?? Math.max(1, existingChildren.length + requests.length));
+        let budgetLeft = remainingBudget(pool, existingChildren.map(childBudgetOf));
         for (const request of requests) {
             const repository = request.repository ?? jobScope;
             const platform = request.platform ?? job.sourcePlugin;
@@ -73,8 +80,13 @@ export class AgentSpawnService {
                 continue;
             }
 
-            if (remaining <= 0) {
+            if (capacity <= 0) {
                 await refuse(request.title, `sub-agent limit (${config.maxSubAgents}) reached`);
+                continue;
+            }
+            const shortfall = budgetShortfall(budgetLeft, childBudget);
+            if (shortfall) {
+                await refuse(request.title, `sub-agent budget exceeded: ${shortfall}`);
                 continue;
             }
 
@@ -104,9 +116,22 @@ export class AgentSpawnService {
                     role: request.role,
                     title: request.title,
                 });
-                if (spawned.spawned) {
+                if (spawned.spawned && spawned.job) {
                     outcome.subAgentsSpawned += 1;
-                    remaining -= 1;
+                    capacity -= 1;
+                    budgetLeft = reserveBudget(budgetLeft, childBudget);
+                    // Persist the contract on the child itself: budgets survive restarts and feed orphan detection.
+                    if (this.flags) {
+                        await this.flags
+                            .patch(spawned.job.id, {
+                                policySnapshot: { ...(spawned.job.policySnapshot ?? {}), spawnBudget: childBudget },
+                            })
+                            .catch((error: unknown) => this.logger.warn(`Could not persist the spawn budget of ${spawned.job?.id}: ${sanitizeError(error)}`));
+                    }
+                    await this.events.record(job.id, 'agent.spawn_budget', {
+                        message: `Sub-agent ${spawned.job.id}: ${childBudget.maxSteps} steps, ${childBudget.maxMinutes} min, ${childBudget.maxCostUsd === null ? 'unpriced' : `$${childBudget.maxCostUsd}`}`,
+                        payload: { childJobId: spawned.job.id, ...childBudget },
+                    });
                 } else await refuse(request.title, spawned.reason ?? 'sub-agent not spawned');
             } catch (error) {
                 this.logger.warn(`Spawn request failed for job ${job.id}: ${sanitizeError(error)}`);
