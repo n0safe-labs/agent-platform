@@ -30,7 +30,7 @@ import { isPlatform } from '@agent-platform/plugin-sdk';
         NoticeService,
         PluginInstallerService,
     ],
-    exports: [PlatformEventsService, PluginConfigService, PluginRegistry, NoticeService, PLUGIN_CONFIG_STORAGE, WorkGateways, CodeGateways],
+    exports: [PlatformEventsService, PluginConfigService, PluginRegistry, NoticeService, PLUGIN_CONFIG_STORAGE, WorkGateways, CodeGateways, PluginInstallerService],
 })
 export class PluginsModule implements OnApplicationBootstrap {
     private readonly logger = new Logger('Plugins');
