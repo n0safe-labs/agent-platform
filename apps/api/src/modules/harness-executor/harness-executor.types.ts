@@ -5,11 +5,17 @@ import type {
     HarnessBudgets,
     HarnessCanaryAssignment,
     HarnessCompletionCheck,
+    HarnessConformanceRunPoint,
+    HarnessConformanceTrend,
+    HarnessCostAssumptions,
+    HarnessCostEstimate,
+    HarnessDag,
     HarnessEnvironmentResolution,
     HarnessEnvironmentService,
     HarnessHook,
     HarnessLayer,
     HarnessLayerSpec,
+    HarnessLintFix,
     HarnessLintIssue,
     HarnessOutputContract,
     HarnessPhaseRole,
@@ -17,6 +23,7 @@ import type {
     HarnessRecordedSampleResult,
     HarnessResolvedCapabilities,
     HarnessRuntimeCapabilityInput,
+    HarnessSpec,
     HarnessSpecDiff,
     HarnessStopCondition,
     HarnessToolApprovalEntry,
@@ -251,6 +258,57 @@ export interface HarnessConformanceRequest {
     sampleDocuments?: Array<{ scope: string; key: string; version?: number }>;
 }
 
+export interface HarnessLintFixReport {
+    document: ResolvedHarnessDocument;
+    report: HarnessLintReport;
+    fixes: HarnessLintFix[];
+    manual: HarnessLintIssue[];
+}
+
+export interface HarnessLintFixApplyRequest {
+    document: HarnessDocumentRef;
+    /** Omit to apply every current suggestion. */
+    fixIds?: string[];
+    /** True writes the patched spec as a new version; false only previews it. */
+    save?: boolean;
+    knownTools?: string[];
+}
+
+export interface HarnessLintFixApplyResult {
+    document: ResolvedHarnessDocument;
+    spec: HarnessSpec;
+    applied: string[];
+    skipped: string[];
+    saved: boolean;
+    remaining: HarnessLintReport;
+}
+
+export interface HarnessDagReport {
+    document: ResolvedHarnessDocument;
+    dag: HarnessDag;
+}
+
+export interface HarnessVariableInferenceRequest {
+    sample?: string;
+    prompt?: string;
+}
+
+export interface HarnessEstimateRequest {
+    document: HarnessDocumentRef;
+    variables?: Record<string, unknown>;
+    assumptions?: Partial<HarnessCostAssumptions>;
+}
+
+export interface HarnessEstimateReport {
+    document: ResolvedHarnessDocument;
+    estimate: HarnessCostEstimate;
+}
+
+export interface HarnessConformanceTrendReport {
+    document: ResolvedHarnessDocument;
+    trend: HarnessConformanceTrend;
+}
+
 export interface HarnessConformanceReport {
     document: ResolvedHarnessDocument;
     total: number;
@@ -259,6 +317,8 @@ export interface HarnessConformanceReport {
     score: number;
     regressions: string[];
     results: HarnessRecordedSampleResult[];
+    /** The trend point written for this run; null when it was not stored. */
+    recorded: HarnessConformanceRunPoint | null;
 }
 
 export interface HarnessConfigFile {

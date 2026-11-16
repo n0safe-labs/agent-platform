@@ -1,26 +1,41 @@
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
+    applyHarnessLintFixes,
     assignHarnessAb,
     assignHarnessCanary,
+    appendConformancePoint,
+    buildHarnessConformanceTrend,
+    buildHarnessDag,
     checkHarnessCapabilities,
     compileHarness,
     diffHarnessSpecs,
+    estimateHarnessCost,
+    HARNESS_CONFORMANCE_KIND,
     harnessApprovalMatrix,
     harnessSpecSchema,
+    harnessTemplateList,
     importHarnessConfig,
+    inferHarnessVariables,
     lintHarness,
     mergeHarnessLayers,
+    parseConformancePoints,
     resolveEnvironmentDependencies,
     resolveHarnessCapabilities,
     runHarnessSampleSuite,
+    suggestHarnessLintFixes,
+    unfixableHarnessLintIssues,
     type HarnessCompileDiagnostic,
+    type HarnessConformanceRunPoint,
     type HarnessLayer,
     type HarnessLayerSpec,
+    type HarnessLintOptions,
     type HarnessPhase,
     type HarnessRecordedSample,
     type HarnessRuntimeCapabilityInput,
     type HarnessSpec,
     type HarnessSpecDiff,
+    type HarnessTemplateEntry,
+    type HarnessVariableInferenceResult,
 } from '@agent-platform/api-contracts';
 import { z } from 'zod';
 import { DocumentsService, type DocumentView } from '@/modules/documents/documents.service';
@@ -30,9 +45,13 @@ import type {
     HarnessCloneRequest,
     HarnessConformanceReport,
     HarnessConformanceRequest,
+    HarnessConformanceTrendReport,
     HarnessConfigImportRequest,
+    HarnessDagReport,
     HarnessDiffReport,
     HarnessDocumentRef,
+    HarnessEstimateReport,
+    HarnessEstimateRequest,
     HarnessExecutionPhase,
     HarnessExecutionProfile,
     HarnessExecutionRefusal,
@@ -40,11 +59,15 @@ import type {
     HarnessImportRequest,
     HarnessJobCompletionContract,
     HarnessJobContext,
+    HarnessLintFixApplyRequest,
+    HarnessLintFixApplyResult,
+    HarnessLintFixReport,
     HarnessLintReport,
     HarnessLintRequest,
     HarnessModelCapability,
     HarnessModelRouting,
     HarnessPhaseModelRoutingInput,
+    HarnessVariableInferenceRequest,
 } from './harness-executor.types';
 
 const modelRoutingSchema = z.object({
@@ -534,19 +557,16 @@ export class HarnessExecutorService {
     /** Static validation of a stored harness, including the runtime features it would need. No job is created. */
     async lint(request: HarnessLintRequest): Promise<HarnessLintReport> {
         const document = await this.read(request.document);
-        const spec = parseSpec(document.data);
-        const knownTools = request.knownTools ?? (request.runtime?.tools?.length ? request.runtime.tools : undefined);
-        const knownProviders = request.knownProviders ?? (request.runtime?.providers?.length ? request.runtime.providers : undefined);
-        const result = lintHarness(spec, {
-            readOnlyRoles: request.readOnlyRoles,
-            writeTools: request.writeTools,
-            ...(knownTools ? { knownTools } : {}),
-            ...(knownProviders ? { knownProviders } : {}),
-            ...(request.knownMcpServers ? { knownMcpServers: request.knownMcpServers } : {}),
-            ...(request.knownSkills ? { knownSkills: request.knownSkills } : {}),
-            ...(request.knownKnowledgeSources ? { knownKnowledgeSources: request.knownKnowledgeSources } : {}),
-            ...(request.knownSubagentRoles ? { knownSubagentRoles: request.knownSubagentRoles } : {}),
-        });
+        return this.lintSpec(document, parseSpec(document.data), request);
+    }
+
+    /** Lint any spec against a document address; used for the stored version and for lint-fix previews alike. */
+    private lintSpec(
+        document: { kind: string; scope: string; key: string; version: number },
+        spec: HarnessSpec,
+        request: HarnessLintRequest,
+    ): HarnessLintReport {
+        const result = lintHarness(spec, this.lintOptions(request));
         const capabilities = {
             required: [...spec.requiredCapabilities],
             checked: request.runtime !== undefined,
@@ -566,6 +586,116 @@ export class HarnessExecutorService {
             warnings: result.warnings,
             resolvedCapabilities: result.capabilities,
             capabilities,
+        };
+    }
+
+    /** The lint options a request implies: explicit lists win, otherwise the declared runtime fills them. */
+    private lintOptions(request: HarnessLintRequest): HarnessLintOptions {
+        const knownTools = request.knownTools ?? (request.runtime?.tools?.length ? request.runtime.tools : undefined);
+        const knownProviders = request.knownProviders ?? (request.runtime?.providers?.length ? request.runtime.providers : undefined);
+        return {
+            readOnlyRoles: request.readOnlyRoles,
+            writeTools: request.writeTools,
+            ...(knownTools ? { knownTools } : {}),
+            ...(knownProviders ? { knownProviders } : {}),
+            ...(request.knownMcpServers ? { knownMcpServers: request.knownMcpServers } : {}),
+            ...(request.knownSkills ? { knownSkills: request.knownSkills } : {}),
+            ...(request.knownKnowledgeSources ? { knownKnowledgeSources: request.knownKnowledgeSources } : {}),
+            ...(request.knownSubagentRoles ? { knownSubagentRoles: request.knownSubagentRoles } : {}),
+        };
+    }
+
+    /** Lint a stored harness and return one concrete patch per fixable issue, plus the issues that need a person. */
+    async lintFixes(request: HarnessLintRequest): Promise<HarnessLintFixReport> {
+        const document = await this.read(request.document);
+        const spec = parseSpec(document.data);
+        const report = await this.lint(request);
+        const fixes = suggestHarnessLintFixes(spec, this.lintOptions(request));
+        return { document: report.document, report, fixes, manual: unfixableHarnessLintIssues(fixes, report.issues) };
+    }
+
+    /** Apply suggested fixes. With `save` the patched spec becomes a new version; otherwise it is only returned. */
+    async applyLintFixes(request: HarnessLintFixApplyRequest): Promise<HarnessLintFixApplyResult> {
+        const document = await this.read(request.document);
+        const spec = parseSpec(document.data);
+        const suggestions = suggestHarnessLintFixes(spec, request.knownTools ? { knownTools: request.knownTools } : {});
+        const chosen = request.fixIds ? suggestions.filter((fix) => request.fixIds!.includes(fix.id)) : suggestions;
+        const unknown = (request.fixIds ?? []).filter((id) => !suggestions.some((fix) => fix.id === id));
+        const result = applyHarnessLintFixes(spec, chosen);
+
+        let savedDocument = document;
+        if (request.save) {
+            savedDocument = await this.documents.put(document.kind, document.scope, document.key, { ...result.spec });
+        }
+        const remaining = this.lintSpec(
+            { kind: savedDocument.kind, scope: savedDocument.scope, key: savedDocument.key, version: savedDocument.version },
+            result.spec,
+            {
+                document: { ...request.document, version: savedDocument.version },
+                ...(request.knownTools ? { knownTools: request.knownTools } : {}),
+            },
+        );
+        return {
+            document: { kind: savedDocument.kind, scope: savedDocument.scope, key: savedDocument.key, version: savedDocument.version },
+            spec: result.spec,
+            applied: result.applied,
+            skipped: [...result.skipped, ...unknown],
+            saved: Boolean(request.save),
+            remaining,
+        };
+    }
+
+    /** The phase graph: layers, edges, cycles and unreachable phases, for the Studio's DAG view. */
+    async dag(ref: HarnessDocumentRef): Promise<HarnessDagReport> {
+        const document = await this.read(ref);
+        const spec = parseSpec(document.data);
+        return {
+            document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+            dag: buildHarnessDag(spec),
+        };
+    }
+
+    /** The template library, with every spec parsed so the Studio can create it without re-validating. */
+    templates(): HarnessTemplateEntry[] {
+        return harnessTemplateList().map((entry) => ({ ...entry, spec: harnessSpecSchema.parse(entry.spec) }));
+    }
+
+    /** Infer variables from a JSON sample and/or prompt placeholders. Nothing is stored. */
+    inferVariables(request: HarnessVariableInferenceRequest): HarnessVariableInferenceResult {
+        let sample: unknown;
+        if (request.sample && request.sample.trim() !== '') {
+            try {
+                sample = JSON.parse(request.sample);
+            } catch (error) {
+                throw new BadRequestException(`The sample is not valid JSON: ${errorMessage(error)}`);
+            }
+        }
+        return inferHarnessVariables({
+            ...(sample !== undefined ? { sample } : {}),
+            ...(request.prompt ? { prompt: request.prompt } : {}),
+        });
+    }
+
+    /** Tokens and cost per phase before a run starts; deterministic and assumption-driven. */
+    async estimate(request: HarnessEstimateRequest): Promise<HarnessEstimateReport> {
+        const document = await this.read(request.document);
+        const spec = parseSpec(document.data);
+        return {
+            document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+            estimate: estimateHarnessCost(spec, {
+                ...(request.variables ? { variables: request.variables } : {}),
+                ...(request.assumptions ? { assumptions: request.assumptions } : {}),
+            }),
+        };
+    }
+
+    /** Conformance score history for a harness key, with the newest point and the regression flag. */
+    async conformanceTrend(ref: HarnessDocumentRef): Promise<HarnessConformanceTrendReport> {
+        const document = await this.read(ref);
+        const points = await this.storedConformancePoints(document.scope, document.key);
+        return {
+            document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+            trend: buildHarnessConformanceTrend(document.key, points),
         };
     }
 
@@ -640,7 +770,7 @@ export class HarnessExecutorService {
         if (samples.length === 0) throw new BadRequestException('No recorded samples were supplied or stored');
         const results = runHarnessSampleSuite(spec, samples);
         const passed = results.filter((result) => result.passed).length;
-        return {
+        const report: Omit<HarnessConformanceReport, 'recorded'> = {
             document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
             total: results.length,
             passed,
@@ -649,6 +779,44 @@ export class HarnessExecutorService {
             regressions: results.filter((result) => result.regression).map((result) => result.name),
             results,
         };
+        const recorded = await this.recordConformance(document, report);
+        return { ...report, recorded };
+    }
+
+    /** Appends a run to the harness's trend document. A storage failure returns null rather than failing the run. */
+    private async recordConformance(
+        document: DocumentView,
+        report: Omit<HarnessConformanceReport, 'recorded'>,
+    ): Promise<HarnessConformanceRunPoint | null> {
+        const point: HarnessConformanceRunPoint = {
+            at: new Date().toISOString(),
+            documentVersion: document.version,
+            score: report.score,
+            total: report.total,
+            passed: report.passed,
+            failed: report.failed,
+            regressions: report.regressions.length,
+        };
+        try {
+            const existing = await this.storedConformancePoints(document.scope, document.key);
+            await this.documents.put(HARNESS_CONFORMANCE_KIND, document.scope, document.key, {
+                harnessKey: document.key,
+                runs: appendConformancePoint(existing, point),
+            });
+            return point;
+        } catch {
+            return null;
+        }
+    }
+
+    private async storedConformancePoints(scope: string, key: string): Promise<HarnessConformanceRunPoint[]> {
+        try {
+            const document = await this.documents.get(HARNESS_CONFORMANCE_KIND, scope, key);
+            return parseConformancePoints(document.data.runs);
+        } catch (error) {
+            if (error instanceof NotFoundException) return [];
+            throw error;
+        }
     }
 
     /** Parse agent config files into a draft harness and its compiled preview. Nothing is saved. */

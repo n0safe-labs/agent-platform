@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { HistoryIcon, SaveIcon, ShieldCheckIcon, SparklesIcon } from 'lucide-react';
+import type { HarnessVariable } from '@agent-platform/api-contracts';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
@@ -9,7 +10,12 @@ import type { DocumentView } from './documents';
 import { useDocumentActions, useDocuments, useDocumentVersions } from './documents';
 import { DocumentGrid, EditorDialog, IssueList, JsonField, ResultBlock, VersionHistoryDialog } from './panels';
 import { compile, lint, parseHarness } from './specs';
-import { HarnessCloneButton, HarnessConformancePanel, HarnessDiffPanel, HarnessImportConfigPanel, HarnessSimulatePanel, HarnessTransfer, HarnessValidationPanel } from './harness-tools';
+import { HarnessCloneButton, HarnessConformancePanel, HarnessDiffPanel, HarnessImportConfigPanel, HarnessLintFixPanel, HarnessSimulatePanel, HarnessTransfer, HarnessValidationPanel } from './harness-tools';
+import { HarnessDagPanel } from './harness-dag';
+import { HarnessEstimatePanel } from './harness-estimate';
+import { HarnessTemplateGallery } from './harness-templates';
+import { HarnessConformanceTrendPanel } from './harness-trend';
+import { HarnessVariableInferenceDialog, variableLinesFromInference } from './harness-variables';
 import { HarnessApprovalField, HarnessCapabilitiesFields, approvalText, harnessCapabilityDraft, harnessCapabilityFields, parseApprovalRules } from './harness-capabilities';
 
 interface PhaseLine {
@@ -60,6 +66,16 @@ function parseVariables(text: string, extras: ReadonlyMap<string, Record<string,
         const fallback = cut < 0 ? null : line.slice(cut + 1).trim() || null;
         return [{ ...(extras.get(name) ?? {}), name, default: fallback }];
     });
+}
+
+/** Names already written in the variable textarea, so an inference never duplicates or overwrites one. */
+function variableNamesOf(text: string): string[] {
+    return linesOf(text)
+        .map((line) => {
+            const cut = line.search(/[=:]/);
+            return (cut < 0 ? line : line.slice(0, cut)).trim();
+        })
+        .filter(Boolean);
 }
 
 function toolsOf(data: Record<string, unknown>, key: 'allow' | 'deny'): string {
@@ -186,6 +202,12 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
     const [compiled, setCompiled] = useState<unknown>(undefined);
     const [providedText, setProvidedText] = useState('{\n  \n}');
     const [providedProblem, setProvidedProblem] = useState('');
+    const [inferOpen, setInferOpen] = useState(false);
+
+    const addInferredVariables = (inferred: HarnessVariable[]) => {
+        if (inferred.length === 0) return;
+        setVariables((current) => [...linesOf(current), ...variableLinesFromInference(inferred)].join('\n'));
+    };
 
     const build = (): Record<string, unknown> => ({
         id: str(data.id, document.key),
@@ -326,6 +348,7 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
                         </Field>
                         <Field label="Variables" hint="One per line: name = default. Existing types and descriptions are kept.">
                             <Textarea value={variables} rows={4} className="font-mono text-xs" spellCheck={false} onChange={(event) => setVariables(event.target.value)} />
+                            <Button type="button" size="sm" variant="ghost" className="w-fit" onClick={() => setInferOpen(true)}><SparklesIcon /> Infer from a sample or prompt</Button>
                         </Field>
                         <Field label="Required capabilities" hint="One per line. A capability may be a tool:name, provider:name or a bare feature.">
                             <Textarea value={requiredCapabilities} rows={3} className="font-mono text-xs" spellCheck={false} onChange={(event) => setRequiredCapabilities(event.target.value)} />
@@ -367,11 +390,27 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
                     </section>
                 ) : null}
 
+                <HarnessVariableInferenceDialog
+                    open={inferOpen}
+                    defaultPrompt={parsePhases(phases, phaseExtras).map((phase) => str(phase.prompt)).join('\n')}
+                    existing={variableNamesOf(variables)}
+                    onClose={() => setInferOpen(false)}
+                    onInferred={addInferredVariables}
+                />
+
+                <HarnessDagPanel scope={document.scope} key={document.key} version={document.version} />
+
                 <HarnessValidationPanel scope={document.scope} key={document.key} version={document.version} />
+
+                <HarnessLintFixPanel scope={document.scope} key={document.key} version={document.version} />
 
                 <HarnessSimulatePanel scope={document.scope} key={document.key} version={document.version} />
 
+                <HarnessEstimatePanel scope={document.scope} key={document.key} version={document.version} />
+
                 <HarnessConformancePanel scope={document.scope} key={document.key} version={document.version} />
+
+                <HarnessConformanceTrendPanel scope={document.scope} key={document.key} />
 
                 <HarnessDiffPanel scope={document.scope} key={document.key} versions={versions.data?.documents ?? []} />
 
@@ -388,6 +427,7 @@ export function HarnessesTab({ scope, canWrite }: { scope: string; canWrite: boo
 
     return (
         <>
+            <HarnessTemplateGallery scope={scope} canWrite={canWrite} />
             <HarnessImportConfigPanel scope={scope} />
             <HarnessTransfer scope={scope} documents={documents.data?.documents ?? []} canWrite={canWrite} />
             <DocumentGrid

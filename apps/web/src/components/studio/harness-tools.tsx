@@ -5,7 +5,7 @@ import { createORPCClient } from '@orpc/client';
 import type { ContractRouterClient } from '@orpc/contract';
 import { OpenAPILink } from '@orpc/openapi-client/fetch';
 import { useQueryClient } from '@tanstack/react-query';
-import { CopyIcon, DownloadIcon, GitCompareIcon, ShieldCheckIcon, UploadIcon } from 'lucide-react';
+import { CopyIcon, DownloadIcon, GitCompareIcon, ShieldCheckIcon, SparklesIcon, UploadIcon } from 'lucide-react';
 import { harnessContract, type HarnessContract } from '@agent-platform/api-contracts';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
@@ -258,8 +258,7 @@ export function HarnessDiffPanel({ scope, key, versions }: { scope: string; key:
     );
 }
 
-/** Copy a document to another key or scope; the API refuses a collision. */
-export function HarnessCloneButton({ document, onCloned }: { document: DocumentView; onCloned?: (document: DocumentView) => void }) {
+/** Copy a document to another key or scope; the API refuses a collision. */export function HarnessCloneButton({ document, onCloned }: { document: DocumentView; onCloned?: (document: DocumentView) => void }) {
     const queryClient = useQueryClient();
     const [open, setOpen] = useState(false);
     const [key, setKey] = useState(`${document.key}-copy`);
@@ -511,6 +510,168 @@ export function HarnessImportConfigPanel({ scope }: { scope: string }) {
             </div>
             {error ? <Notice tone="err" title="Could not import these files">{error}</Notice> : null}
             {result !== undefined ? <ResultBlock label="Draft (not saved)" value={result} /> : null}
+        </section>
+    );
+}
+
+interface LintFixPatch {
+    path: string;
+    before: unknown;
+    after: unknown;
+}
+
+interface LintFix {
+    id: string;
+    code: string;
+    phaseId: string | null;
+    title: string;
+    description: string;
+    patches: LintFixPatch[];
+}
+
+interface LintFixPreview {
+    applied: string[];
+    skipped: string[];
+    saved: boolean;
+    remaining: unknown;
+}
+
+const patchText = (value: unknown): string => {
+    const text = typeof value === 'string' ? value : JSON.stringify(value);
+    return text.length > 90 ? `${text.slice(0, 89)}…` : text;
+};
+
+/** Lint the stored version, show a concrete patch per fixable issue, preview and apply as a new version. */
+export function HarnessLintFixPanel({ scope, key, version }: { scope: string; key: string; version: number }) {
+    const queryClient = useQueryClient();
+    const [knownTools, setKnownTools] = useState('');
+    const [fixes, setFixes] = useState<LintFix[] | null>(null);
+    const [manual, setManual] = useState<Array<{ code: string; severity: string; message: string }>>([]);
+    const [selected, setSelected] = useState<string[]>([]);
+    const [preview, setPreview] = useState<LintFixPreview | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState('');
+
+    const document = { scope, key, version };
+
+    const find = async () => {
+        setBusy(true);
+        setError('');
+        try {
+            const tools = linesOf(knownTools);
+            const result = await harnessApi.lintFixes({ document, ...(tools.length ? { knownTools: tools } : {}) });
+            const list = result.fixes as LintFix[];
+            setFixes(list);
+            setSelected(list.map((fix) => fix.id));
+            setManual(result.manual as Array<{ code: string; severity: string; message: string }>);
+            setPreview(null);
+        } catch (failure) {
+            setError(errorText(failure));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const apply = async (save: boolean) => {
+        if (save) setSaving(true);
+        else setBusy(true);
+        setError('');
+        try {
+            const result = await harnessApi.applyLintFixes({
+                document,
+                fixIds: selected,
+                save,
+                ...(linesOf(knownTools).length ? { knownTools: linesOf(knownTools) } : {}),
+            });
+            setPreview(result as LintFixPreview);
+            if (save) {
+                toast.success(`Fixes applied as version ${result.document.version}`);
+                void invalidateRouters(queryClient, 'documents');
+                setFixes([]);
+                setManual([]);
+            }
+        } catch (failure) {
+            setError(errorText(failure));
+        } finally {
+            setBusy(false);
+            setSaving(false);
+        }
+    };
+
+    const toggle = (id: string) => setSelected((current) => (current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]));
+
+    return (
+        <section className={section}>
+            <p className="flex items-center gap-1.5 text-sm font-medium"><SparklesIcon className="size-4" /> Automatic lint fixes</p>
+            <p className="text-xs text-muted-foreground">One patch per fixable issue: add a missing completion contract, drop unknown tools, resolve budget conflicts and dangling references. Preview first; saving writes a new version.</p>
+            <Field label="Known tools" hint="One per line; needed to spot unknown tool grants.">
+                <Textarea value={knownTools} rows={3} className="font-mono text-xs" spellCheck={false} onChange={(event) => setKnownTools(event.target.value)} />
+            </Field>
+            <Button type="button" size="sm" variant="outline" className="w-fit" disabled={busy} onClick={() => void find()}>
+                <SparklesIcon /> {busy ? 'Finding fixes…' : 'Find fixes'}
+            </Button>
+            {error ? <Notice tone="err" title="Could not apply these fixes">{error}</Notice> : null}
+
+            {fixes ? (
+                fixes.length === 0 ? (
+                    <Notice tone="ok" title="Nothing to fix">No automatic fix is available for this version.</Notice>
+                ) : (
+                    <div className="grid gap-2">
+                        <ul className="grid gap-1.5">
+                            {fixes.map((fix) => (
+                                <li key={fix.id} className="grid gap-1 rounded-md border px-3 py-2 text-xs">
+                                    <label className="flex items-start gap-2">
+                                        <input
+                                            type="checkbox"
+                                            className="mt-0.5"
+                                            checked={selected.includes(fix.id)}
+                                            onChange={() => toggle(fix.id)}
+                                        />
+                                        <span>
+                                            <span className="font-medium">{fix.title}</span>
+                                            <span className="block text-muted-foreground">{fix.description}</span>
+                                        </span>
+                                    </label>
+                                    {fix.patches.map((patch) => (
+                                        <span key={patch.path} className="grid gap-0.5 pl-6 font-mono text-[11px] text-muted-foreground">
+                                            <span>{patch.path}</span>
+                                            <span className="text-destructive">{patchText(patch.before)}</span>
+                                            <span className="text-success">{patchText(patch.after)}</span>
+                                        </span>
+                                    ))}
+                                </li>
+                            ))}
+                        </ul>
+                        <div className="flex flex-wrap gap-2">
+                            <Button type="button" size="sm" variant="outline" disabled={busy || selected.length === 0} onClick={() => void apply(false)}>
+                                {busy ? 'Previewing…' : 'Preview'}
+                            </Button>
+                            <Button type="button" size="sm" disabled={saving || busy || selected.length === 0} onClick={() => void apply(true)}>
+                                {saving ? 'Saving…' : 'Apply & save new version'}
+                            </Button>
+                        </div>
+                    </div>
+                )
+            ) : null}
+
+            {manual.length ? (
+                <div className="grid gap-1 text-xs">
+                    <p className="font-medium uppercase tracking-wide text-muted-foreground">Needs a person</p>
+                    {manual.map((issue) => (
+                        <p key={`${issue.code}-${issue.message}`} className="rounded-md border border-warning/40 px-2 py-1 text-warning">{issue.message}</p>
+                    ))}
+                </div>
+            ) : null}
+
+            {preview ? (
+                <div className="grid gap-2 text-xs">
+                    <p className="text-muted-foreground">
+                        {preview.applied.length} applied{preview.skipped.length ? `, ${preview.skipped.length} skipped` : ''}{preview.saved ? ', saved as a new version' : ' (preview, nothing saved)'}.
+                    </p>
+                    <IssueList result={preview.remaining} empty="The patched spec has no remaining issues." />
+                </div>
+            ) : null}
         </section>
     );
 }

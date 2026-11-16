@@ -2,7 +2,8 @@ import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import { documentSchema } from '../documents';
 import { harnessRuntimeCapabilitySchema } from './capabilities';
-import { harnessLayerSchema, harnessOutputContractSchema, harnessSpecSchema } from './spec';
+import { HARNESS_PHASE_ROLES, harnessLayerSchema, harnessOutputContractSchema, harnessSpecSchema, harnessVariableSchema } from './spec';
+import { HARNESS_TEMPLATE_IDS } from './templates';
 
 export * from './spec';
 export * from './variables';
@@ -19,6 +20,12 @@ export * from './hooks';
 export * from './output-contract';
 export * from './environments';
 export * from './import-config';
+export * from './dag';
+export * from './fixes';
+export * from './templates';
+export * from './variable-inference';
+export * from './estimate';
+export * from './trend';
 
 /** Names used by the studio integration. */
 export { diffHarnessSpecs as diffHarnessVersions } from './versions';
@@ -31,25 +38,27 @@ const harnessDocumentRefSchema = z.object({
     version: z.coerce.number().int().min(1).optional(),
 });
 
+const harnessLintCodeSchema = z.enum([
+    'duplicate_phase_id',
+    'no_phases',
+    'unreachable_phase',
+    'missing_phase_reference',
+    'missing_completion_contract',
+    'unsafe_tool_grant',
+    'unknown_tool',
+    'unknown_mcp_server',
+    'unknown_skill',
+    'unknown_knowledge_source',
+    'unknown_subagent_role',
+    'invalid_model',
+    'invalid_subagents',
+    'missing_prompt',
+    'budget_conflict',
+    'unresolved_variable',
+]);
+
 const lintIssueSchema = z.object({
-    code: z.enum([
-        'duplicate_phase_id',
-        'no_phases',
-        'unreachable_phase',
-        'missing_phase_reference',
-        'missing_completion_contract',
-        'unsafe_tool_grant',
-        'unknown_tool',
-        'unknown_mcp_server',
-        'unknown_skill',
-        'unknown_knowledge_source',
-        'unknown_subagent_role',
-        'invalid_model',
-        'invalid_subagents',
-        'missing_prompt',
-        'budget_conflict',
-        'unresolved_variable',
-    ]),
+    code: harnessLintCodeSchema,
     severity: z.enum(['error', 'warning']),
     message: z.string(),
     phaseId: z.string().nullable(),
@@ -147,6 +156,116 @@ const sampleResultSchema = z.object({
     failures: z.array(z.string()),
     compile: z.unknown(),
     lint: z.unknown(),
+});
+
+const budgetsSchema = z.object({
+    maxSteps: z.number(),
+    maxMinutes: z.number(),
+    maxTokens: z.number(),
+    maxCostUsd: z.number(),
+});
+
+const dagNodeSchema = z.object({
+    id: z.string(),
+    name: z.string(),
+    role: z.enum(HARNESS_PHASE_ROLES),
+    level: z.number(),
+    requires: z.array(z.string()),
+    tools: z.array(z.string()),
+    budgets: budgetsSchema,
+    unreachable: z.boolean(),
+    cyclic: z.boolean(),
+});
+
+const dagSchema = z.object({
+    nodes: z.array(dagNodeSchema),
+    edges: z.array(z.object({ from: z.string(), to: z.string() })),
+    levels: z.array(z.array(z.string())),
+    cycles: z.array(z.array(z.string())),
+    cyclic: z.array(z.string()),
+    unreachable: z.array(z.string()),
+    missingRequires: z.array(z.object({ phaseId: z.string(), requires: z.array(z.string()) })),
+});
+
+const lintFixSchema = z.object({
+    id: z.string(),
+    code: harnessLintCodeSchema,
+    phaseId: z.string().nullable(),
+    title: z.string(),
+    description: z.string(),
+    patches: z.array(z.object({ path: z.string(), before: z.unknown(), after: z.unknown() })),
+    payload: z.unknown(),
+});
+
+const templateEntrySchema = z.object({
+    id: z.enum(HARNESS_TEMPLATE_IDS),
+    name: z.string(),
+    description: z.string(),
+    phaseCount: z.number(),
+    tools: z.array(z.string()),
+    variables: z.array(z.string()),
+    spec: harnessSpecSchema,
+});
+
+const variableInferenceSchema = z.object({
+    variables: z.array(harnessVariableSchema),
+    warnings: z.array(z.string()),
+});
+
+const costAssumptionsSchema = z.object({
+    charsPerToken: z.number().positive(),
+    toolDefinitionTokens: z.number().nonnegative(),
+    defaultStepsPerPhase: z.number().int().positive(),
+    outputTokensPerStep: z.number().int().nonnegative(),
+    inputUsdPerMillion: z.number().nonnegative(),
+    outputUsdPerMillion: z.number().nonnegative(),
+});
+
+const phaseCostEstimateSchema = z.object({
+    phaseId: z.string(),
+    name: z.string(),
+    role: z.enum(HARNESS_PHASE_ROLES),
+    promptChars: z.number(),
+    promptTokens: z.number(),
+    contextTokensPerStep: z.number(),
+    toolTokens: z.number(),
+    steps: z.number(),
+    stepsFromBudget: z.boolean(),
+    inputTokens: z.number(),
+    outputTokens: z.number(),
+    totalTokens: z.number(),
+    costUsd: z.number(),
+    budgets: budgetsSchema,
+    overBudget: z.array(z.string()),
+});
+
+const costEstimateSchema = z.object({
+    phases: z.array(phaseCostEstimateSchema),
+    totals: z.object({ steps: z.number(), inputTokens: z.number(), outputTokens: z.number(), totalTokens: z.number(), costUsd: z.number() }),
+    assumptions: costAssumptionsSchema,
+    assumptionLines: z.array(z.string()),
+    warnings: z.array(z.string()),
+    overBudget: z.boolean(),
+});
+
+const conformancePointSchema = z.object({
+    at: z.string(),
+    documentVersion: z.number(),
+    score: z.number(),
+    total: z.number(),
+    passed: z.number(),
+    failed: z.number(),
+    regressions: z.number(),
+});
+
+const conformanceTrendSchema = z.object({
+    harnessKey: z.string(),
+    points: z.array(conformancePointSchema),
+    latest: conformancePointSchema.nullable(),
+    previous: conformancePointSchema.nullable(),
+    delta: z.number(),
+    regressed: z.boolean(),
+    runs: z.number(),
 });
 
 /**
@@ -252,6 +371,91 @@ export const harnessContract = oc.tag('Harness').prefix('/harness').router({
                 score: z.number(),
                 regressions: z.array(z.string()),
                 results: z.array(sampleResultSchema),
+                /** The trend point written for this run; null when it was not stored. */
+                recorded: conformancePointSchema.nullable(),
+            }),
+        ),
+    conformanceTrend: oc
+        .route({ method: 'GET', path: '/conformance/trend', summary: 'Conformance score history for a stored harness, newest last, with the regression flag' })
+        .input(harnessDocumentRefSchema)
+        .output(z.object({ document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }), trend: conformanceTrendSchema })),
+    dag: oc
+        .route({ method: 'POST', path: '/dag', summary: 'Phase dependency graph for a stored harness: layers, edges, cycles and unreachable phases' })
+        .input(z.object({ document: harnessDocumentRefSchema }))
+        .output(z.object({ document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }), dag: dagSchema })),
+    lintFixes: oc
+        .route({ method: 'POST', path: '/lint-fixes', summary: 'Concrete patches for the fixable lint issues: completion contract, unknown tools, budgets, dangling references' })
+        .input(
+            z.object({
+                document: harnessDocumentRefSchema,
+                knownTools: z.array(z.string()).optional(),
+                knownMcpServers: z.array(z.string()).optional(),
+                knownSkills: z.array(z.string()).optional(),
+                knownKnowledgeSources: z.array(z.string()).optional(),
+                knownProviders: z.array(z.string()).optional(),
+                knownSubagentRoles: z.array(z.string()).optional(),
+                readOnlyRoles: z.array(z.enum(HARNESS_PHASE_ROLES)).optional(),
+                writeTools: z.array(z.string()).optional(),
+                runtime: harnessRuntimeCapabilitySchema.optional(),
+            }),
+        )
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                report: lintReportSchema,
+                fixes: z.array(lintFixSchema),
+                /** Issues that need a person: duplicate ids, missing prompts, unsafe grants… */
+                manual: z.array(lintIssueSchema),
+            }),
+        ),
+    applyLintFixes: oc
+        .route({ method: 'POST', path: '/lint-fixes/apply', summary: 'Apply lint fixes to a stored harness, as a preview or as a new saved version' })
+        .input(
+            z.object({
+                document: harnessDocumentRefSchema,
+                /** Omit to apply every current suggestion. */
+                fixIds: z.array(z.string()).optional(),
+                /** False returns the patched spec for a preview; true writes it as a new version. */
+                save: z.boolean().default(false),
+                knownTools: z.array(z.string()).optional(),
+            }),
+        )
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                spec: harnessSpecSchema,
+                applied: z.array(z.string()),
+                skipped: z.array(z.string()),
+                saved: z.boolean(),
+                remaining: lintReportSchema,
+            }),
+        ),
+    templates: oc
+        .route({ method: 'GET', path: '/templates', summary: 'The harness template library: five ready-to-use harnesses with phases, prompts and tools' })
+        .output(z.object({ templates: z.array(templateEntrySchema) })),
+    inferVariables: oc
+        .route({ method: 'POST', path: '/variables/infer', summary: 'Infer harness variables and types from a JSON sample and/or prompt placeholders' })
+        .input(
+            z.object({
+                /** JSON text; parsed by the API so the UI can send a textarea as-is. */
+                sample: z.string().max(50_000).optional(),
+                prompt: z.string().max(50_000).optional(),
+            }),
+        )
+        .output(variableInferenceSchema),
+    estimate: oc
+        .route({ method: 'POST', path: '/estimate', summary: 'Pre-run token and cost estimate per phase from prompt lengths, tools and budgets' })
+        .input(
+            z.object({
+                document: harnessDocumentRefSchema,
+                variables: z.record(z.string(), z.unknown()).optional(),
+                assumptions: costAssumptionsSchema.partial().optional(),
+            }),
+        )
+        .output(
+            z.object({
+                document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
+                estimate: costEstimateSchema,
             }),
         ),
     importConfig: oc

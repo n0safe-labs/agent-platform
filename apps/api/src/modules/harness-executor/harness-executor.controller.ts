@@ -47,6 +47,41 @@ export class HarnessExecutorController {
         return implement(harnessContract.conformance).handler(async ({ input }) => this.harnesses.runConformance(input));
     }
 
+    @Implement(harnessContract.conformanceTrend)
+    conformanceTrend() {
+        return implement(harnessContract.conformanceTrend).handler(async ({ input }) => this.harnesses.conformanceTrend(input));
+    }
+
+    @Implement(harnessContract.dag)
+    dag() {
+        return implement(harnessContract.dag).handler(async ({ input }) => this.harnesses.dag(input.document));
+    }
+
+    @Implement(harnessContract.lintFixes)
+    lintFixes() {
+        return implement(harnessContract.lintFixes).handler(async ({ input }) => this.harnesses.lintFixes(input));
+    }
+
+    @Implement(harnessContract.applyLintFixes)
+    applyLintFixes() {
+        return implement(harnessContract.applyLintFixes).handler(async ({ input }) => this.harnesses.applyLintFixes(input));
+    }
+
+    @Implement(harnessContract.templates)
+    templates() {
+        return implement(harnessContract.templates).handler(async () => ({ templates: this.harnesses.templates() }));
+    }
+
+    @Implement(harnessContract.inferVariables)
+    inferVariables() {
+        return implement(harnessContract.inferVariables).handler(async ({ input }) => this.harnesses.inferVariables(input));
+    }
+
+    @Implement(harnessContract.estimate)
+    estimate() {
+        return implement(harnessContract.estimate).handler(async ({ input }) => this.harnesses.estimate(input));
+    }
+
     @Implement(harnessContract.importConfig)
     importConfig() {
         return implement(harnessContract.importConfig).handler(async ({ input }) => this.harnesses.importConfig(input));
