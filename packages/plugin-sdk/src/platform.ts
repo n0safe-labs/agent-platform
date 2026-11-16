@@ -214,6 +214,8 @@ export interface WorkGateway {
         kind?: TargetType,
     ): Promise<void>;
     createIssue(scope: string, input: { title: string; body: string }, hint?: ScopeHint): Promise<{ number: number; url: string }>;
+    /** The item's current status in the platform's own words ("Open", "In progress", "opened"), or null when unknown. */
+    itemStatus?(scope: string, number: number, hint?: ScopeHint, kind?: TargetType): Promise<string | null>;
     getIssue(scope: string, number: number, hint?: ScopeHint, kind?: TargetType): Promise<{
         title: string;
         body: string;
@@ -580,6 +582,31 @@ export interface PlatformWebhookReplay {
     notes: string[];
 }
 
+/** One Actions workflow that can be dispatched by hand. */
+export interface PlatformWorkflow {
+    id: number;
+    name: string;
+    /** Repository-relative path, e.g. `.github/workflows/release.yml`. */
+    path: string;
+    /** `active` or `disabled_manually`. */
+    state: string;
+}
+
+/** One status a ticket can move to through a workflow transition. */
+export interface PlatformTransition {
+    id: string;
+    name: string;
+    /** The status the transition leads to, in the platform's words. */
+    to: string | null;
+}
+
+/** Auth and permission state of a connected platform; the core adds webhook and error details around it. */
+export interface PlatformHealthReport {
+    auth: { ok: boolean; message: string };
+    permissions: { granted: string[]; gaps: Array<{ permission: string; effect: string }> };
+    notes: string[];
+}
+
 /** Outcome of one action of an applied triage (a label, the assignee, the priority). */
 export interface PlatformTriageResult {
     action: 'priority' | 'label' | 'assignee';
@@ -714,6 +741,161 @@ export interface PlatformOperations {
         number: number,
         input: { event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT'; body?: string },
     ): Promise<{ state: string | null; url: string | null }>;
+    /** Withdraw an approval already given on a pull request. */
+    revokePullRequestReview?(ctx: PluginContext, repositoryFullName: string, number: number): Promise<void>;
+    /** Workflows that can be dispatched by hand, with their repository path. */
+    listWorkflows?(ctx: PluginContext, repositoryFullName: string): Promise<PlatformWorkflow[]>;
+    /** Dispatch one workflow on a ref with its inputs. Returns the run the host created, when it says. */
+    dispatchWorkflow?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        input: { workflowId: string; ref: string; inputs?: Record<string, string> },
+    ): Promise<{ runId: number | null; url: string | null }>;
+    /** Move an issue to another repository of the same host. */
+    transferIssue?(ctx: PluginContext, repositoryFullName: string, number: number, targetRepository: string): Promise<{ url: string | null }>;
+    /** Close an item and leave one comment explaining why, in that order. */
+    closeIssueWithComment?(ctx: PluginContext, repositoryFullName: string, number: number, kind: TargetType, body: string): Promise<void>;
+    /** The statuses a ticket can move to right now, from its workflow. */
+    listTransitions?(ctx: PluginContext, scope: string, number: number): Promise<PlatformTransition[]>;
+    /** Apply one transition, optionally with a comment posted first. */
+    transitionItem?(ctx: PluginContext, scope: string, number: number, input: { transitionId: string; comment?: string }): Promise<void>;
+    /** Post one comment on a ticket as the bot. */
+    addIssueComment?(ctx: PluginContext, scope: string, number: number, body: string): Promise<{ url: string | null }>;
+}
+
+/**
+ * Read-only picture of how projects and platforms are linked: a node per platform, per work scope (a project or a
+ * repository) and per reachable code repository, an edge per platform link. Warnings say which links point at a
+ * platform or a repository that is missing, disabled or does not offer what the link promises.
+ *
+ * Pure and host-neutral: the dashboard builds the input from the data it already has, so this needs no new route.
+ */
+export type LinkGraphNodeKind = 'platform' | 'project' | 'repository';
+
+export interface LinkGraphNode {
+    /** Stable id: `platform:<id>`, `project:<platform>:<scope>`, `repository:<platform>:<fullName>`, `any`. */
+    id: string;
+    kind: LinkGraphNodeKind;
+    label: string;
+    platform: string | null;
+    enabled: boolean;
+}
+
+export interface LinkGraphEdge {
+    id: string;
+    from: string;
+    to: string;
+    label: string;
+    capabilities: string[];
+    enabled: boolean;
+}
+
+export interface LinkGraphWarning {
+    /** The link at fault, or null for a graph-wide warning. */
+    linkId: string | null;
+    level: 'broken' | 'warning';
+    message: string;
+}
+
+export interface LinkGraphInput {
+    platforms: ReadonlyArray<{ id: string; name: string; provides: readonly string[]; enabled: boolean }>;
+    /** Work scopes the platforms expose (Jira projects, GitHub repositories). */
+    projects?: ReadonlyArray<{ platform: string; scope: string; label?: string }>;
+    /** Code repositories a code host exposes. */
+    repositories?: ReadonlyArray<{ platform: string; fullName: string }>;
+    links: ReadonlyArray<{
+        id: string;
+        name?: string;
+        enabled: boolean;
+        sourcePlugin: string | null;
+        sourcePattern: string | null;
+        targetPlugin: string;
+        targetPattern: string;
+        capabilities: readonly string[];
+    }>;
+}
+
+export interface LinkGraph {
+    nodes: LinkGraphNode[];
+    edges: LinkGraphEdge[];
+    warnings: LinkGraphWarning[];
+}
+
+/** Glob used by links: `*` matches anything (including `/`), `?` one character. */
+export function linkGlob(pattern: string, value: string): boolean {
+    if (pattern === '*' || pattern === '') return true;
+    const source = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+    return new RegExp(`^${source}$`, 'i').test(value);
+}
+
+const ANY_SOURCE = 'any';
+
+/** Builds the link graph from data the dashboard already reads. Deterministic: same input, same output. */
+export function buildLinkGraph(input: LinkGraphInput): LinkGraph {
+    const nodes = new Map<string, LinkGraphNode>();
+    const edges: LinkGraphEdge[] = [];
+    const warnings: LinkGraphWarning[] = [];
+    const platformOf = new Map(input.platforms.map((platform) => [platform.id, platform]));
+    const provides = (id: string, capability: string) => Boolean(platformOf.get(id)?.provides.includes(capability));
+
+    for (const platform of input.platforms) {
+        nodes.set(`platform:${platform.id}`, { id: `platform:${platform.id}`, kind: 'platform', label: platform.name, platform: platform.id, enabled: platform.enabled });
+    }
+    for (const project of input.projects ?? []) {
+        const id = `project:${project.platform}:${project.scope}`;
+        nodes.set(id, { id, kind: 'project', label: project.label ?? project.scope, platform: project.platform, enabled: platformOf.get(project.platform)?.enabled ?? false });
+    }
+    for (const repository of input.repositories ?? []) {
+        const id = `repository:${repository.platform}:${repository.fullName}`;
+        nodes.set(id, { id, kind: 'repository', label: repository.fullName, platform: repository.platform, enabled: platformOf.get(repository.platform)?.enabled ?? false });
+    }
+    const hasProjects = new Set((input.projects ?? []).map((project) => project.platform));
+    const hasRepositories = new Set((input.repositories ?? []).map((repository) => repository.platform));
+
+    for (const link of input.links) {
+        const name = link.name?.trim() || link.id;
+        const target = platformOf.get(link.targetPlugin);
+        const source = link.sourcePlugin ? platformOf.get(link.sourcePlugin) : null;
+        const broken = (message: string) => warnings.push({ linkId: link.id, level: 'broken', message: `${name}: ${message}` });
+
+        if (!target) broken(`the target platform “${link.targetPlugin}” is not installed`);
+        if (link.sourcePlugin && !source) broken(`the source platform “${link.sourcePlugin}” is not installed`);
+        if (target && link.capabilities.some((capability) => capability.startsWith('code-')) && !provides(link.targetPlugin, 'code-host')) {
+            broken(`${target.name} does not host code, so it cannot serve ${link.capabilities.filter((capability) => capability.startsWith('code-')).join(', ')}`);
+        }
+        if (target && link.capabilities.some((capability) => !capability.startsWith('code-')) && !provides(link.targetPlugin, 'work-source') && !provides(link.targetPlugin, 'code-host')) {
+            broken(`${target.name} is neither a source of work nor a code host`);
+        }
+        if (source && !provides(source.id, 'work-source')) broken(`${source.name} is not a source of work`);
+        if (target && !target.enabled) warnings.push({ linkId: link.id, level: 'warning', message: `${name}: ${target.name} is turned off, so the link does nothing` });
+        if (!link.enabled) warnings.push({ linkId: link.id, level: 'warning', message: `${name}: the link itself is turned off` });
+
+        // A link that matches nothing known is probably a leftover: say so instead of drawing a dangling line.
+        if (target && link.enabled) {
+            const targets = new Set<string>();
+            for (const project of input.projects ?? []) if (project.platform === link.targetPlugin && linkGlob(link.targetPattern, project.scope)) targets.add(`project:${project.platform}:${project.scope}`);
+            for (const repository of input.repositories ?? []) if (repository.platform === link.targetPlugin && linkGlob(link.targetPattern, repository.fullName)) targets.add(`repository:${repository.platform}:${repository.fullName}`);
+            const knownTargets = hasProjects.has(link.targetPlugin) || hasRepositories.has(link.targetPlugin);
+            if (knownTargets && targets.size === 0) warnings.push({ linkId: link.id, level: 'warning', message: `${name}: the target pattern “${link.targetPattern}” matches no ${hasRepositories.has(link.targetPlugin) ? 'repository' : 'project'} the bot can see` });
+        }
+        if (source && hasProjects.has(source.id) && link.sourcePattern) {
+            const matches = (input.projects ?? []).some((project) => project.platform === source.id && linkGlob(link.sourcePattern!, project.scope));
+            if (!matches) warnings.push({ linkId: link.id, level: 'warning', message: `${name}: the source pattern “${link.sourcePattern}” matches no project the bot can see` });
+        }
+
+        if (!target) continue;
+        const from = link.sourcePlugin ? `platform:${link.sourcePlugin}` : ANY_SOURCE;
+        if (from === ANY_SOURCE) nodes.set(ANY_SOURCE, { id: ANY_SOURCE, kind: 'platform', label: 'Any source', platform: null, enabled: true });
+        const targetNodes = [
+            ...(input.projects ?? []).filter((project) => project.platform === link.targetPlugin && linkGlob(link.targetPattern, project.scope)).map((project) => `project:${project.platform}:${project.scope}`),
+            ...(input.repositories ?? []).filter((repository) => repository.platform === link.targetPlugin && linkGlob(link.targetPattern, repository.fullName)).map((repository) => `repository:${repository.platform}:${repository.fullName}`),
+        ];
+        if (!targetNodes.length) targetNodes.push(`platform:${link.targetPlugin}`);
+        for (const to of targetNodes) {
+            edges.push({ id: `link:${link.id}->${to}`, from, to, label: name, capabilities: [...link.capabilities], enabled: link.enabled && target.enabled });
+        }
+    }
+    return { nodes: [...nodes.values()], edges, warnings };
 }
 
 export interface PlatformPlugin {
@@ -733,6 +915,11 @@ export interface PlatformPlugin {
     sync(ctx: PluginContext): Promise<SyncResult>;
     /** Optional: operational surfaces (Actions, deployments, releases, security alerts) for one repository. */
     operations?: PlatformOperations;
+    /**
+     * Optional: auth and permissions of the connected account, for the health dashboard. The core adds the last webhook
+     * delivery and recent errors next to it; a platform that cannot tell returns what it knows and says so.
+     */
+    health?(ctx: PluginContext): Promise<PlatformHealthReport>;
     checkBotName?(ctx: PluginContext, name: string): Promise<NameCheck>;
     /** `features` are optional capabilities the operator opted into (GitHub: `projects`). */
     startRegistration?(ctx: PluginContext, input: { botName: string; owner?: string; features?: string[] }): Promise<RegistrationStart>;

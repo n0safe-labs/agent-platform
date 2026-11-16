@@ -151,6 +151,19 @@ export class GithubGateway implements RepositoryGateway {
     /** Set by the plugin: the Projects (v2) boards an item is on, by title. Without it an item simply has no boards. */
     boardsOf?: (repositoryFullName: string, issueNumber: number, kind: 'issue' | 'pull_request') => Promise<string[]>;
 
+    /** `open` / `closed`, in GitHub's own words, for the cross-platform mirror status. */
+    async itemStatus(repositoryFullName: string, issueNumber: number, hint?: ScopeHint): Promise<string | null> {
+        const octokit = await this.installationClient(repositoryFullName, hint);
+        const [owner, repo] = repositoryFullName.split('/');
+        try {
+            const response = await octokit.rest.issues.get({ owner, repo, issue_number: issueNumber });
+            return response.data.state ?? null;
+        } catch (error) {
+            if ((error as { status?: number }).status === 404) return null;
+            throw error;
+        }
+    }
+
     async getIssue(repositoryFullName: string, issueNumber: number, hint?: ScopeHint, kind?: 'issue' | 'pull_request'): Promise<{ title: string; body: string; labels: string[]; boards: string[]; context: Record<string, string[]> } | null> {
         const octokit = await this.installationClient(repositoryFullName, hint);
         const [owner, repo] = repositoryFullName.split('/');

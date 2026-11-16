@@ -16,6 +16,7 @@ import {
     type PluginHttpRequest,
     type PluginHttpResponse,
     type PlatformPlugin,
+    type PlatformHealthReport,
     type RegistrationStart,
     type WebhookDelivery,
     type WorkSourceFacet,
@@ -197,6 +198,38 @@ export class GithubPlatformPlugin implements PlatformPlugin, OnModuleInit {
 
     async checkBotName(_ctx: PluginContext, name: string) {
         return await this.botService.checkName(name);
+    }
+
+    /** Auth and permissions for the health card: the App's grants, against what the platform needs. */
+    async health(ctx: PluginContext): Promise<PlatformHealthReport> {
+        const raw = await this.github.getStatus().catch(() => null);
+        if (!raw?.configured) {
+            return { auth: { ok: false, message: 'GitHub is not connected on this platform yet' }, permissions: { granted: [], gaps: [] }, notes: [] };
+        }
+        const botStatus = await this.botService.get().catch(() => null);
+        const bot = botStatus?.bot ?? null;
+        const permissions = raw.app?.permissions ?? {};
+        const level = (key: string): string | undefined => permissions[key];
+        const gaps: Array<{ permission: string; effect: string }> = [];
+        for (const [key, effect, needed] of [
+            ['contents', 'clone a repository and push a branch', 'write'],
+            ['issues', 'comment, label, assign and close issues', 'write'],
+            ['pull_requests', 'open, review and merge pull requests', 'write'],
+            ['checks', 'report review results as a check', 'write'],
+            ['actions', 're-run workflow runs', 'write'],
+            ['workflows', 'dispatch a workflow by hand', 'write'],
+        ] as const) {
+            const have = level(key);
+            if (have !== 'write' && have !== 'admin') gaps.push({ permission: `${key}: ${needed}`, effect });
+        }
+        const granted = Object.entries(permissions)
+            .filter(([, value]) => Boolean(value))
+            .map(([key, value]) => `${key}: ${value}`);
+        return {
+            auth: { ok: Boolean(bot), message: bot ? `Signed in as @${bot.botLogin}` : 'The App has no bot identity yet' },
+            permissions: { granted, gaps },
+            notes: raw.app ? [] : ['The App itself could not be read from GitHub; permissions are unknown.'],
+        };
     }
 
     async startRegistration(_ctx: PluginContext, input: { botName: string; owner?: string; features?: string[] }): Promise<RegistrationStart> {

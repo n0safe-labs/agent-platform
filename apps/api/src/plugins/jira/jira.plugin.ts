@@ -11,6 +11,8 @@ import {
     type ExistingBotConnector,
     type HostStatus,
     type PlatformPlugin,
+    type PlatformHealthReport,
+    type PlatformOperations,
     type PluginContext,
     type PluginHttpResponse,
     type WebhookDelivery,
@@ -98,6 +100,8 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
     });
 
     readonly workSource: WorkSourceFacet;
+    /** Ticket actions Jira can do by hand: transitions and comments. */
+    readonly operations: PlatformOperations;
     private readonly bots = new Map<string, { at: number; bot: BotIdentity }>();
 
     constructor(private readonly registry: PluginRegistry) {
@@ -106,6 +110,11 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
             react: async () => undefined, // Jira has no reactions
             createIssue: (scope, input) => this.createIssue(scope, input),
             getIssue: (scope, number) => this.getIssue(scope, number),
+            itemStatus: async (scope, number) => {
+                const { client } = await this.client();
+                const issue = await client.getIssue(`${scope}-${number}`, ['status']);
+                return (issue?.fields?.status as { name?: string } | undefined)?.name ?? null;
+            },
             formatRef: (scope, number) => `${scope}-${number}`,
         };
         this.workSource = {
@@ -141,6 +150,32 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
             // for a ticket's project matches the scope people actually see.
             listProjects: (ctx) => this.listProjects(ctx),
             projectsOfItem: (ctx, scope, number) => this.projectsOfItem(ctx, scope, number),
+        };
+        this.operations = {
+            // Jira has no Actions, deployments or releases: the overview is empty and says so.
+            overview: async () => ({
+                repository: '',
+                actions: [],
+                deployments: [],
+                releases: [],
+                security: { dependabot: null, codeScanning: null, secretScanning: null, notes: ['Jira has no workflow runs, deployments or releases.'], dependabotAlerts: [], codeScanningAlerts: [], secretScanningAlerts: [] },
+            }),
+            listTransitions: async (ctx, scope, number) => {
+                const { client } = await this.client(ctx);
+                return (await client.transitions(`${scope}-${number}`)).map((transition) => ({ id: transition.id, name: transition.name, to: transition.to?.name ?? null }));
+            },
+            transitionItem: async (ctx, scope, number, input) => {
+                const { client } = await this.client(ctx);
+                const key = `${scope}-${number}`;
+                // The comment is posted first: a transition that fails leaves an honest note, never a silent move.
+                if (input.comment?.trim()) await client.addComment(key, markdownToAdf(input.comment.trim()));
+                await client.transition(key, input.transitionId);
+            },
+            addIssueComment: async (ctx, scope, number, body) => {
+                const { client, creds } = await this.client(ctx);
+                const id = await client.addComment(`${scope}-${number}`, markdownToAdf(body));
+                return { url: `${creds.siteUrl}/browse/${scope}-${number}?focusedCommentId=${id}` };
+            },
         };
     }
 
@@ -206,6 +241,36 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
             repositories: [],
             scopes,
         };
+    }
+
+    /** Auth and project permissions for the health card. */
+    async health(ctx: PluginContext): Promise<PlatformHealthReport> {
+        try {
+            const { client } = await this.client(ctx);
+            const me = await client.myself();
+            const keys = ['BROWSE_PROJECTS', 'ADD_COMMENTS', 'CREATE_ISSUES', 'TRANSITION_ISSUES', 'EDIT_ISSUES'];
+            const permissions = await client.permissions(keys).catch(() => null);
+            const effects: Record<string, string> = {
+                BROWSE_PROJECTS: 'read projects and tickets',
+                ADD_COMMENTS: 'comment on a ticket',
+                CREATE_ISSUES: 'create tickets and mirrored tickets',
+                TRANSITION_ISSUES: 'move a ticket through its workflow',
+                EDIT_ISSUES: 'edit a ticket',
+            };
+            const gaps = Object.entries(effects)
+                .filter(([key]) => permissions && permissions[key] === false)
+                .map(([key, effect]) => ({ permission: key, effect }));
+            const granted = Object.entries(permissions ?? {})
+                .filter(([, ok]) => ok)
+                .map(([key]) => key);
+            return {
+                auth: { ok: true, message: `Signed in as ${me.displayName}` },
+                permissions: { granted, gaps },
+                notes: permissions ? [] : ['Jira did not report global permissions; project-level permissions may still be missing.'],
+            };
+        } catch (error) {
+            return { auth: { ok: false, message: error instanceof Error ? error.message : String(error) }, permissions: { granted: [], gaps: [] }, notes: [] };
+        }
     }
 
     async sync(ctx: PluginContext) {

@@ -1,7 +1,7 @@
 import { BadRequestException, Controller } from '@nestjs/common';
 import { Implement, implement } from '@orpc/nest';
 import { codeHostContract } from '@agent-platform/api-contracts';
-import type { PlatformCapability } from '@agent-platform/plugin-sdk';
+import type { PlatformCapability, PlatformHealthReport, PlatformPlugin } from '@agent-platform/plugin-sdk';
 import { isPublicUrl } from '@/core/net/public-url';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { PluginConfigService } from '@/core/plugins/plugin-config.service';
@@ -30,6 +30,35 @@ import {
 } from '../utils/ci-followup';
 import { parseTriageBlock } from '@/plugins/github/triage-result';
 import { SettingsService } from '@/modules/settings/settings.service';
+
+/** How one ticket is mirror-created on another platform; stored by both plugins under the same shape. */
+export interface TicketMirrorRecord {
+    platform: string;
+    scope: string;
+    number: number;
+    url: string | null;
+    ref: string;
+    platformName: string;
+    targetPlatform: string;
+    targetScope: string;
+    targetNumber: number;
+    targetUrl: string | null;
+    targetRef: string;
+    targetPlatformName: string;
+    createdAt: string;
+}
+
+/** One record per item per plugin store: the source and the target both answer `mirrorStatus`. */
+export const mirrorStoreKey = (scope: string, number: number): string => `ticket-mirror:${scope}:${number}`;
+
+/** The marker that makes the link comment idempotent across retries. */
+export const mirrorCommentMarker = (record: TicketMirrorRecord): string => `<!-- ticket-mirror:${record.targetPlatform}:${record.targetScope}#${record.targetNumber} -->`;
+
+/** The body of the mirrored ticket: the original, then where it came from. */
+export function mirrorTicketBody(input: { body: string; ref: string; platformName: string }): string {
+    const origin = `Mirrored from **${input.ref}** on ${input.platformName}. Status changes are shown on both tickets.`;
+    return input.body.trim() ? `${input.body.trim()}\n\n---\n${origin}` : origin;
+}
 
 /**
  * Platforms (GitHub, Jira...) as the dashboard sees them. Every call names a platform plugin (`platform`), or means the
@@ -180,6 +209,34 @@ export class CodeHostController {
         });
     }
 
+    @Implement(codeHostContract.workflows)
+    workflows() {
+        return implement(codeHostContract.workflows).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listWorkflows) return null;
+            return { workflows: await plugin.operations.listWorkflows(ctx, input.repositoryFullName) };
+        });
+    }
+
+    @Implement(codeHostContract.dispatchWorkflow)
+    dispatchWorkflow() {
+        return implement(codeHostContract.dispatchWorkflow).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.dispatchWorkflow) throw new BadRequestException(`${plugin.manifest.name} cannot dispatch workflows from here`);
+            try {
+                const run = await plugin.operations.dispatchWorkflow(ctx, input.repositoryFullName, {
+                    workflowId: input.workflowId,
+                    ref: input.ref,
+                    ...(input.inputs ? { inputs: input.inputs } : {}),
+                });
+                return { ok: true, message: null, runId: run.runId, url: run.url };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), runId: null, url: null };
+            }
+        });
+    }
+
     @Implement(codeHostContract.runJobs)
     runJobs() {
         return implement(codeHostContract.runJobs).handler(async ({ input }) => {
@@ -286,6 +343,36 @@ export class CodeHostController {
             if (!plugin.operations?.setItemState) throw new BadRequestException(`${plugin.manifest.name} cannot close or reopen items from here`);
             try {
                 await plugin.operations.setItemState(ctx, input.repositoryFullName, input.number, input.kind, input.state);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.transferIssue)
+    transferIssue() {
+        return implement(codeHostContract.transferIssue).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.transferIssue) throw new BadRequestException(`${plugin.manifest.name} cannot transfer issues from here`);
+            try {
+                const moved = await plugin.operations.transferIssue(ctx, input.repositoryFullName, input.number, input.targetRepository);
+                return { ok: true, message: null, url: moved.url };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), url: null };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.closeIssueWithComment)
+    closeIssueWithComment() {
+        return implement(codeHostContract.closeIssueWithComment).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.closeIssueWithComment) throw new BadRequestException(`${plugin.manifest.name} cannot close items with a comment from here`);
+            try {
+                await plugin.operations.closeIssueWithComment(ctx, input.repositoryFullName, input.number, input.kind, input.body);
                 return { ok: true, message: null };
             } catch (error) {
                 if (error instanceof BadRequestException) throw error;
@@ -812,6 +899,21 @@ export class CodeHostController {
         });
     }
 
+    @Implement(codeHostContract.revokePullRequestReview)
+    revokePullRequestReview() {
+        return implement(codeHostContract.revokePullRequestReview).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.revokePullRequestReview) throw new BadRequestException(`${plugin.manifest.name} cannot withdraw a review from here`);
+            try {
+                await plugin.operations.revokePullRequestReview(ctx, input.repositoryFullName, input.number);
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
     @Implement(codeHostContract.codeOwners)
     codeOwners() {
         return implement(codeHostContract.codeOwners).handler(async ({ input }) => {
@@ -974,6 +1076,210 @@ export class CodeHostController {
                 if (error instanceof BadRequestException) throw error;
                 return { ok: false, message: error instanceof Error ? error.message : String(error) };
             }
+        });
+    }
+
+    @Implement(codeHostContract.transitions)
+    transitions() {
+        return implement(codeHostContract.transitions).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listTransitions) return null;
+            return { transitions: await plugin.operations.listTransitions(ctx, input.repositoryFullName, input.number) };
+        });
+    }
+
+    @Implement(codeHostContract.transitionItem)
+    transitionItem() {
+        return implement(codeHostContract.transitionItem).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.transitionItem) throw new BadRequestException(`${plugin.manifest.name} cannot move tickets through a workflow from here`);
+            try {
+                await plugin.operations.transitionItem(ctx, input.repositoryFullName, input.number, {
+                    transitionId: input.transitionId,
+                    ...(input.comment?.trim() ? { comment: input.comment.trim() } : {}),
+                });
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.addWorkItemComment)
+    addWorkItemComment() {
+        return implement(codeHostContract.addWorkItemComment).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.addIssueComment) throw new BadRequestException(`${plugin.manifest.name} cannot post ticket comments from here`);
+            try {
+                const comment = await plugin.operations.addIssueComment(ctx, input.repositoryFullName, input.number, input.body);
+                return { ok: true, message: null, url: comment.url };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), url: null };
+            }
+        });
+    }
+
+    /** The item's current status on its own platform; a platform that cannot say gives null. */
+    private async itemStatusOf(platformId: string, scope: string, number: number): Promise<string | null> {
+        try {
+            const { facet } = await this.registry.workSource(platformId);
+            return (await facet.gateway.itemStatus?.(scope, number)) ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    /**
+     * Create (once) a mirrored ticket on another linked platform. The record is stored by both plugins, so either side
+     * answers the status; a link comment on each side keeps the pair visible to people reading the platform.
+     */
+    @Implement(codeHostContract.mirrorTicket)
+    mirrorTicket() {
+        return implement(codeHostContract.mirrorTicket).handler(async ({ input }) => {
+            const source = await this.workSource(input.platform);
+            if (source.plugin.manifest.id === input.targetPlatform && input.repositoryFullName === input.targetScope) {
+                throw new BadRequestException('A ticket cannot be mirrored onto itself');
+            }
+            const item = await source.facet.gateway.getIssue(input.repositoryFullName, input.number);
+            if (!item) throw new BadRequestException(`Ticket ${input.repositoryFullName}#${input.number} was not found`);
+            const target = await this.registry.workSource(input.targetPlatform);
+            const existing = await source.ctx.store.get<TicketMirrorRecord>(mirrorStoreKey(input.repositoryFullName, input.number));
+            if (existing && existing.targetPlatform === target.plugin.manifest.id) {
+                // Deduplicated by the target still being there: a deleted mirror is created again.
+                const alive = await target.facet.gateway.getIssue(existing.targetScope, existing.targetNumber).catch(() => null);
+                if (alive) {
+                    return {
+                        ok: true,
+                        message: 'Already mirrored',
+                        deduped: true,
+                        target: { platform: existing.targetPlatform, scope: existing.targetScope, number: existing.targetNumber, url: existing.targetUrl ?? '' },
+                    };
+                }
+            }
+            const sourceRef = source.facet.gateway.formatRef(input.repositoryFullName, input.number);
+            const created = await target.facet.gateway.createIssue(input.targetScope, {
+                title: `[${sourceRef}] ${item.title}`.slice(0, 300),
+                body: mirrorTicketBody({
+                    body: item.body,
+                    ref: sourceRef,
+                    platformName: source.plugin.manifest.name,
+                }),
+            });
+            const record: TicketMirrorRecord = {
+                platform: source.plugin.manifest.id,
+                scope: input.repositoryFullName,
+                number: input.number,
+                url: null,
+                ref: sourceRef,
+                platformName: source.plugin.manifest.name,
+                targetPlatform: target.plugin.manifest.id,
+                targetScope: input.targetScope,
+                targetNumber: created.number,
+                targetUrl: created.url,
+                targetRef: target.facet.gateway.formatRef(input.targetScope, created.number),
+                targetPlatformName: target.plugin.manifest.name,
+                createdAt: new Date().toISOString(),
+            };
+            const marker = mirrorCommentMarker(record);
+            await source.ctx.store.set(mirrorStoreKey(input.repositoryFullName, input.number), record);
+            await target.ctx.store.set(mirrorStoreKey(input.targetScope, created.number), record);
+            // Best effort: the mirror exists even when a link comment cannot be posted.
+            await source.facet.gateway
+                .upsertComment(input.repositoryFullName, input.number, marker, `Mirrored to **${record.targetRef}** on ${record.targetPlatformName}: ${created.url}`)
+                .catch(() => null);
+            await target.facet.gateway
+                .upsertComment(input.targetScope, created.number, marker, `Mirrored from **${sourceRef}** on ${source.plugin.manifest.name}. Its status is shown on both tickets.`)
+                .catch(() => null);
+            return {
+                ok: true,
+                message: null,
+                deduped: false,
+                target: { platform: record.targetPlatform, scope: record.targetScope, number: record.targetNumber, url: created.url },
+            };
+        });
+    }
+
+    @Implement(codeHostContract.mirrorStatus)
+    mirrorStatus() {
+        return implement(codeHostContract.mirrorStatus).handler(async ({ input }) => {
+            const platformId = input.platform ?? (await this.registry.defaultPlatformId('work-source'));
+            const { ctx } = await this.workSource(platformId);
+            const status = await this.itemStatusOf(platformId, input.repositoryFullName, input.number);
+            const record = await ctx.store.get<TicketMirrorRecord>(mirrorStoreKey(input.repositoryFullName, input.number));
+            if (!record) return { status, mirrors: [] };
+            const onSource = record.platform === platformId && record.scope === input.repositoryFullName && record.number === input.number;
+            const otherPlatform = onSource ? record.targetPlatform : record.platform;
+            const otherScope = onSource ? record.targetScope : record.scope;
+            const otherNumber = onSource ? record.targetNumber : record.number;
+            const otherUrl = onSource ? record.targetUrl : record.url;
+            return {
+                status,
+                mirrors: [
+                    {
+                        platform: otherPlatform,
+                        repositoryFullName: otherScope,
+                        number: otherNumber,
+                        url: otherUrl,
+                        status: await this.itemStatusOf(otherPlatform, otherScope, otherNumber),
+                    },
+                ],
+            };
+        });
+    }
+
+    /**
+     * Health of each enabled integration: what the plugin says about auth and permissions, plus the last webhook delivery
+     * and recent refusals from the delivery log. Read-only.
+     */
+    @Implement(codeHostContract.health)
+    health() {
+        return implement(codeHostContract.health).handler(async ({ input }) => {
+            const rows: Array<{
+                platform: string;
+                platformName: string;
+                auth: { ok: boolean; message: string };
+                webhook: { event: string; outcome: string | null; reason: string | null; receivedAt: string } | null;
+                permissions: { granted: string[]; gaps: Array<{ permission: string; effect: string }> };
+                recentErrors: Array<{ at: string; message: string }>;
+            }> = [];
+            const ids = input.platform ? [input.platform] : this.registry.platforms().map(({ plugin }) => plugin.manifest.id);
+            for (const id of ids) {
+                const entry = this.registry.get(id);
+                if (!entry) continue;
+                const enabled = await this.registry.isEnabled(id);
+                let report: PlatformHealthReport = {
+                    auth: { ok: false, message: enabled ? 'This platform does not report its health' : 'This platform is turned off' },
+                    permissions: { granted: [], gaps: [] },
+                    notes: [],
+                };
+                if (enabled) {
+                    const ctx = await this.registry.context(id);
+                    const plugin = entry.plugin as PlatformPlugin;
+                    report = (await plugin.health?.(ctx).catch((error: unknown) => ({
+                        auth: { ok: false, message: error instanceof Error ? error.message : String(error) },
+                        permissions: { granted: [], gaps: [] },
+                        notes: [],
+                    }))) ?? report;
+                }
+                const recent = await this.deliveries.recent({ sourcePlugin: id, limit: 20 });
+                const last = recent[0];
+                rows.push({
+                    platform: id,
+                    platformName: entry.plugin.manifest.name,
+                    auth: report.auth,
+                    webhook: last
+                        ? { event: last.event, outcome: last.outcome ?? null, reason: last.reason ?? null, receivedAt: last.receivedAt.toISOString() }
+                        : null,
+                    permissions: report.permissions,
+                    recentErrors: recent
+                        .filter((row) => row.outcome === 'rejected' || Boolean(row.reason))
+                        .slice(0, 5)
+                        .map((row) => ({ at: row.receivedAt.toISOString(), message: row.reason ?? `${row.event} was rejected` })),
+                });
+            }
+            return { platforms: rows };
         });
     }
 

@@ -17,6 +17,7 @@ import type {
     PlatformTriageResult,
     PlatformWebhookReplay,
     PlatformWorkflowJob,
+    PlatformWorkflow,
 } from '@agent-platform/plugin-sdk';
 import { GitHubAppService } from './github-app.service';
 import { GithubRepositoriesRepository } from './github-apps.repository';
@@ -60,6 +61,78 @@ export class GithubOperationsService implements PlatformOperations {
     async cancelWorkflow(_ctx: unknown, repositoryFullName: string, runId: number): Promise<void> {
         const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
         await octokit.rest.actions.cancelWorkflowRun({ owner, repo, run_id: runId });
+    }
+
+    async listWorkflows(_ctx: unknown, repositoryFullName: string): Promise<PlatformWorkflow[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.actions.listRepoWorkflows({ owner, repo, per_page: 100 });
+        return response.data.workflows.map((workflow) => ({ id: workflow.id, name: workflow.name, path: workflow.path, state: workflow.state }));
+    }
+
+    /** Dispatch one workflow, then find the run GitHub started for that ref. The run lookup is best effort. */
+    async dispatchWorkflow(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: { workflowId: string; ref: string; inputs?: Record<string, string> },
+    ): Promise<{ runId: number | null; url: string | null }> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        await octokit.rest.actions.createWorkflowDispatch({
+            owner,
+            repo,
+            workflow_id: input.workflowId,
+            ref: input.ref,
+            ...(input.inputs && Object.keys(input.inputs).length ? { inputs: input.inputs } : {}),
+        });
+        try {
+            const runs = await octokit.rest.actions.listWorkflowRuns({ owner, repo, workflow_id: input.workflowId, branch: input.ref, per_page: 1 });
+            const run = runs.data.workflow_runs[0];
+            return run ? { runId: run.id, url: run.html_url ?? null } : { runId: null, url: null };
+        } catch {
+            // The dispatch itself succeeded; only the run's identity is unknown.
+            return { runId: null, url: null };
+        }
+    }
+
+    /** Move an issue to another repository of the same owner: GitHub refuses across owners. */
+    async transferIssue(_ctx: unknown, repositoryFullName: string, number: number, targetRepository: string): Promise<{ url: string | null }> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const [newOwner, newRepo] = targetRepository.split('/');
+        if (!newOwner || !newRepo) throw new Error('The target repository must be owner/name');
+        // Not in Octokit's generated methods: GitHub's issue transfer is only on the plain route.
+        const response = await octokit.request({
+            method: 'POST',
+            url: `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues/${number}/transfer`,
+            new_owner: newOwner,
+            new_repo: newRepo,
+        });
+        return { url: (response.data as { html_url?: string }).html_url ?? null };
+    }
+
+    /** Close first, then comment: a comment that lands on an already-closed item reads as an explanation, not a request. */
+    async closeIssueWithComment(_ctx: unknown, repositoryFullName: string, number: number, kind: 'issue' | 'pull_request', body: string): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        if (kind === 'pull_request') await octokit.rest.pulls.update({ owner, repo, pull_number: number, state: 'closed' });
+        else await octokit.rest.issues.update({ owner, repo, issue_number: number, state: 'closed' });
+        await octokit.rest.issues.createComment({ owner, repo, issue_number: number, body });
+    }
+
+    async addIssueComment(_ctx: unknown, repositoryFullName: string, number: number, body: string): Promise<{ url: string | null }> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.issues.createComment({ owner, repo, issue_number: number, body });
+        return { url: response.data.html_url ?? null };
+    }
+
+    async revokePullRequestReview(_ctx: unknown, repositoryFullName: string, number: number): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const bot = await this.botService?.get().catch(() => null);
+        const login = bot?.bot?.botLogin;
+        if (!login) throw new Error('The bot account is not known, so its approval cannot be picked out');
+        const reviews = await octokit.rest.pulls.listReviews({ owner, repo, pull_number: number, per_page: 100 });
+        const mine = reviews.data.filter((review) => review.state === 'APPROVED' && review.user?.login === login);
+        const latest = mine[mine.length - 1];
+        if (!latest) throw new Error('The bot has not approved this pull request');
+        // GitHub has no "unapprove": dismissing the bot's review withdraws the approval and reopens the review.
+        await octokit.rest.pulls.dismissReview({ owner, repo, pull_number: number, review_id: latest.id, message: 'Approval withdrawn' });
     }
 
     async runJobs(_ctx: unknown, repositoryFullName: string, runId: number): Promise<PlatformWorkflowJob[]> {

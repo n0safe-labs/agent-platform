@@ -553,3 +553,65 @@ describe('GithubOperationsService.replayWebhookDelivery', () => {
         await expect(service.replayWebhookDelivery(undefined, 'gone')).rejects.toThrow(/no longer keeps/);
     });
 });
+
+describe('GithubOperationsService.listWorkflows', () => {
+    it('lists the dispatchable workflows with their path and state', async () => {
+        const listRepoWorkflows = vi.fn().mockResolvedValue({
+            data: { workflows: [{ id: 21, name: 'Release', path: '.github/workflows/release.yml', state: 'active' }] },
+        });
+        const service = setupRest({ actions: { listRepoWorkflows } });
+
+        expect(await service.listWorkflows(undefined, 'acme/app')).toEqual([{ id: 21, name: 'Release', path: '.github/workflows/release.yml', state: 'active' }]);
+        expect(listRepoWorkflows).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', per_page: 100 });
+    });
+});
+
+describe('GithubOperationsService.dispatchWorkflow', () => {
+    it('dispatches on the ref with inputs, then reports the run GitHub started', async () => {
+        const createWorkflowDispatch = vi.fn().mockResolvedValue({ data: {} });
+        const listWorkflowRuns = vi.fn().mockResolvedValue({ data: { workflow_runs: [{ id: 900, html_url: 'https://github.com/acme/app/actions/runs/900' }] } });
+        const service = setupRest({ actions: { createWorkflowDispatch, listWorkflowRuns } });
+
+        const run = await service.dispatchWorkflow(undefined, 'acme/app', { workflowId: 'release.yml', ref: 'main', inputs: { channel: 'beta' } });
+
+        expect(createWorkflowDispatch).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', workflow_id: 'release.yml', ref: 'main', inputs: { channel: 'beta' } });
+        expect(run).toEqual({ runId: 900, url: 'https://github.com/acme/app/actions/runs/900' });
+    });
+
+    it('still reports success when the new run cannot be read yet', async () => {
+        const createWorkflowDispatch = vi.fn().mockResolvedValue({ data: {} });
+        const listWorkflowRuns = vi.fn().mockRejectedValue(new Error('not indexed yet'));
+        const service = setupRest({ actions: { createWorkflowDispatch, listWorkflowRuns } });
+
+        expect(await service.dispatchWorkflow(undefined, 'acme/app', { workflowId: '21', ref: 'main' })).toEqual({ runId: null, url: null });
+    });
+});
+
+describe('GithubOperationsService.transferIssue and closeIssueWithComment', () => {
+    it('splits the target repository and moves the issue', async () => {
+        const request = vi.fn().mockResolvedValue({ data: { html_url: 'https://github.com/acme/core/issues/4' } });
+        const github = { installationClient: vi.fn().mockResolvedValue({ rest: {}, request }) };
+        const service = new GithubOperationsService(github as never, { findByFullName: vi.fn().mockResolvedValue({ fullName: 'acme/app', installationId: 7 }) } as never);
+
+        expect(await service.transferIssue(undefined, 'acme/app', 7, 'acme/core')).toEqual({ url: 'https://github.com/acme/core/issues/4' });
+        expect(request).toHaveBeenCalledWith({ method: 'POST', url: '/repos/acme/app/issues/7/transfer', new_owner: 'acme', new_repo: 'core' });
+    });
+
+    it('refuses a target that is not owner/name', async () => {
+        const service = setupRest({ issues: { transfer: vi.fn() } });
+        await expect(service.transferIssue(undefined, 'acme/app', 7, 'core')).rejects.toThrow(/owner\/name/);
+    });
+
+    it('closes first, then posts the comment that explains why', async () => {
+        const calls: string[] = [];
+        const update = vi.fn().mockImplementation(async () => void calls.push('close'));
+        const createComment = vi.fn().mockImplementation(async () => void calls.push('comment'));
+        const service = setupRest({ issues: { update, createComment } });
+
+        await service.closeIssueWithComment(undefined, 'acme/app', 7, 'issue', 'Closing: fixed in #8');
+
+        expect(calls).toEqual(['close', 'comment']);
+        expect(update).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', issue_number: 7, state: 'closed' });
+        expect(createComment).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', issue_number: 7, body: 'Closing: fixed in #8' });
+    });
+});

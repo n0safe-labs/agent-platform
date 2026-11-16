@@ -439,3 +439,53 @@ describe('Jira gateway', () => {
         await expect(down.plugin.workSource!.listLabels(down.ctx, 'PROJ')).rejects.toThrow('Could not reach Jira');
     });
 });
+
+describe('Jira ticket actions', () => {
+    const handlers = {
+        'GET /rest/api/3/issue/PROJ-12/transitions': () => ({
+            transitions: [
+                { id: '31', name: 'Start progress', to: { name: 'In Progress' } },
+                { id: '41', name: 'Done', to: { name: 'Done' } },
+            ],
+        }),
+        'POST /rest/api/3/issue/PROJ-12/transitions': () => new Response(null, { status: 204 }),
+        'GET /rest/api/3/issue/PROJ-12': () => ({ key: 'PROJ-12', fields: { status: { name: 'In Progress' } } }),
+    };
+
+    it('lists the transitions the workflow allows right now', async () => {
+        const { plugin } = setup(fakeJira(handlers));
+        expect(await plugin.operations.listTransitions!(undefined as never, 'PROJ', 12)).toEqual([
+            { id: '31', name: 'Start progress', to: 'In Progress' },
+            { id: '41', name: 'Done', to: 'Done' },
+        ]);
+    });
+
+    it('posts the comment first, then applies the transition', async () => {
+        const { plugin, jira } = setup(fakeJira(handlers));
+        await plugin.operations.transitionItem!(undefined as never, 'PROJ', 12, { transitionId: '41', comment: 'Shipped in #8' });
+        const methods = jira.calls.filter((call) => call.path.includes('PROJ-12')).map((call) => `${call.method} ${call.path}`);
+        expect(methods).toContain('POST /rest/api/3/issue/PROJ-12/comment');
+        expect(methods).toContain('POST /rest/api/3/issue/PROJ-12/transitions');
+        const transition = jira.calls.find((call) => call.method === 'POST' && call.path.endsWith('/transitions'));
+        expect(transition?.body).toEqual({ transition: { id: '41' } });
+        expect(JSON.stringify(jira.comments.get('PROJ-12'))).toContain('Shipped in #8');
+    });
+
+    it('adds a plain comment and links to it, and reports the current status', async () => {
+        const { plugin } = setup(fakeJira(handlers));
+        const comment = await plugin.operations.addIssueComment!(undefined as never, 'PROJ', 12, 'Looks good');
+        expect(comment.url).toContain('https://acme.atlassian.net/browse/PROJ-12?focusedCommentId=');
+        expect(await plugin.workSource!.gateway.itemStatus?.('PROJ', 12)).toBe('In Progress');
+    });
+
+    it('reports auth and permission gaps for the health card', async () => {
+        const { plugin, ctx } = setup(fakeJira({
+            ...handlers,
+            'GET /rest/api/3/mypermissions': () => ({ permissions: { BROWSE_PROJECTS: { havePermission: true }, ADD_COMMENTS: { havePermission: true }, CREATE_ISSUES: { havePermission: true }, TRANSITION_ISSUES: { havePermission: false }, EDIT_ISSUES: { havePermission: true } } }),
+        }));
+        const health = await plugin.health(ctx);
+        expect(health.auth).toEqual({ ok: true, message: 'Signed in as Atlas Bot' });
+        expect(health.permissions.gaps).toEqual([{ permission: 'TRANSITION_ISSUES', effect: 'move a ticket through its workflow' }]);
+        expect(health.permissions.granted).toContain('BROWSE_PROJECTS');
+    });
+});

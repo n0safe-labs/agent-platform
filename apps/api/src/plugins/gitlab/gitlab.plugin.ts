@@ -11,7 +11,10 @@ import {
     type CredentialRotation,
     type ExistingBotConnector,
     type HostStatus,
+    type PlatformHealthReport,
     type PlatformPlugin,
+    type PlatformPullRequestReview,
+    type PlatformOperations,
     type PluginContext,
     type PluginHttpResponse,
     type ReviewFinding,
@@ -92,6 +95,8 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
 
     readonly workSource: WorkSourceFacet;
     readonly codeHost: CodeHostFacet;
+    /** Merge-request review actions and tickets comments, done by hand from the platform page. */
+    readonly operations: PlatformOperations;
     private readonly bots = new Map<string, { at: number; bot: BotIdentity }>();
 
     constructor(private readonly registry: PluginRegistry) {
@@ -104,6 +109,11 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
                 return { number: created.iid, url: created.web_url };
             },
             getIssue: (scope, number, _hint, kind) => this.getItem(scope, number, kind),
+            itemStatus: async (scope, number, _hint, kind) => {
+                const { client } = await this.client();
+                const item = await client.item(scope, pathOf(kind), number);
+                return item?.state ?? null;
+            },
             // GitLab writes issues as `group/project#7` and merge requests as `group/project!7`; without a kind it is an issue.
             formatRef: (scope, number) => `${scope}#${number}`,
         };
@@ -161,6 +171,59 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
             listRepositories: async (ctx) =>
                 (await (await this.client(ctx)).client.projects()).map((project) => ({ fullName: project.path_with_namespace, private: project.visibility !== 'public', defaultBranch: project.default_branch ?? null })),
             listBranches: async (ctx, repo) => (await this.client(ctx)).client.branches(repo),
+        };
+        this.operations = {
+            // GitLab has no Actions, deployments or releases in this sense: the overview is empty and says so.
+            overview: async () => ({
+                repository: '',
+                actions: [],
+                deployments: [],
+                releases: [],
+                security: { dependabot: null, codeScanning: null, secretScanning: null, notes: ['GitLab has no Actions workflows, deployments or releases in this shape.'], dependabotAlerts: [], codeScanningAlerts: [], secretScanningAlerts: [] },
+            }),
+            listPullRequestReviews: async (ctx, repo, limit = 5) => {
+                const { client } = await this.client(ctx);
+                const mergeRequests = (await client.listMergeRequests(repo, { state: 'all', per_page: Math.min(Math.max(1, limit), 20) })) ?? [];
+                const out: PlatformPullRequestReview[] = [];
+                for (const mr of mergeRequests) {
+                    const approvals = await client.mergeRequestApprovals(repo, mr.iid).catch(() => null);
+                    for (const approval of approvals?.approved_by ?? []) {
+                        out.push({
+                            number: mr.iid,
+                            title: mr.title,
+                            author: approval.user?.username ?? 'unknown',
+                            state: 'APPROVED',
+                            submittedAt: null,
+                            body: '',
+                            url: `${mr.web_url}#approvals`,
+                        });
+                    }
+                }
+                return out;
+            },
+            submitPullRequestReview: async (ctx, repo, number, input) => {
+                const { client } = await this.client(ctx);
+                const item = await client.item(repo, 'merge_requests', number);
+                const body = input.body?.trim() ?? '';
+                if (input.event === 'APPROVE') {
+                    await client.approveMergeRequest(repo, number);
+                    return { state: 'APPROVED', url: item?.web_url ?? null };
+                }
+                if (!body) throw new GitlabError('GitLab needs a note body for a comment or a change request', 400);
+                // GitLab has no request-changes state: the note says it plainly, so people see the decision in the thread.
+                const text = input.event === 'REQUEST_CHANGES' ? `**Changes requested**\n\n${body}` : body;
+                await client.createNote(repo, 'merge_requests', number, text);
+                return { state: 'COMMENTED', url: item?.web_url ?? null };
+            },
+            revokePullRequestReview: async (ctx, repo, number) => {
+                const { client } = await this.client(ctx);
+                await client.unapproveMergeRequest(repo, number);
+            },
+            addIssueComment: async (ctx, scope, number, body) => {
+                const { client, creds } = await this.client(ctx);
+                const note = await client.createNote(scope, 'issues', number, body);
+                return { url: `${creds.baseUrl}/${scope}/-/issues/${number}#note_${note.id}` };
+            },
         };
     }
 
@@ -225,6 +288,24 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
             repositories: [],
             scopes,
         };
+    }
+
+    /** Auth and role for the health card: GitLab does not report token scopes, only what the calls can do. */
+    async health(ctx: PluginContext): Promise<PlatformHealthReport> {
+        try {
+            const { client } = await this.client(ctx);
+            const me = await client.user();
+            const projects = await client.projects().catch(() => []);
+            const gaps: Array<{ permission: string; effect: string }> = [];
+            if (projects.length === 0) gaps.push({ permission: 'Developer or above on a project', effect: 'comment on issues, open merge requests and approve them' });
+            return {
+                auth: { ok: true, message: `Signed in as @${me.username}` },
+                permissions: { granted: projects.length ? [`Developer on ${projects.length} project(s)`] : [], gaps },
+                notes: ['GitLab does not report the access token scopes; a token without the `api` scope is refused when a write is attempted.'],
+            };
+        } catch (error) {
+            return { auth: { ok: false, message: error instanceof Error ? error.message : String(error) }, permissions: { granted: [], gaps: [] }, notes: [] };
+        }
     }
 
     async sync(ctx: PluginContext) {

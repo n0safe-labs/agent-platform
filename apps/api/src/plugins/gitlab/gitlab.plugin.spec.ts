@@ -99,3 +99,43 @@ describe('GitLab plugin', () => {
         expect(renderPatch([{ old_path: 'n.ts', new_path: 'n.ts', diff: '@@\n+x\n', new_file: true }])).toContain('--- /dev/null');
     });
 });
+
+describe('GitLab merge-request review actions', () => {
+    const mr = { iid: 12, title: 'Fix login', web_url: 'https://gl.test/grp/app/-/merge_requests/12' };
+
+    it('approves a merge request and withdraws the approval', async () => {
+        const { plugin, calls } = setup({
+            'GET /projects/grp%2Fapp/merge_requests/12': () => mr,
+            'POST /projects/grp%2Fapp/merge_requests/12/approve': () => ({ approved: true }),
+            'POST /projects/grp%2Fapp/merge_requests/12/unapprove': () => ({ approved: false }),
+        });
+        expect(await plugin.operations.submitPullRequestReview!(undefined as never, 'grp/app', 12, { event: 'APPROVE' })).toEqual({ state: 'APPROVED', url: mr.web_url });
+        await plugin.operations.revokePullRequestReview!(undefined as never, 'grp/app', 12);
+        expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+            'GET /projects/grp%2Fapp/merge_requests/12',
+            'POST /projects/grp%2Fapp/merge_requests/12/approve',
+            'POST /projects/grp%2Fapp/merge_requests/12/unapprove',
+        ]);
+    });
+
+    it('posts a note for a comment or a change request, since GitLab has no request-changes state', async () => {
+        const { plugin, calls } = setup({
+            'GET /projects/grp%2Fapp/merge_requests/12': () => mr,
+            'POST /projects/grp%2Fapp/merge_requests/12/notes': () => ({ id: 5, body: 'x' }),
+        });
+        expect(await plugin.operations.submitPullRequestReview!(undefined as never, 'grp/app', 12, { event: 'REQUEST_CHANGES', body: 'Please add a test' })).toEqual({ state: 'COMMENTED', url: mr.web_url });
+        expect(calls.find((call) => call.method === 'POST')?.body).toEqual({ body: '**Changes requested**\n\nPlease add a test' });
+        await expect(plugin.operations.submitPullRequestReview!(undefined as never, 'grp/app', 12, { event: 'COMMENT' })).rejects.toThrow(/needs a note body/);
+    });
+
+    it('lists approvals as reviews and reports the status of a merge request', async () => {
+        const { plugin } = setup({
+            'GET /projects/grp%2Fapp/merge_requests': () => [mr],
+            'GET /projects/grp%2Fapp/merge_requests/12/approvals': () => ({ approved_by: [{ user: { username: 'ada' } }] }),
+            'GET /projects/grp%2Fapp/merge_requests/12': () => ({ ...mr, state: 'opened' }),
+        });
+        const reviews = await plugin.operations.listPullRequestReviews!(undefined as never, 'grp/app', 5);
+        expect(reviews).toEqual([{ number: 12, title: 'Fix login', author: 'ada', state: 'APPROVED', submittedAt: null, body: '', url: `${mr.web_url}#approvals` }]);
+        expect(await plugin.workSource!.gateway.itemStatus?.('grp/app', 12, undefined, 'pull_request')).toBe('opened');
+    });
+});

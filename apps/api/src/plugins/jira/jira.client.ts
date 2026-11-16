@@ -138,6 +138,18 @@ export class JiraClient {
         return this.request(`/rest/api/3/issue/${encodeURIComponent(key)}?fields=${fields.join(',')}`, { allow404: true });
     }
 
+    /** The statuses the ticket's workflow allows right now. */
+    async transitions(key: string): Promise<Array<{ id: string; name: string; to?: { name?: string } }>> {
+        const data = await this.request<{ transitions?: Array<{ id: string; name: string; to?: { name?: string } }> }>(
+            `/rest/api/3/issue/${encodeURIComponent(key)}/transitions?expand=transitions.fields`,
+        );
+        return data.transitions ?? [];
+    }
+
+    async transition(key: string, id: string): Promise<void> {
+        await this.request(`/rest/api/3/issue/${encodeURIComponent(key)}/transitions`, { method: 'POST', body: { transition: { id } } });
+    }
+
     async comments(key: string): Promise<Array<{ id: string; body: unknown }>> {
         const out: Array<{ id: string; body: unknown }> = [];
         for (let startAt = 0; startAt < 1000; ) {

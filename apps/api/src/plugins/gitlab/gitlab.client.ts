@@ -222,7 +222,7 @@ export class GitlabClient {
         return this.paged(`/projects/${GitlabClient.id(path)}/${kind}?state=opened&order_by=updated_at`, 100);
     }
 
-    item(path: string, kind: ItemPath, iid: number): Promise<{ iid: number; title: string; description?: string | null; labels?: string[]; milestone?: { title?: string } | null; epic?: { iid?: number; title?: string } | null; web_url?: string; sha?: string; diff_refs?: { base_sha: string; start_sha: string; head_sha: string } } | null> {
+    item(path: string, kind: ItemPath, iid: number): Promise<{ iid: number; title: string; description?: string | null; state?: string; labels?: string[]; milestone?: { title?: string } | null; epic?: { iid?: number; title?: string } | null; web_url?: string; sha?: string; diff_refs?: { base_sha: string; start_sha: string; head_sha: string } } | null> {
         return this.request(`/projects/${GitlabClient.id(path)}/${kind}/${iid}`, { allow404: true });
     }
 
@@ -249,6 +249,18 @@ export class GitlabClient {
 
     createNote(path: string, kind: ItemPath, iid: number, body: string): Promise<GitlabNote> {
         return this.request(`/projects/${GitlabClient.id(path)}/${kind}/${iid}/notes`, { method: 'POST', body: { body } });
+    }
+
+    approveMergeRequest(path: string, iid: number): Promise<unknown> {
+        return this.request(`/projects/${GitlabClient.id(path)}/merge_requests/${iid}/approve`, { method: 'POST', body: {} });
+    }
+
+    unapproveMergeRequest(path: string, iid: number): Promise<unknown> {
+        return this.request(`/projects/${GitlabClient.id(path)}/merge_requests/${iid}/unapprove`, { method: 'POST', body: {} });
+    }
+
+    mergeRequestApprovals(path: string, iid: number): Promise<{ approved_by?: Array<{ user?: { username?: string } }>; approvals_required?: number } | null> {
+        return this.request(`/projects/${GitlabClient.id(path)}/merge_requests/${iid}/approvals`, { allow404: true });
     }
 
     updateNote(path: string, kind: ItemPath, iid: number, id: number, body: string): Promise<GitlabNote | null> {

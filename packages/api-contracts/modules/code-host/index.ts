@@ -168,6 +168,21 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
         .route({ method: 'POST', path: '/operations/action', summary: 'Re-run or cancel one Actions workflow run' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), action: z.enum(['rerun', 'rerun_failed', 'cancel']), runId: z.number().int().positive() }))
         .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    workflows: oc
+        .route({ method: 'GET', path: '/operations/workflows', summary: 'Workflows that can be dispatched by hand' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
+        .output(z.object({ workflows: z.array(z.object({ id: z.number(), name: z.string(), path: z.string(), state: z.string() })) }).nullable()),
+    dispatchWorkflow: oc
+        .route({ method: 'POST', path: '/operations/workflows/dispatch', summary: 'Run one workflow on a ref with its inputs' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                workflowId: z.string().trim().min(1).max(300),
+                ref: z.string().trim().min(1).max(300),
+                inputs: z.record(z.string(), z.string().max(500)).optional(),
+            }),
+        )
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable(), runId: z.number().nullable(), url: z.string().nullable() })),
     runJobs: oc
         .route({ method: 'GET', path: '/operations/run-jobs', summary: 'Jobs and steps of one Actions workflow run' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), runId: z.coerce.number().int().positive() }))
@@ -261,6 +276,14 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
     setItemState: oc
         .route({ method: 'POST', path: '/operations/state', summary: 'Close or reopen an issue or pull request' })
         .input(itemInput.extend({ state: z.enum(['open', 'closed']) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    transferIssue: oc
+        .route({ method: 'POST', path: '/issues/transfer', summary: 'Move an issue to another repository of the same host' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.number().int().positive(), targetRepository: z.string().trim().min(3).max(300) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable(), url: z.string().nullable() })),
+    closeIssueWithComment: oc
+        .route({ method: 'POST', path: '/issues/close-with-comment', summary: 'Close an issue or pull request, leaving one comment that explains why' })
+        .input(itemInput.extend({ body: z.string().trim().min(1).max(10_000) }))
         .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
     assignableUsers: oc
         .route({ method: 'GET', path: '/operations/assignees', summary: 'People who can be assigned an issue or pull request' })
@@ -532,6 +555,85 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
             }),
         )
         .output(z.object({ ok: z.boolean(), message: z.string().nullable(), state: z.string().nullable(), url: z.string().nullable() })),
+    revokePullRequestReview: oc
+        .route({ method: 'POST', path: '/operations/pull-request/review/revoke', summary: 'Withdraw an approval already given on a pull request' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.number().int().positive() }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    transitions: oc
+        .route({ method: 'GET', path: '/tickets/transitions', summary: 'Statuses a ticket can move to right now' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(1).max(300), number: z.coerce.number().int().positive() }))
+        .output(z.object({ transitions: z.array(z.object({ id: z.string(), name: z.string(), to: z.string().nullable() })) }).nullable()),
+    transitionItem: oc
+        .route({ method: 'POST', path: '/tickets/transition', summary: 'Move a ticket through one of its transitions' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(1).max(300),
+                number: z.number().int().positive(),
+                transitionId: z.string().trim().min(1).max(100),
+                comment: z.string().trim().max(10_000).optional(),
+            }),
+        )
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    addWorkItemComment: oc
+        .route({ method: 'POST', path: '/work-items/comment', summary: 'Post one comment on a ticket as the bot' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(1).max(300), number: z.number().int().positive(), body: z.string().trim().min(1).max(10_000) }))
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable(), url: z.string().nullable() })),
+    mirrorTicket: oc
+        .route({ method: 'POST', path: '/tickets/mirror', summary: 'Create (once) a mirrored ticket on a linked platform, with a link back on both' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(1).max(300),
+                number: z.number().int().positive(),
+                targetPlatform: z.string().min(1).max(64),
+                targetScope: z.string().trim().min(1).max(300),
+            }),
+        )
+        .output(
+            z.object({
+                ok: z.boolean(),
+                message: z.string().nullable(),
+                deduped: z.boolean(),
+                target: z.object({ platform: z.string(), scope: z.string(), number: z.number(), url: z.string() }).nullable(),
+            }),
+        ),
+    mirrorStatus: oc
+        .route({ method: 'GET', path: '/tickets/mirror', summary: 'Mirrors of one ticket, with the status on both platforms' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(1).max(300), number: z.coerce.number().int().positive() }))
+        .output(
+            z
+                .object({
+                    status: z.string().nullable(),
+                    mirrors: z.array(
+                        z.object({
+                            platform: z.string(),
+                            repositoryFullName: z.string(),
+                            number: z.number(),
+                            url: z.string().nullable(),
+                            status: z.string().nullable(),
+                        }),
+                    ),
+                })
+                .nullable(),
+        ),
+    health: oc
+        .route({ method: 'GET', path: '/health', summary: 'Auth, webhook and permission health of each integration' })
+        .input(platformInput)
+        .output(
+            z.object({
+                platforms: z.array(
+                    z.object({
+                        platform: z.string(),
+                        platformName: z.string(),
+                        auth: z.object({ ok: z.boolean(), message: z.string() }),
+                        webhook: z
+                            .object({ event: z.string(), outcome: z.string().nullable(), reason: z.string().nullable(), receivedAt: z.string() })
+                            .nullable(),
+                        permissions: z.object({ granted: z.array(z.string()), gaps: z.array(z.object({ permission: z.string(), effect: z.string() })) }),
+                        recentErrors: z.array(z.object({ at: z.string(), message: z.string() })),
+                    }),
+                ),
+            }),
+        ),
     setItemMilestone: oc
         .route({ method: 'POST', path: '/operations/milestone', summary: 'Set or clear the milestone of an issue or pull request' })
         .input(itemInput.extend({ milestone: z.number().int().positive().nullable() }))

@@ -86,6 +86,13 @@ export function GithubOperations({ status }: { status: HostStatus }) {
     const [reviewBody, setReviewBody] = useState('');
     const [reviewResult, setReviewResult] = useState<{ state: string | null; url: string | null } | null>(null);
     const [cancelTarget, setCancelTarget] = useState<{ id: number; name: string } | null>(null);
+    const [workflowId, setWorkflowId] = useState('');
+    const [workflowRef, setWorkflowRef] = useState(status.repositories[0]?.defaultBranch ?? 'main');
+    const [workflowInputs, setWorkflowInputs] = useState('');
+    const [transferTarget, setTransferTarget] = useState('');
+    const [transferOpen, setTransferOpen] = useState(false);
+    const [closeComment, setCloseComment] = useState('');
+    const [closeCommentOpen, setCloseCommentOpen] = useState(false);
     const queryClient = useQueryClient();
     const navigate = useNavigate();
     const operations = useQuery({
@@ -108,6 +115,12 @@ export function GithubOperations({ status }: { status: HostStatus }) {
     });
     const labels = useQuery({
         ...orpc.codeHost.labels.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
+        enabled: isGithub && Boolean(repository),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const workflows = useQuery({
+        ...orpc.codeHost.workflows.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
         enabled: isGithub && Boolean(repository),
         staleTime: 60_000,
         retry: false,
@@ -228,6 +241,45 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                     setCancelTarget(null);
                 }
                 void queryClient.invalidateQueries({ queryKey: orpc.codeHost.operations.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const dispatch = useMutation(
+        orpc.codeHost.dispatchWorkflow.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the dispatch');
+                else {
+                    toast.success(result.runId ? `Workflow dispatched (run ${result.runId})` : 'Workflow dispatched');
+                    setWorkflowInputs('');
+                }
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.operations.queryKey({ input: { platform: 'github', repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const transfer = useMutation(
+        orpc.codeHost.transferIssue.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the transfer');
+                else {
+                    toast.success('Issue transferred');
+                    setTransferOpen(false);
+                    setTransferTarget('');
+                }
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const closeWithComment = useMutation(
+        orpc.codeHost.closeIssueWithComment.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused to close the item');
+                else {
+                    toast.success('Closed with a comment');
+                    setCloseCommentOpen(false);
+                    setCloseComment('');
+                }
             },
             onError: (error) => toast.error(error.message),
         }),
@@ -355,6 +407,44 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                                     ))}
                                 </ul>
                             ) : <p className="text-sm text-muted-foreground">No workflow run visible{data.security.notes.some((note) => note.startsWith('Actions')) ? ' (permission missing)' : ''}.</p>}
+                            <div className="grid gap-2 rounded-md border border-dashed p-2.5">
+                                <p className="text-xs font-medium text-muted-foreground">Run a workflow</p>
+                                {workflows.isError ? <Notice tone="warn" title="Could not list workflows">{workflows.error.message}</Notice> : null}
+                                <div className="flex flex-wrap items-end gap-2">
+                                    <Field label="Workflow" htmlFor="workflow-id">
+                                        <select id="workflow-id" className="h-9 min-w-44 rounded-md border bg-background px-2 text-sm" value={workflowId} onChange={(event) => setWorkflowId(event.target.value)}>
+                                            <option value="">Pick a workflow…</option>
+                                            {(workflows.data?.workflows ?? []).map((workflow) => <option key={workflow.id} value={String(workflow.id)} disabled={workflow.state !== 'active'}>{workflow.name}{workflow.state !== 'active' ? ' (disabled)' : ''}</option>)}
+                                        </select>
+                                    </Field>
+                                    <Field label="Ref" htmlFor="workflow-ref">
+                                        <Input id="workflow-ref" className="w-40" value={workflowRef} onChange={(event) => setWorkflowRef(event.target.value)} placeholder="main or a branch" />
+                                    </Field>
+                                </div>
+                                <Field label="Inputs (optional)" htmlFor="workflow-inputs" hint="One key=value per line.">
+                                    <Textarea id="workflow-inputs" rows={2} className="font-mono text-xs" value={workflowInputs} onChange={(event) => setWorkflowInputs(event.target.value)} placeholder="channel=beta" />
+                                </Field>
+                                <div>
+                                    <LoadingButton
+                                        size="sm"
+                                        loading={dispatch.isPending}
+                                        disabled={!workflowId || !workflowRef.trim()}
+                                        onClick={() => {
+                                            const inputs = Object.fromEntries(
+                                                workflowInputs
+                                                    .split('\n')
+                                                    .map((line) => line.split('='))
+                                                    .filter(([key, value]) => key?.trim() && value !== undefined)
+                                                    .map(([key, ...rest]) => [key.trim(), rest.join('=').trim()]),
+                                            );
+                                            dispatch.mutate({ platform: 'github', repositoryFullName: repository, workflowId, ref: workflowRef.trim(), ...(Object.keys(inputs).length ? { inputs } : {}) });
+                                        }}
+                                    >
+                                        <RocketIcon />Dispatch
+                                    </LoadingButton>
+                                </div>
+                                <p className="text-xs text-muted-foreground">Dispatching needs the App&apos;s actions-write and workflows-write permissions; a refusal is reported above.</p>
+                            </div>
                         </section>
                         <section className="grid gap-2">
                             <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitBranchIcon className="size-3.5" />Deployments</h3>
@@ -533,6 +623,8 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
                                 <Button size="sm" variant="outline" disabled={!itemReady} onClick={() => setStateTarget('closed')}><XCircleIcon />Close…</Button>
+                                <Button size="sm" variant="outline" disabled={!itemReady} onClick={() => setCloseCommentOpen(true)}><XCircleIcon />Close with comment…</Button>
+                                <Button size="sm" variant="outline" disabled={!itemReady || itemKind !== 'issue'} onClick={() => setTransferOpen(true)}><FlagIcon />Transfer issue…</Button>
                                 <Button size="sm" variant="outline" disabled={!itemReady} onClick={() => setStateTarget('open')}><RotateCwIcon />Reopen…</Button>
                                 <Button size="sm" disabled={!itemReady || itemKind !== 'pull_request'} onClick={() => setMergeOpen(true)}><GitMergeIcon />Merge pull request…</Button>
                             </div>
@@ -695,6 +787,36 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                         >
                             Submit review
                         </LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={transferOpen} onOpenChange={setTransferOpen}>
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>Transfer issue #{issueNumberValue}</DialogTitle>
+                        <DialogDescription>GitHub moves the issue, its comments and its labels to another repository of the same owner. People watching the old one lose it; the transfer cannot be undone here.</DialogDescription>
+                    </DialogHeader>
+                    <Field label="Target repository" htmlFor="transfer-target" hint="owner/name, under the same owner.">
+                        <Input id="transfer-target" value={transferTarget} onChange={(event) => setTransferTarget(event.target.value)} placeholder="acme/core" />
+                    </Field>
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setTransferOpen(false)}>Cancel</Button>
+                        <LoadingButton loading={transfer.isPending} disabled={!transferTarget.includes('/')} onClick={() => transfer.mutate({ platform: 'github', repositoryFullName: repository, number: issueNumberValue, targetRepository: transferTarget.trim() })}>Transfer</LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={closeCommentOpen} onOpenChange={setCloseCommentOpen}>
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>Close #{issueNumberValue} with a comment</DialogTitle>
+                        <DialogDescription>The {itemKind === 'pull_request' ? 'pull request' : 'issue'} is closed, then the comment is posted so whoever reads it knows why.</DialogDescription>
+                    </DialogHeader>
+                    <Field label="Comment" htmlFor="close-comment">
+                        <Textarea id="close-comment" rows={5} value={closeComment} onChange={(event) => setCloseComment(event.target.value)} placeholder="Closing: fixed in #8" />
+                    </Field>
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setCloseCommentOpen(false)}>Cancel</Button>
+                        <LoadingButton loading={closeWithComment.isPending} disabled={!closeComment.trim()} onClick={() => closeWithComment.mutate({ platform: 'github', repositoryFullName: repository, number: issueNumberValue, kind: itemKind, body: closeComment.trim() })}>Close and comment</LoadingButton>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
