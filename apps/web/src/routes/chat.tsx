@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
-import { ArrowLeftIcon, DownloadIcon, LinkIcon, MessageSquarePlusIcon, MoreHorizontalIcon, PencilIcon, PinIcon, PinOffIcon, Share2Icon, Trash2Icon } from 'lucide-react';
+import { ArrowLeftIcon, DownloadIcon, LinkIcon, MenuIcon, MessageSquarePlusIcon, MoreHorizontalIcon, PencilIcon, PinIcon, PinOffIcon, Share2Icon, Trash2Icon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@n0safe-labs/ui/components/shadcn/dropdown-menu';
@@ -18,6 +18,7 @@ import { AssistantThread } from '@/components/assistant/thread';
 import { downloadTextFile } from '@/components/assistant/download';
 import { client, invalidateRouters, orpc } from '@/lib/api';
 import { cleanAsk, conversationTitle, exportFilename, readLastConversation, relatedJobs, rememberConversation, scopeName } from '@/lib/assistant';
+import { markSeen, readSeen, sortConversations, unreadIds, writeSeen, type SeenMap } from '@/lib/assistant-conversations';
 import { artifactsFromMessages } from '@/lib/artifacts';
 import { useAuth } from '@/lib/auth';
 import { closeTab, openTab, readTabs, writeTabs } from '@/lib/chat-tabs';
@@ -61,6 +62,10 @@ function ChatPage() {
     // Open conversations as tabs, remembered across visits. Read after mount so the server and the browser render the same.
     const [tabIds, setTabIds] = useState<string[]>([]);
     const [tabsReady, setTabsReady] = useState(false);
+    // On a phone the conversation list slides over the thread instead of replacing it.
+    const [drawerOpen, setDrawerOpen] = useState(false);
+    // What was last read per conversation, so the list can mark the ones with something new.
+    const [seen, setSeen] = useState<SeenMap>({});
     // A message to jump to, with a tick so jumping to the same one again still scrolls.
     const [focus, setFocus] = useState<{ id: string; tick: number } | null>(null);
     const conversationId = search.c ?? null;
@@ -84,10 +89,28 @@ function ChatPage() {
     useEffect(() => {
         setTabIds(readTabs());
         setTabsReady(true);
+        setSeen(readSeen());
     }, []);
     useEffect(() => {
         if (tabsReady) writeTabs(tabIds);
     }, [tabsReady, tabIds]);
+    useEffect(() => {
+        if (tabsReady) writeSeen(seen);
+    }, [tabsReady, seen]);
+    // First visit: nothing is "new" yet; only conversations that change after this are marked unread.
+    const seeded = useRef(false);
+    useEffect(() => {
+        if (seeded.current || !list.length || Object.keys(seen).length) return;
+        seeded.current = true;
+        setSeen(Object.fromEntries(list.map((entry) => [entry.id, entry.updatedAt])));
+    }, [list, seen]);
+    // Reading a conversation (or watching it update) marks it read.
+    useEffect(() => {
+        if (!conversationId) return;
+        const entry = list.find((item) => item.id === conversationId);
+        if (entry) setSeen((current) => markSeen(current, entry.id, entry.updatedAt));
+    }, [conversationId, list]);
+    const unread = useMemo(() => unreadIds(list, seen), [list, seen]);
     // Any conversation the address names becomes a tab, whether it was opened from the list, a link or the side panel.
     useEffect(() => {
         if (!tabsReady || !conversationId) return;
@@ -109,18 +132,29 @@ function ChatPage() {
 
     const open = (id: string) => {
         setFresh(false);
+        setDrawerOpen(false);
         setThread((value) => value + 1);
         void navigate({ to: '/chat', search: { c: id } });
     };
     const startNew = () => {
         rememberConversation(null);
         setFresh(true);
+        setDrawerOpen(false);
         setThread((value) => value + 1);
         void navigate({ to: '/chat', search: {} });
     };
     const back = () => {
         setFresh(false);
+        setDrawerOpen(false);
         void navigate({ to: '/chat', search: {} });
+    };
+    /** Alt+Down / Alt+Up: the next or previous conversation in the list order. */
+    const move = (delta: number) => {
+        const ids = sortConversations(list).map((entry) => entry.id);
+        if (!ids.length) return;
+        const at = conversationId ? ids.indexOf(conversationId) : -1;
+        const next = ids[(at + delta + ids.length) % ids.length];
+        if (next) open(next);
     };
     const close = (id: string) => {
         const { tabs, next } = closeTab(tabIds, id);
@@ -193,12 +227,15 @@ function ChatPage() {
 
     return (
         <div className="grid h-[calc(100dvh-5rem)] min-h-[28rem] overflow-hidden rounded-xl border bg-card md:h-[calc(100dvh-4rem)] md:grid-cols-[18rem_minmax(0,1fr)]">
-            <aside className={cn('min-h-0 flex-col border-r bg-muted/20', showThread ? 'hidden md:flex' : 'flex')}>
+            {drawerOpen ? <div className="fixed inset-0 z-30 bg-black/40 md:hidden" role="presentation" onClick={() => setDrawerOpen(false)} /> : null}
+            <aside className={cn('min-h-0 flex-col border-r bg-muted/20', showThread ? 'hidden md:flex' : 'flex', drawerOpen && 'fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] bg-card shadow-xl md:static md:w-auto md:max-w-none md:bg-muted/20 md:shadow-none')}>
                 <ConversationList
                     list={list}
                     loading={!ready || conversations.isLoading}
                     error={conversations.isError ? conversations.error.message : null}
                     activeId={conversationId}
+                    unread={unread}
+                    onMove={move}
                     onOpen={open}
                     onNew={startNew}
                     onDelete={(id) => remove.mutate({ conversationId: id })}
@@ -211,6 +248,7 @@ function ChatPage() {
             <section className={cn('min-h-0 min-w-0 flex-col', showThread ? 'flex' : 'hidden md:flex')}>
                 <ConversationTabs tabs={tabViews} activeId={conversationId} onOpen={open} onClose={close} onNew={startNew} />
                 <div className="flex items-center gap-1.5 border-b px-2 py-1.5 sm:gap-2 sm:px-3 sm:py-2">
+                    <Button size="icon" variant="ghost" className="shrink-0 md:hidden" onClick={() => setDrawerOpen(true)} aria-label="Open the conversations"><MenuIcon /></Button>
                     <Button size="icon" variant="ghost" className="shrink-0 md:hidden" onClick={back} aria-label="Back to the conversations"><ArrowLeftIcon /></Button>
                     <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium">{current ? conversationTitle(current.title) : 'New conversation'}</p>

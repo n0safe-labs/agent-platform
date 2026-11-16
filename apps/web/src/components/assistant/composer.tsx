@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpIcon, AtSignIcon, BriefcaseIcon, CheckIcon, ChevronsUpDownIcon, FolderGit2Icon, GitPullRequestIcon, MicIcon, SlashIcon, SquareIcon, XIcon } from 'lucide-react';
+import { ArrowUpIcon, AtSignIcon, BriefcaseIcon, CheckIcon, ChevronsUpDownIcon, FileIcon, FolderGit2Icon, GitPullRequestIcon, MicIcon, PaperclipIcon, SlashIcon, SquareIcon, XIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@n0safe-labs/ui/components/shadcn/popover';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { Spinner, toast } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
 import { applyMention, charCounter, detectMention, expandSlash, firstPlaceholder, matchPlaces, pullRequestRef, readDraft, sendBlock, shouldSend, slashCommand, slashMatches, writeDraft } from '@/lib/assistant';
+import { MAX_ATTACHMENT_CHARS, attachmentContext, formatBytes, toAttachment, validateAttachment, type Attachment } from '@/lib/assistant-attachments';
 import { detectJobMention, jobMentionInsert, matchJobs } from '@/lib/job-mentions';
 import { cn } from '@/lib/utils';
 import { useDictation } from './use-dictation';
@@ -117,7 +118,8 @@ export interface ComposerProps {
     setDraft: (value: string) => void;
     inputRef: RefObject<HTMLTextAreaElement | null>;
     fill: (text: string) => void;
-    onSubmit: (text: string) => void;
+    /** The message and, when files are attached, the text they became. */
+    onSubmit: (text: string, attachmentContext?: string) => void;
     ready: boolean;
     busy: boolean;
     sending: boolean;
@@ -196,6 +198,8 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
     const block = sendBlock({ ready, busy, sending, length: draft.length });
     const canSend = !block && draft.trim().length > 0;
     const [dragging, setDragging] = useState(false);
+    const [attachments, setAttachments] = useState<Attachment[]>([]);
+    const fileInput = useRef<HTMLInputElement>(null);
 
     /** Put text where the caret is (or replace the selection), then leave the caret after it. */
     const insertAtCaret = (text: string) => {
@@ -216,27 +220,38 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
     // Dictation adds what the browser heard where the caret is; browsers without the Web Speech API never show the button.
     const dictation = useDictation((text) => insertAtCaret(`${text} `));
 
-    /** Text files become fenced code blocks; selected text is inserted as it is. Binary files never leave the browser. */
-    const readDropped = async (files: FileList) => {
-        const parts: string[] = [];
+    /**
+     * Attach files as chips: text and markdown are read in the browser (bounded), images are remembered by name and size.
+     * Selected text is still inserted as it is; binary files never leave the browser.
+     */
+    const addFiles = async (files: FileList | File[]) => {
+        const next = [...attachments];
         for (const file of Array.from(files)) {
-            const textLike = file.type.startsWith('text/') || /\.(md|txt|ts|tsx|js|jsx|json|css|scss|html|htm|yml|yaml|py|sh|sql|go|rs|java|rb|php|xml|svg|diff)$/i.test(file.name);
-            if (!textLike) {
-                toast.error(`${file.name} is not a text file`);
+            const check = validateAttachment(file, next.length);
+            if (!check.ok) {
+                toast.error(check.reason);
                 continue;
             }
-            if (file.size > 400_000) {
-                toast.error(`${file.name} is too large (400 KB maximum)`);
-                continue;
+            let text: string | null = null;
+            if (check.kind === 'text') {
+                try {
+                    text = await file.text();
+                } catch {
+                    toast.error(`${file.name} could not be read`);
+                    continue;
+                }
             }
-            const text = await file.text();
-            const lang = file.name.split('.').pop()?.toLowerCase() || '';
-            const clipped = text.length > 40_000 ? `${text.slice(0, 40_000)}\n…` : text;
-            if (text.length > 40_000) toast.info(`${file.name} was shortened to 40,000 characters`);
-            parts.push(`File: ${file.name}\n\n\`\`\`${lang}\n${clipped}\n\`\`\``);
+            if (text !== null && text.length > MAX_ATTACHMENT_CHARS) toast.info(`${file.name} was shortened to ${MAX_ATTACHMENT_CHARS.toLocaleString('en')} characters`);
+            next.push(toAttachment({ name: file.name, type: file.type, size: file.size }, text));
         }
-        if (parts.length) insertAtCaret(`${draft.trim() ? '\n\n' : ''}${parts.join('\n\n')}`);
+        setAttachments(next);
     };
+
+    const readDropped = async (files: FileList) => {
+        await addFiles(files);
+    };
+
+    const removeAttachment = (name: string) => setAttachments((current) => current.filter((file) => file.name !== name));
 
     useEffect(() => setActive(0), [draft, caret]);
     useEffect(() => {
@@ -253,7 +268,8 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
 
     const send = () => {
         if (!canSend) return;
-        onSubmit(slashCommand(draft) ? expandSlash(draft) : draft);
+        onSubmit(slashCommand(draft) ? expandSlash(draft) : draft, attachmentContext(attachments) || undefined);
+        setAttachments([]);
     };
 
     const pick = (index: number) => {
@@ -277,6 +293,20 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
 
     return (
         <div className="grid gap-2">
+            {attachments.length ? (
+                <ul className="flex flex-wrap gap-1.5" aria-label="Attached files">
+                    {attachments.map((file) => (
+                        <li key={`${file.name}:${file.size}`} className="inline-flex max-w-full items-center gap-1.5 rounded-full border bg-muted/40 py-0.5 pr-1 pl-2 text-xs">
+                            <FileIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <span className="max-w-52 truncate" title={file.name}>{file.name}</span>
+                            <span className="shrink-0 text-[11px] text-muted-foreground">{formatBytes(file.size)}</span>
+                            <Button type="button" size="icon-xs" variant="ghost" className="size-5 rounded-full" aria-label={`Remove ${file.name}`} onClick={() => removeAttachment(file.name)}>
+                                <XIcon />
+                            </Button>
+                        </li>
+                    ))}
+                </ul>
+            ) : null}
             <div className="flex flex-wrap items-center gap-2">
                 {fixedScope ? (
                     <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground" title="This conversation is about this project">
@@ -320,7 +350,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                 }}
             >
                 <span className={cn('pointer-events-none absolute inset-0 z-20 place-items-center rounded-2xl border-2 border-dashed border-info bg-background/90 p-4 text-center text-sm font-medium text-info', dragging ? 'grid' : 'hidden')} aria-hidden={!dragging}>
-                    Drop text files or selected text to add them to your message
+                    Drop text, markdown or image files to attach them to your message
                 </span>
                 {menu ? (
                     <ul id={menuId} role="listbox" aria-label="Quick commands" className="absolute right-0 bottom-full left-0 z-10 mb-2 overflow-hidden rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg">
@@ -432,6 +462,31 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                     }}
                 />
                 <div className="flex items-center gap-2 px-2.5 pb-2">
+                    <input
+                        ref={fileInput}
+                        type="file"
+                        multiple
+                        accept=".md,.markdown,.txt,.ts,.tsx,.js,.jsx,.json,.css,.html,.yml,.yaml,.py,.sh,.sql,.go,.rs,.java,.rb,.php,.xml,.svg,.diff,.csv,text/*,image/*"
+                        className="hidden"
+                        aria-hidden="true"
+                        tabIndex={-1}
+                        onChange={(event) => {
+                            if (event.target.files) void addFiles(event.target.files);
+                            event.target.value = '';
+                        }}
+                    />
+                    <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        className="size-6 shrink-0"
+                        aria-label="Attach text, markdown or image files"
+                        title="Attach text, markdown or image files"
+                        disabled={!ready}
+                        onClick={() => fileInput.current?.click()}
+                    >
+                        <PaperclipIcon aria-hidden="true" />
+                    </Button>
                     <div className="flex shrink-0 items-center gap-0.5" aria-label="Insert a symbol">
                         {(['/', '@', '#', '!'] as const).map((symbol) => (
                             <Button
@@ -450,7 +505,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                         ))}
                     </div>
                     <p className={cn('min-w-0 flex-1 truncate text-xs', block && ready ? 'text-warning' : 'text-muted-foreground')} id={`${menuId}-help`} aria-live="polite">
-                        {block && ready ? block : <><kbd className="font-sans">/</kbd> commands · <kbd className="font-sans">@</kbd> project · <kbd className="font-sans">#</kbd> pull request · <kbd className="font-sans">!</kbd> job · Enter to send<span className="hidden sm:inline"> · Shift+Enter for a new line</span><span className="hidden lg:inline"> · drop a text file</span>{model ? <span className="hidden xl:inline"> · {model}</span> : null}</>}
+                        {block && ready ? block : <><kbd className="font-sans">/</kbd> commands · <kbd className="font-sans">@</kbd> project · <kbd className="font-sans">#</kbd> pull request · <kbd className="font-sans">!</kbd> job · Enter to send<span className="hidden sm:inline"> · Shift+Enter for a new line</span><span className="hidden lg:inline"> · drop files</span>{model ? <span className="hidden xl:inline"> · {model}</span> : null}</>}
                     </p>
                     {dictation.supported ? (
                         <Button

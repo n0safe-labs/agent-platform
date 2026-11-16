@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertCircleIcon, CheckIcon, ChevronRightIcon, Loader2Icon, SquareIcon, WrenchIcon, XIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
-import { argRows, runningMs, stepDuration, stepsSummary, type StepView } from '@/lib/assistant';
+import { argRows, argsPreview, coalesceSteps, runningMs, stepDuration, stepsSummary, type StepView } from '@/lib/assistant';
 import { cn } from '@/lib/utils';
 import { ToolCard, type ProjectItem } from './cards';
 import type { AssistantMessage } from './cards/types';
@@ -26,15 +26,27 @@ function StatusIcon({ status }: { status: Step['status'] }) {
     return <CheckIcon className="size-3.5 text-success" aria-label="Done" />;
 }
 
-function StepRow({ step, now }: { step: Step; now: number }) {
+/** One tool call: what ran, with what arguments, how long and how it ended; click to see the arguments and the result. */
+function StepRow({ step, now, count }: { step: Step; now: number; count: number }) {
     const [open, setOpen] = useState(false);
     const rows = argRows(step.args);
-    const detail = rows.length > 0 || Boolean(step.error);
+    const preview = argsPreview(step.args);
+    const detail = rows.length > 0 || Boolean(step.error) || Boolean(step.result);
     const took = step.status === 'running' ? stepDuration(runningMs(step.startedAt, now)) : stepDuration(step.ms);
     const head = (
         <>
             <span className="grid size-5 shrink-0 place-items-center"><StatusIcon status={step.status} /></span>
-            <span className={cn('min-w-0 flex-1 truncate text-left', step.status === 'error' && 'text-destructive')}>{step.label}</span>
+            <span className="min-w-0 flex-1 text-left">
+                <span className="flex min-w-0 items-center gap-1.5">
+                    <span className={cn('truncate font-medium', step.status === 'error' && 'text-destructive')}>{step.label}</span>
+                    {count > 1 ? <span className="shrink-0 rounded bg-muted px-1 text-[10px] text-muted-foreground tabular-nums">×{count}</span> : null}
+                </span>
+                <span className="flex min-w-0 items-center gap-2 text-[11px] text-muted-foreground">
+                    {step.name ? <code className="shrink-0 font-mono text-[10px] opacity-80">{step.name}</code> : null}
+                    {preview ? <span className="truncate font-mono text-[10px]">{preview}</span> : null}
+                </span>
+                {step.status !== 'running' && step.summary ? <span className="mt-0.5 block truncate text-[11px] text-muted-foreground/90">{step.summary}</span> : null}
+            </span>
             {took ? <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">{took}</span> : null}
             {detail ? <ChevronRightIcon className={cn('size-3.5 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none', open && 'rotate-90')} aria-hidden="true" /> : <span className="size-3.5 shrink-0" />}
         </>
@@ -42,14 +54,14 @@ function StepRow({ step, now }: { step: Step; now: number }) {
     return (
         <li className="text-[13px]">
             {detail ? (
-                <button type="button" className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+                <button type="button" className="flex w-full items-start gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
                     {head}
                 </button>
             ) : (
-                <div className="flex w-full items-center gap-2 px-1.5 py-1">{head}</div>
+                <div className="flex w-full items-start gap-2 px-1.5 py-1">{head}</div>
             )}
             {open ? (
-                <div className="mt-1 mb-1.5 ml-7 grid gap-2 rounded-lg border bg-muted/30 p-2.5 text-xs">
+                <div className="mt-1 mb-1.5 ml-7 grid gap-2.5 rounded-lg border bg-muted/30 p-2.5 text-xs">
                     {rows.length ? (
                         <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1">
                             {rows.map((row) => (
@@ -59,6 +71,12 @@ function StepRow({ step, now }: { step: Step; now: number }) {
                                 </div>
                             ))}
                         </dl>
+                    ) : null}
+                    {step.result && step.status !== 'running' ? (
+                        <div>
+                            <p className="mb-1 text-muted-foreground">Result</p>
+                            <pre className="max-h-56 overflow-auto rounded-md bg-background/70 p-2 font-mono text-[11px] break-words whitespace-pre-wrap">{step.result}</pre>
+                        </div>
                     ) : null}
                     {step.error ? (
                         <p className="flex items-start gap-1.5 text-destructive"><AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" /><span className="min-w-0 break-words">{step.error}</span></p>
@@ -71,7 +89,8 @@ function StepRow({ step, now }: { step: Step; now: number }) {
 
 /**
  * The tool calls of one turn. While the assistant works it is a "Working" card with a row per step; once the reply arrives it
- * folds into "Used N tools" (click to expand). Result cards stay visible either way, under the step that produced them.
+ * folds into "Used N tools" (click to expand). Repeated identical calls in a row collapse into one row with a count. Result
+ * cards stay visible either way, under the step that produced them.
  */
 export function StepsGroup({ steps, live, onStop, stopping, onUseProject, compact }: { steps: Step[]; live: boolean; onStop?: (() => void) | undefined; stopping?: boolean | undefined; onUseProject?: ((item: ProjectItem) => void) | undefined; compact?: boolean | undefined }) {
     const [choice, setChoice] = useState<boolean | null>(null);
@@ -79,6 +98,7 @@ export function StepsGroup({ steps, live, onStop, stopping, onUseProject, compac
     const running = steps.some((step) => step.status === 'running');
     const now = useNow(live || running);
     const cards = steps.filter((step) => step.card);
+    const rows = coalesceSteps(steps);
 
     return (
         <div className="grid gap-2.5">
@@ -97,8 +117,8 @@ export function StepsGroup({ steps, live, onStop, stopping, onUseProject, compac
                 </div>
                 {open ? (
                     <ul className="grid gap-0.5 border-t px-1.5 py-1.5">
-                        {steps.map((step) => (
-                            <StepEntry key={step.id} step={step} now={now} onUseProject={onUseProject} />
+                        {rows.map((row) => (
+                            <StepEntry key={row.key} step={row.step} count={row.count} now={now} onUseProject={onUseProject} />
                         ))}
                         {live && !steps.length ? <li className="px-1.5 py-1 text-[13px] text-muted-foreground">Getting started…</li> : null}
                     </ul>
@@ -113,10 +133,10 @@ export function StepsGroup({ steps, live, onStop, stopping, onUseProject, compac
     );
 }
 
-function StepEntry({ step, now, onUseProject }: { step: Step; now: number; onUseProject?: ((item: ProjectItem) => void) | undefined }) {
+function StepEntry({ step, count, now, onUseProject }: { step: Step; count: number; now: number; onUseProject?: ((item: ProjectItem) => void) | undefined }) {
     return (
         <>
-            <StepRow step={step} now={now} />
+            <StepRow step={step} count={count} now={now} />
             {step.card ? <li className="mt-0.5 mb-2 ml-1.5"><ToolCard card={step.card} onUseProject={onUseProject} messageId={step.id} /></li> : null}
         </>
     );

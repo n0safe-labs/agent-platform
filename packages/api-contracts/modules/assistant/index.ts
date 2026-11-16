@@ -184,6 +184,10 @@ export const assistantContract = oc.tag('Assistant').prefix('/assistant').router
                 text: z.string().trim().min(1).max(8000),
                 /** Start the conversation about this project (`<platform>:<project>`). */
                 scope: z.string().max(300).optional(),
+                /** A provider/model/harness picked for this conversation; the server falls back to its own when it cannot honour them. */
+                provider: z.string().trim().max(120).optional(),
+                model: z.string().trim().max(200).optional(),
+                harness: z.string().trim().max(200).optional(),
             }),
         )
         .output(z.object({ conversation: assistantConversationSchema, messages: z.array(assistantMessageSchema) })),

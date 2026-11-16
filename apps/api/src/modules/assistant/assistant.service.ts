@@ -154,15 +154,18 @@ export class AssistantService implements OnModuleInit {
         return status;
     }
 
-    private async pick(): Promise<AssistantStatus> {
+    private async pick(preferred?: { provider?: string | undefined; model?: string | undefined }): Promise<AssistantStatus> {
         // The Settings page (or the environment) says which provider and model; empty means automatic.
         const wanted = ((await this.settings.getValue<string>('assistant.provider').catch(() => '')) || '').trim();
         const wantedModel = ((await this.settings.getValue<string>('assistant.model').catch(() => '')) || '').trim();
+        const preferredId = (preferred?.provider ?? '').trim();
+        const preferredModel = (preferred?.model ?? '').trim();
         const notes: string[] = [];
-        const ids = wanted ? [wanted] : this.registry.list('agent-provider').map((entry) => entry.plugin.manifest.id);
+        const ids = [...new Set([preferredId, wanted, ...this.registry.list('agent-provider').map((entry) => entry.plugin.manifest.id)].filter(Boolean))];
         for (const id of ids) {
             try {
-                if (!wanted && !(await this.registry.isEnabled(id))) continue;
+                const forced = id === preferredId || id === wanted;
+                if (!forced && !(await this.registry.isEnabled(id))) continue;
                 const { plugin, ctx } = await this.registry.agentProvider(id);
                 const pid = plugin.manifest.id;
                 if (!plugin.chat) {
@@ -175,7 +178,7 @@ export class AssistantService implements OnModuleInit {
                     continue;
                 }
                 const configured = ctx.config.defaultModel;
-                const model = wantedModel || (typeof configured === 'string' ? configured : '');
+                const model = (id === preferredId ? preferredModel : '') || (id === wanted ? wantedModel : '') || (typeof configured === 'string' ? configured : '');
                 if (!model) {
                     notes.push(`${plugin.manifest.name}: no model chosen. Choose a model in Settings → Assistant, or set a default model on the provider`);
                     continue;
@@ -262,22 +265,23 @@ export class AssistantService implements OnModuleInit {
      * Stores the person's message and returns at once; the assistant works in the background (see `run`). The work starts from
      * inside this call so the request's principal stays available to the tools; the actor label is also passed explicitly.
      */
-    async send(input: { conversationId?: string; text: string; scope?: string }): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
-        const { actor, role, status } = await this.begin();
+    async send(input: { conversationId?: string; text: string; scope?: string; provider?: string; model?: string; harness?: string }): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
+        const { actor, role, status } = await this.begin({ provider: input.provider, model: input.model });
         const existing = input.conversationId ? await this.owned(input.conversationId) : null;
         if (existing) this.assertIdle(existing.id);
         const conversation = existing ?? (await this.repository.createConversation({ owner: actor, title: placeholderTitle(input.text), scope: input.scope?.trim() || null }));
         const [userRow] = await this.repository.addMessages(conversation.id, [{ role: 'user', content: input.text }]);
-        this.launch(conversation, actor, role, status);
+        this.launch(conversation, actor, role, status, input.harness);
         const fresh = (await this.repository.findOwned(conversation.id, actor)) ?? conversation;
         return { conversation: conversationView(fresh, await this.repository.countVisible(conversation.id), true), messages: [messageView(userRow!)] };
     }
 
-    private async begin(): Promise<{ actor: string; role: 'admin' | 'viewer'; status: AssistantStatus & { provider: string } }> {
+    private async begin(preferred?: { provider?: string | undefined; model?: string | undefined }): Promise<{ actor: string; role: 'admin' | 'viewer'; status: AssistantStatus & { provider: string } }> {
         const principal = currentPrincipal();
         const actor = actorLabel(principal);
         const role = principal?.role === 'admin' ? 'admin' : 'viewer';
-        const status = await this.status();
+        // A provider picked for the conversation is tried first; the settings remain the fallback, so sending never breaks.
+        const status = preferred?.provider ? await this.pick(preferred) : await this.status();
         if (!status.ready || !status.provider) throw new ServiceUnavailableException(status.reason ?? 'The assistant is not available');
         return { actor, role, status: { ...status, provider: status.provider } };
     }
@@ -286,9 +290,9 @@ export class AssistantService implements OnModuleInit {
         if (this.runs.has(conversationId)) throw new ConflictException('The assistant is still working on the previous message of this conversation. Wait for it to finish, or stop it.');
     }
 
-    private launch(conversation: AgentAssistantConversationRow, actor: string, role: 'admin' | 'viewer', status: AssistantStatus & { provider: string }): void {
+    private launch(conversation: AgentAssistantConversationRow, actor: string, role: 'admin' | 'viewer', status: AssistantStatus & { provider: string }, harness?: string): void {
         const controller = new AbortController();
-        const done = this.run({ conversation, actor, role, provider: status.provider, model: status.model, controller });
+        const done = this.run({ conversation, actor, role, provider: status.provider, model: status.model, harness: harness?.trim() || null, controller });
         this.runs.set(conversation.id, { controller, done });
         void done.finally(() => this.runs.delete(conversation.id));
     }
@@ -437,7 +441,7 @@ export class AssistantService implements OnModuleInit {
     }
 
     /** The background work of one message. It never throws: whatever goes wrong becomes an assistant message. */
-    private async run(input: { conversation: AgentAssistantConversationRow; actor: string; role: 'admin' | 'viewer'; provider: string; model: string | null; controller: AbortController }): Promise<void> {
+    private async run(input: { conversation: AgentAssistantConversationRow; actor: string; role: 'admin' | 'viewer'; provider: string; model: string | null; harness: string | null; controller: AbortController }): Promise<void> {
         const { conversation, actor, role, controller } = input;
         const started = Date.now();
         const sink = {
@@ -456,7 +460,7 @@ export class AssistantService implements OnModuleInit {
             const result = await runAssistantLoop({
                 model,
                 tools: this.tools.forSend({ actor, role, scope: conversation.scope, conversationId: conversation.id }),
-                system: buildSystemPrompt({ role, today: new Date().toISOString().slice(0, 10), scope: conversation.scope }),
+                system: buildSystemPrompt({ role, today: new Date().toISOString().slice(0, 10), scope: conversation.scope, harness: input.harness }),
                 history,
                 describeError: toolError,
                 signal: controller.signal,

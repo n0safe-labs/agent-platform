@@ -33,7 +33,7 @@ export class AssistantController {
 
     @Implement(assistantContract.send)
     send() {
-        return implement(assistantContract.send).handler(async ({ input }) => await this.assistant.send({ conversationId: input.conversationId, text: input.text, scope: input.scope }));
+        return implement(assistantContract.send).handler(async ({ input }) => await this.assistant.send({ conversationId: input.conversationId, text: input.text, scope: input.scope, provider: input.provider, model: input.model, harness: input.harness }));
     }
 
     @Implement(assistantContract.stop)

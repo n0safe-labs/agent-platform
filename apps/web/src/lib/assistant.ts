@@ -176,6 +176,10 @@ export interface StepView<M extends MessageLike> {
     error: string | null;
     card: NonNullable<M['tool']>['card'] | null;
     startedAt: string;
+    /** The first line of what the tool returned, for the row (never a secret: tool results are already redacted). */
+    summary: string;
+    /** The whole result, clipped, for the expanded row. */
+    result: string;
 }
 
 /** One tool message as a step; messages from before tool calls carried data fall back to their tool name. */
@@ -192,6 +196,8 @@ export function stepOf<M extends MessageLike>(message: M): StepView<M> {
         error: tool?.error ?? null,
         card: tool?.card ?? null,
         startedAt: message.createdAt,
+        summary: resultSummary(message.content),
+        result: (message.content ?? '').slice(0, 4000),
     };
 }
 
@@ -246,6 +252,42 @@ export function stepDuration(ms: number | null | undefined): string {
 export function runningMs(startedAt: string, now: number): number | null {
     const start = new Date(startedAt).getTime();
     return Number.isNaN(start) ? null : Math.max(0, now - start);
+}
+
+/** The first non-empty line of a tool result, for the collapsed row. */
+export function resultSummary(content: string | null | undefined): string {
+    const line = (content ?? '').split('\n').map((entry) => entry.trim()).find(Boolean) ?? '';
+    return line.length > 160 ? `${line.slice(0, 160)}…` : line;
+}
+
+/** "query=deploy · limit=5": the arguments of a call on one line, the way a card header shows them. */
+export function argsPreview(args: Record<string, unknown>, max = 96): string {
+    const parts = argRows(args).map((row) => `${row.key.replace(/ /g, '_')}=${row.value.split('\n')[0] ?? ''}`);
+    const text = parts.join(' · ');
+    return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/** Steps that are the same call with the same arguments, in a row, shown once with how many times it ran. */
+export interface CoalescedStep<M extends MessageLike> {
+    key: string;
+    step: StepView<M>;
+    count: number;
+}
+
+export function coalesceSteps<M extends MessageLike>(steps: ReadonlyArray<StepView<M>>): Array<CoalescedStep<M>> {
+    const out: Array<CoalescedStep<M>> = [];
+    for (const step of steps) {
+        const key = `${step.name}:${JSON.stringify(step.args)}`;
+        const last = out[out.length - 1];
+        if (last && last.key === key) {
+            last.count += 1;
+            // The latest run is the state that matters; the row still says how many times it happened.
+            last.step = step;
+            continue;
+        }
+        out.push({ key, step, count: 1 });
+    }
+    return out;
 }
 
 /** The arguments of a call as tidy key/value rows; nested values are compact JSON, empty ones are left out. */

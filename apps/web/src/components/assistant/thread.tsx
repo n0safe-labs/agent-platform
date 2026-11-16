@@ -7,7 +7,7 @@ import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Notice } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
-import { MAX_MESSAGE, actionTargets, dayKey, dayLabel, findMessageIds, groupTurns, isRepositoryName, lastUserText, mergeMessages, messageUrl, nextFeedback, pollInterval, rememberConversation, scopeName, visibleSuggestions, withContext, withFeedback, type Feedback, type StepView } from '@/lib/assistant';
+import { MAX_MESSAGE, actionTargets, dayKey, dayLabel, findMessageIds, groupTurns, isRepositoryName, lastUserText, mergeMessages, messageUrl, nextFeedback, pollInterval, relatedJobs, rememberConversation, scopeName, visibleSuggestions, withContext, withFeedback, type Feedback, type StepView } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
 import { backgroundPrompt, collectBackgroundEvents, type BackgroundEvent } from '@/lib/background-events';
 import { stateMeta } from '@/lib/format';
@@ -18,11 +18,16 @@ import { projectUseText } from './cards/git-view-models';
 import type { AssistantMessage } from './cards/types';
 import { Composer, useDraft, type Place } from './composer';
 import { CapabilityTour, NotReadyPanel } from './empty';
+import { Citations } from './citations';
+import { ModelSelector } from './model-selector';
+import { NextActions } from './next-actions';
 import { ReplyActions, SuggestionChips } from './message-actions';
 import { AssistantTurn, UserMessage } from './messages';
 import { StepsGroup, Typing } from './steps';
 import { useStickToBottom } from './use-stick-bottom';
 import { useApplyResult, type ThreadResult } from './use-thread-cache';
+import { selectNextActions } from '@/lib/assistant-suggestions';
+import { readChoice, writeChoice, type ModelChoice } from '@/lib/assistant-model';
 
 type Step = StepView<AssistantMessage>;
 
@@ -97,6 +102,14 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
     const { isMember } = useAuth();
     const { draft, setDraft, input, fill } = useDraft(conversationId ?? 'new');
     const [scope, setScope] = useState('');
+    const [choice, setChoice] = useState<ModelChoice>(() => readChoice(conversationId ?? 'new'));
+    useEffect(() => {
+        setChoice(readChoice(conversationId ?? 'new'));
+    }, [conversationId]);
+    const pickModel = (next: ModelChoice) => {
+        setChoice(next);
+        writeChoice(conversationId ?? 'new', next);
+    };
     const [pending, setPending] = useState<string | null>(null);
     const [findOpen, setFindOpen] = useState(false);
     const [findQuery, setFindQuery] = useState('');
@@ -155,6 +168,8 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                 }));
                 void invalidateRouters(queryClient, 'assistant', 'agentJobs');
                 rememberConversation(data.conversation.id);
+                // A choice made before the first message sticks to the conversation the message created.
+                if (!conversationId && (choice.provider || choice.model || choice.harness)) writeChoice(data.conversation.id, choice);
                 setPending(null);
                 if (!conversationId) onConversationId(data.conversation.id);
             },
@@ -204,15 +219,19 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
     const idle = !busy && !send.isPending && !regenerate.isPending && !edit.isPending;
     const rate = (message: { id: string; feedback: Feedback | null }, clicked: Feedback) => feedback.mutate({ messageId: message.id, value: nextFeedback(message.feedback, clicked) });
 
-    const submit = (raw: string) => {
-        const text = raw.trim().slice(0, MAX_MESSAGE);
+    const submit = (raw: string, attachmentText?: string) => {
+        const text = raw.trim();
         if (!text || send.isPending || busy) return;
+        const withFiles = `${text}${attachmentText ?? ''}`.slice(0, MAX_MESSAGE);
         lastText.current = text;
         setDraft('');
         setPending(text);
         send.mutate({
-            text: withContext(text, context, !conversationId).slice(0, MAX_MESSAGE),
+            text: withContext(withFiles, context, !conversationId).slice(0, MAX_MESSAGE),
             ...(conversationId ? { conversationId } : scope ? { scope } : {}),
+            ...(choice.provider ? { provider: choice.provider } : {}),
+            ...(choice.model ? { model: choice.model } : {}),
+            ...(choice.harness ? { harness: choice.harness } : {}),
         });
     };
 
@@ -409,6 +428,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                             const reply = turn.message;
                             const isLastReply = reply.id === lastReplyId;
                             const chips = visibleSuggestions(reply.suggestions, { busy: !idle || Boolean(pending), latest: trailing });
+                            const nextActions = selectNextActions({ content: reply.content, repository: conversationScope, jobs: relatedJobs(turn.steps.map((step) => step.message)) });
                             return (
                                 <Fragment key={reply.id}>
                                     {dayBreak}
@@ -434,7 +454,13 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                                                     branching={branch.isPending}
                                                 />
                                             }
-                                            after={<SuggestionChips items={chips} onPick={submit} />}
+                                            after={
+                                                <>
+                                                    <Citations steps={turn.steps} />
+                                                    <SuggestionChips items={chips} onPick={submit} />
+                                                    {trailing && idle && !pending ? <NextActions actions={nextActions} onPrompt={submit} /> : null}
+                                                </>
+                                            }
                                             before={turn.steps.length ? <StepsGroup steps={settle(turn.steps)} live={false} onUseProject={useProject} compact={compact} /> : null}
                                         />
                                     </div>
@@ -463,6 +489,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                         </Notice>
                     ) : null}
                     {regenerate.isError ? <Notice tone="err" title="Could not answer again">{regenerate.error.message}</Notice> : null}
+                    <ModelSelector storageKey={conversationId ?? 'new'} choice={choice} onChange={pickModel} effective={status.data ? { provider: status.data.provider, model: status.data.model } : null} />
                     <Composer
                         draft={draft}
                         setDraft={setDraft}

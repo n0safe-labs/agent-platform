@@ -138,6 +138,8 @@ export interface SystemPromptInput {
     today: string;
     /** `<platform>:<project>` the conversation is about. */
     scope?: string | null;
+    /** A harness the person picked for this conversation's jobs. */
+    harness?: string | null;
     canWrite?: boolean;
 }
 
@@ -157,6 +159,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
         `The person's role: ${admin ? 'administrator (may also register environments, save memories, cancel and retry jobs, message agents and see the details of the inbox)' : 'member (cannot register environments, save memories, cancel or retry jobs; sees only counts of what waits in the inbox)'}.`,
         `Today is ${input.today}.`,
         ...(input.scope ? [`This conversation is about the project ${input.scope}.`] : []),
+        ...(input.harness ? [`The person picked the harness ${input.harness} for jobs started here; say so if a job ends up on another one.`] : []),
         '',
         'Tools:',
         '- Projects and repositories: find_projects. Pull requests and code: list_pull_requests, get_pull_request, list_commits, list_releases, list_branches, get_checks (they take a repository as `owner/name`, `owner/name#103`, a pull request link or a loose name, and resolve it like find_projects).',

@@ -5,6 +5,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { ConfirmDialog, Notice } from '@/components/app/kit';
 import { conversationTitle, filterConversations, groupConversations, highlightTerms, scopeName } from '@/lib/assistant';
+import { sortConversations } from '@/lib/assistant-conversations';
 import { relativeTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { AssistantConversation } from './cards/types';
@@ -20,12 +21,18 @@ export interface ConversationListProps {
     onRename: (id: string, title: string) => void;
     onPin: (id: string, pinned: boolean) => void;
     onExport: (id: string) => void;
+    /** Conversations with something new since they were last read. */
+    unread?: ReadonlySet<string> | undefined;
+    /** Move to the next (1) or previous (-1) conversation from the keyboard. */
+    onMove?: ((delta: number) => void) | undefined;
 }
 
 interface RowProps {
     entry: AssistantConversation;
     active: boolean;
     editing: boolean;
+    /** Something new since it was last read. */
+    unread: boolean;
     /** What the person searched, so the match shows in the title. */
     query: string;
     onOpen: () => void;
@@ -69,7 +76,7 @@ function RenameInput({ initial, onSave, onCancel }: { initial: string; onSave: (
     );
 }
 
-function Row({ entry, active, editing, query, onOpen, onStartRename, onStopRename, onRename, onPin, onExport, onDelete }: RowProps) {
+function Row({ entry, active, editing, unread, query, onOpen, onStartRename, onStopRename, onRename, onPin, onExport, onDelete }: RowProps) {
     const project = scopeName(entry.scope);
     const title = conversationTitle(entry.title);
     const meta = (
@@ -79,8 +86,8 @@ function Row({ entry, active, editing, query, onOpen, onStartRename, onStopRenam
         </span>
     );
     const dot = (
-        <span className="mt-1.5 grid size-2 shrink-0 place-items-center" aria-hidden={!entry.busy}>
-            {entry.busy ? <span className="size-2 animate-pulse rounded-full bg-info motion-reduce:animate-none" role="img" aria-label="Working" /> : null}
+        <span className="mt-1.5 grid size-2 shrink-0 place-items-center">
+            {entry.busy ? <span className="size-2 animate-pulse rounded-full bg-info motion-reduce:animate-none" role="img" aria-label="Working" /> : unread ? <span className="size-2 rounded-full bg-primary" role="img" aria-label="Unread" /> : null}
         </span>
     );
     return (
@@ -136,13 +143,19 @@ function Row({ entry, active, editing, query, onOpen, onStartRename, onStopRenam
 }
 
 /** Conversations with a Pinned group, search, rename in place, pin, export, a busy dot per working one, and delete with confirmation. */
-export function ConversationList({ list, loading, error, activeId, onOpen, onNew, onDelete, onRename, onPin, onExport }: ConversationListProps) {
+export function ConversationList({ list, loading, error, activeId, onOpen, onNew, onDelete, onRename, onPin, onExport, unread, onMove }: ConversationListProps) {
     const [query, setQuery] = useState('');
     const [renaming, setRenaming] = useState<string | null>(null);
     const search = useRef<HTMLInputElement>(null);
-    // The chat's own shortcuts: find a conversation, or start another, without leaving the keyboard.
+    // The chat's own shortcuts: find a conversation, start another, or step through the list, without leaving the keyboard.
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
+            if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+                if (!onMove) return;
+                event.preventDefault();
+                onMove(event.key === 'ArrowDown' ? 1 : -1);
+                return;
+            }
             if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
             if (event.key.toLowerCase() === 'k' && !event.shiftKey) {
                 event.preventDefault();
@@ -155,8 +168,8 @@ export function ConversationList({ list, loading, error, activeId, onOpen, onNew
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-    }, [onNew]);
-    const shown = filterConversations(list, query);
+    }, [onNew, onMove]);
+    const shown = sortConversations(filterConversations(list, query));
     const { pinned, others } = groupConversations(shown);
     const working = list.filter((entry) => entry.busy).length;
     const row = (entry: AssistantConversation) => (
@@ -165,6 +178,7 @@ export function ConversationList({ list, loading, error, activeId, onOpen, onNew
             entry={entry}
             active={entry.id === activeId}
             editing={renaming === entry.id}
+            unread={Boolean(unread?.has(entry.id))}
             query={query}
             onOpen={() => onOpen(entry.id)}
             onStartRename={() => setRenaming(entry.id)}
