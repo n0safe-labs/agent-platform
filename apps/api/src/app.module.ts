@@ -36,6 +36,7 @@ import { ActionsModule } from './modules/actions/actions.module';
 import { AutomationsModule } from './modules/automations/automations.module';
 import { RetentionModule } from './modules/retention/retention.module';
 import { PlatformExportModule } from './modules/platform-export/platform-export.module';
+import { PlatformIntegrationsModule } from './plugins/plugins.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { RunbooksModule } from './modules/runbooks/runbooks.module';
@@ -78,6 +79,7 @@ import { HealthController } from './modules/health/health.controller';
         AutomationsModule,
         RetentionModule,
         PlatformExportModule,
+        PlatformIntegrationsModule,
         AuditModule,
         NotificationsModule,
         RunbooksModule,
