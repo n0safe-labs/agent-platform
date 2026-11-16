@@ -95,6 +95,16 @@ export class AssistantRepository {
             .limit(200);
     }
 
+    /** The sub-agent jobs of one conversation, newest first (the target marker tells them apart from background jobs). */
+    async assistantAgents(conversationId: string): Promise<Array<typeof agentJobs.$inferSelect>> {
+        return await this.db
+            .select()
+            .from(agentJobs)
+            .where(and(eq(agentJobs.originConversationId, conversationId), sql`${agentJobs.target}->>'assistantSubAgent' = 'true'`))
+            .orderBy(desc(agentJobs.createdAt))
+            .limit(100);
+    }
+
     /** The person's own messages (and the assistant's words) containing every word of the query, newest first. */
     async searchOwned(owner: string, query: string, limit: number): Promise<Array<{
         conversationId: string;

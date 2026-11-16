@@ -4,6 +4,7 @@ import { SettingsModule } from '@/modules/settings/settings.module';
 import { InsightsModule } from '@/modules/insights/insights.module';
 import { KnowledgeModule } from '@/modules/knowledge/knowledge.module';
 import { PlaybooksModule } from '@/modules/playbooks/playbooks.module';
+import { AssistantAgentsService } from './assistant-agents.service';
 import { AssistantToolsService } from './assistant-tools';
 import { AssistantController } from './assistant.controller';
 import { AssistantRepository } from './assistant.repository';
@@ -16,6 +17,6 @@ import { AssistantService } from './assistant.service';
 @Module({
     imports: [AgentJobsModule, PlaybooksModule, InsightsModule, KnowledgeModule, SettingsModule],
     controllers: [AssistantController],
-    providers: [AssistantRepository, AssistantToolsService, AssistantService],
+    providers: [AssistantRepository, AssistantAgentsService, AssistantToolsService, AssistantService],
 })
 export class AssistantModule {}

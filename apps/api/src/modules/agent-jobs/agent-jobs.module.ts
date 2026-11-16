@@ -175,6 +175,6 @@ import { CostBreakerWatcherService } from './telemetry/cost-breaker-watcher.serv
         CostBreakerService,
         CostBreakerWatcherService,
     ],
-    exports: [AgentJobsService, AgentJobsRepository, ReviewsService, EnvironmentsService, CapabilitiesService, SharedMemoryService, OrchestratorService, ActivityService],
+    exports: [AgentJobsService, AgentJobsRepository, ReviewsService, EnvironmentsService, CapabilitiesService, SharedMemoryService, OrchestratorService, ActivityService, AgentJobControlService],
 })
 export class AgentJobsModule {}

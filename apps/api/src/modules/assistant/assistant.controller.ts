@@ -1,6 +1,8 @@
 import { Controller } from '@nestjs/common';
 import { Implement, implement } from '@orpc/nest';
 import { assistantContract } from '@agent-platform/api-contracts';
+import { actorLabel } from '@/core/auth/principal';
+import { AssistantAgentsService } from './assistant-agents.service';
 import { AssistantService } from './assistant.service';
 
 /**
@@ -9,7 +11,10 @@ import { AssistantService } from './assistant.service';
  */
 @Controller()
 export class AssistantController {
-    constructor(private readonly assistant: AssistantService) {}
+    constructor(
+        private readonly assistant: AssistantService,
+        private readonly agents: AssistantAgentsService,
+    ) {}
 
     @Implement(assistantContract.status)
     status() {
@@ -79,6 +84,33 @@ export class AssistantController {
     @Implement(assistantContract.decide)
     decide() {
         return implement(assistantContract.decide).handler(async ({ input }) => await this.assistant.decide(input.messageId, input.decision));
+    }
+
+    @Implement(assistantContract.agents)
+    agentsList() {
+        return implement(assistantContract.agents).handler(async ({ input }) => ({ agents: await this.agents.list(input.conversationId, actorLabel()) }));
+    }
+
+    @Implement(assistantContract.startAgent)
+    startAgent() {
+        return implement(assistantContract.startAgent).handler(async ({ input }) => ({
+            agent: await this.agents.start(input.conversationId, actorLabel(), { instruction: input.instruction, title: input.title, project: input.project, repository: input.repository }),
+        }));
+    }
+
+    @Implement(assistantContract.messageAgent)
+    messageAgent() {
+        return implement(assistantContract.messageAgent).handler(async ({ input }) => ({ agent: await this.agents.message(input.conversationId, input.jobId, input.text, actorLabel()) }));
+    }
+
+    @Implement(assistantContract.answerAgent)
+    answerAgent() {
+        return implement(assistantContract.answerAgent).handler(async ({ input }) => ({ agent: await this.agents.answer(input.conversationId, input.jobId, input.answer, actorLabel()) }));
+    }
+
+    @Implement(assistantContract.stopAgent)
+    stopAgent() {
+        return implement(assistantContract.stopAgent).handler(async ({ input }) => ({ ok: await this.agents.stop(input.conversationId, input.jobId, input.reason, actorLabel()) }));
     }
 
     @Implement(assistantContract.createJobDraft)

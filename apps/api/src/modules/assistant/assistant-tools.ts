@@ -33,6 +33,7 @@ import {
     type InboxItem,
 } from './assistant-cards';
 import { AssistantRepository } from './assistant.repository';
+import { AssistantAgentsService, type AssistantAgentView } from './assistant-agents.service';
 import { jobAction, type AssistantAction, type LoopTools, type ToolOutcome } from './assistant-loop';
 import {
     describeEnvironment,
@@ -295,6 +296,40 @@ const NEW_DEFINITIONS: ChatTool[] = [
             required: ['repository', 'title', 'prompt', 'harness'],
         },
     },
+    {
+        name: 'start_agent',
+        description: 'Start a sub-agent that works inside this chat: multi-step exploration of the code, a broad question, or a back-and-forth the person watches and can steer. Use it only when you cannot answer directly with your own tools. Background work is start_investigation instead (the person does not wait for it).',
+        parameters: {
+            type: 'object',
+            properties: {
+                instruction: { type: 'string', description: 'What to find out, in the person\'s words. Ask for a direct answer; the agent only asks a question when it is blocked.' },
+                title: { type: 'string', description: 'Short title for the chat card.' },
+                project: projectProp,
+                repository: repositoryProp,
+            },
+            required: ['instruction'],
+        },
+    },
+    {
+        name: 'list_agents',
+        description: 'The sub-agents of this conversation, newest first: state, what each did last, the question it is blocked on and its answer summary.',
+        parameters: { type: 'object', properties: {} },
+    },
+    {
+        name: 'message_agent',
+        description: 'Send another instruction to a running sub-agent of this conversation. Use it to steer an agent the person is watching.',
+        parameters: { type: 'object', properties: { jobId: { type: 'string', description: 'The sub-agent job id from start_agent or list_agents.' }, text: { type: 'string' } }, required: ['jobId', 'text'] },
+    },
+    {
+        name: 'answer_agent',
+        description: 'Answer the question a sub-agent of this conversation is blocked on (only when it is waiting for input). Relay its question to the person, then pass their answer here.',
+        parameters: { type: 'object', properties: { jobId: { type: 'string' }, answer: { type: 'string' } }, required: ['jobId', 'answer'] },
+    },
+    {
+        name: 'stop_agent',
+        description: 'Stop a sub-agent of this conversation.',
+        parameters: { type: 'object', properties: { jobId: { type: 'string' }, reason: { type: 'string' } }, required: ['jobId'] },
+    },
 ];
 
 export const TOOL_DEFINITIONS: ChatTool[] = [...BASE_DEFINITIONS, ...NEW_DEFINITIONS];
@@ -324,6 +359,7 @@ export class AssistantToolsService {
         private readonly insights: InsightsService,
         private readonly repository: AssistantRepository,
         private readonly playbooks: PlaybooksService,
+        private readonly agents: AssistantAgentsService,
     ) {}
 
     forSend(ctx: ToolContext): LoopTools {
@@ -356,7 +392,7 @@ export class AssistantToolsService {
 
     /** @internal used by ToolRun. */
     get deps() {
-        return { reviews: this.reviews, environments: this.environments, jobs: this.jobs, orchestrator: this.orchestrator, memory: this.memory, knowledge: this.knowledge, insights: this.insights, repository: this.repository, playbooks: this.playbooks };
+        return { reviews: this.reviews, environments: this.environments, jobs: this.jobs, orchestrator: this.orchestrator, memory: this.memory, knowledge: this.knowledge, insights: this.insights, repository: this.repository, playbooks: this.playbooks, agents: this.agents };
     }
 }
 
@@ -399,6 +435,11 @@ class ToolRun {
             case 'run_playbook': return await this.runPlaybook(args);
             case 'propose_action': return await this.proposeAction(args);
             case 'propose_job': return await this.proposeJob(args);
+            case 'start_agent': return await this.startAgent(args);
+            case 'list_agents': return await this.listAgents();
+            case 'message_agent': return await this.messageAgent(args);
+            case 'answer_agent': return await this.answerAgent(args);
+            case 'stop_agent': return await this.stopAgent(args);
             default: return { text: `Error: there is no tool called "${name}".` };
         }
     }
@@ -898,5 +939,92 @@ class ToolRun {
             actions: [{ kind: 'lookup', label: `Drafted a job: ${draft.title.slice(0, 80)}`, jobId: null, href: null }],
             card: jobDraftCard(draft),
         };
+    }
+
+    // ------------------------------------------------------------ sub-agents
+    private conversation(): string | null {
+        return this.ctx.conversationId ?? null;
+    }
+
+    private agentLike(agent: AssistantAgentView): JobLike {
+        return { id: agent.jobId, state: agent.state, role: agent.role, issueTitle: agent.title, repositoryFullName: agent.repository ?? '', resultSummary: agent.summary, createdAt: agent.createdAt };
+    }
+
+    private describeAgent(agent: AssistantAgentView): Record<string, unknown> {
+        return { jobId: agent.jobId, title: agent.title, state: agent.state, lastActivity: agent.lastActivity, question: agent.question, summary: agent.summary, link: agent.href };
+    }
+
+    private noConversation(): ToolOutcome {
+        return { text: 'Error: sub-agents only exist inside a conversation.', card: refusedCard('Sub-agents only exist inside a conversation.') };
+    }
+
+    private async startAgent(args: Args): Promise<ToolOutcome> {
+        const conversationId = this.conversation();
+        if (!conversationId) return this.noConversation();
+        if (this.started >= MAX_JOBS_PER_MESSAGE) return { text: `Refused: at most ${MAX_JOBS_PER_MESSAGE} agents can be started from one message. Tell the person what is already started.`, card: refusedCard(`At most ${MAX_JOBS_PER_MESSAGE} jobs can be started from one message.`) };
+        const instruction = str(args.instruction, 6000);
+        if (!instruction) return { text: 'Error: instruction is required: what the agent must find out.' };
+        try {
+            const agent = await this.service.deps.agents.start(conversationId, this.ctx.actor, { instruction, title: str(args.title, 160), project: str(args.project, 300), repository: str(args.repository, 300) });
+            this.started += 1;
+            return {
+                text: json({ agent: this.describeAgent(agent), note: 'The person sees this agent in the conversation and can follow it there. Report its progress and relay any question it asks.' }),
+                actions: [{ kind: 'job_started', label: `Started sub-agent “${agent.title.slice(0, 80)}”`, jobId: agent.jobId, href: agent.href }],
+                card: jobCard(this.agentLike(agent), 'investigate', true),
+            };
+        } catch (error) {
+            const reason = toolError(error);
+            return { text: `Error: ${reason}`, card: refusedCard(reason) };
+        }
+    }
+
+    private async listAgents(): Promise<ToolOutcome> {
+        const conversationId = this.conversation();
+        if (!conversationId) return this.noConversation();
+        const agents = await this.service.deps.agents.list(conversationId, this.ctx.actor);
+        const actions = this.lookup('Listed the sub-agents of this conversation');
+        if (!agents.length) return { text: 'This conversation has no sub-agent yet.', actions, card: jobsCard([]) };
+        return { text: json({ agents: agents.map((agent) => this.describeAgent(agent)) }), actions, card: jobsCard(agents.map((agent) => this.agentLike(agent))) };
+    }
+
+    private async messageAgent(args: Args): Promise<ToolOutcome> {
+        const conversationId = this.conversation();
+        if (!conversationId) return this.noConversation();
+        const jobId = this.jobId(args);
+        const text = str(args.text, 4000);
+        if (!jobId || !text) return { text: 'Error: jobId (from start_agent or list_agents) and text are required.' };
+        try {
+            const agent = await this.service.deps.agents.message(conversationId, jobId, text, this.ctx.actor);
+            return { text: `Sent to sub-agent ${jobId.slice(0, 8)}. It reads it on its next step.`, actions: [{ kind: 'message_sent', label: `Message sent to sub-agent ${jobId.slice(0, 8)}`, jobId, href: agent.href }], card: jobCard(this.agentLike(agent), 'investigate') };
+        } catch (error) {
+            return { text: `Error: ${toolError(error)}`, card: refusedCard(toolError(error)) };
+        }
+    }
+
+    private async answerAgent(args: Args): Promise<ToolOutcome> {
+        const conversationId = this.conversation();
+        if (!conversationId) return this.noConversation();
+        const jobId = this.jobId(args);
+        const answer = str(args.answer, 4000);
+        if (!jobId || !answer) return { text: 'Error: jobId and answer are required. Only answer an agent whose question list_agents shows.' };
+        try {
+            const agent = await this.service.deps.agents.answer(conversationId, jobId, answer, this.ctx.actor);
+            return { text: `Answered sub-agent ${jobId.slice(0, 8)}; it continues.`, actions: [{ kind: 'message_sent', label: `Answered sub-agent ${jobId.slice(0, 8)}`, jobId, href: agent.href }], card: jobCard(this.agentLike(agent), 'investigate') };
+        } catch (error) {
+            return { text: `Error: ${toolError(error)}`, card: refusedCard(toolError(error)) };
+        }
+    }
+
+    private async stopAgent(args: Args): Promise<ToolOutcome> {
+        const conversationId = this.conversation();
+        if (!conversationId) return this.noConversation();
+        const jobId = this.jobId(args);
+        if (!jobId) return { text: 'Error: jobId is required (from start_agent or list_agents).' };
+        try {
+            await this.service.deps.agents.stop(conversationId, jobId, str(args.reason, 500), this.ctx.actor);
+            return { text: `Stopped sub-agent ${jobId.slice(0, 8)}.`, actions: this.lookup(`Stopped sub-agent ${jobId.slice(0, 8)}`) };
+        } catch (error) {
+            return { text: `Error: ${toolError(error)}`, card: refusedCard(toolError(error)) };
+        }
     }
 }

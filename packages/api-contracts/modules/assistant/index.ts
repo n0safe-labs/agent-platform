@@ -200,6 +200,25 @@ export const assistantStatusSchema = z.object({
     model: z.string().nullable(),
 });
 
+/** A job the assistant owns inside this conversation: shown, messageable and answerable from the chat. */
+export const assistantAgentSchema = z.object({
+    jobId: z.string(),
+    title: z.string(),
+    state: z.string(),
+    role: z.string(),
+    repository: z.string().nullable(),
+    project: z.string().nullable(),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+    href: z.string(),
+    /** What it did last, for a live card. */
+    lastActivity: z.object({ type: z.string(), message: z.string().nullable(), at: z.string() }).nullable(),
+    /** The question it is blocked on, when it is waiting for a person. */
+    question: z.string().nullable(),
+    /** The first lines of its answer once it is done. */
+    summary: z.string().nullable(),
+});
+
 export const assistantContract = oc.tag('Assistant').prefix('/assistant').router({
     status: oc
         .route({ method: 'GET', path: '/status', summary: 'Whether an AI provider that can chat is available' })
@@ -273,6 +292,34 @@ export const assistantContract = oc.tag('Assistant').prefix('/assistant').router
         .route({ method: 'POST', path: '/decide', summary: 'Confirm or cancel something the assistant proposed' })
         .input(z.object({ messageId: z.string(), decision: z.enum(['confirm', 'cancel']) }))
         .output(z.object({ conversation: assistantConversationSchema, messages: z.array(assistantMessageSchema) })),
+    agents: oc
+        .route({ method: 'GET', path: '/agents', summary: 'Jobs started by the assistant for this conversation' })
+        .input(z.object({ conversationId: z.string() }))
+        .output(z.object({ agents: z.array(assistantAgentSchema) })),
+    startAgent: oc
+        .route({ method: 'POST', path: '/agents/start', summary: 'Start a sub-agent that works inside this conversation' })
+        .input(
+            z.object({
+                conversationId: z.string(),
+                instruction: z.string().trim().min(1).max(6000),
+                title: z.string().trim().min(3).max(160).optional(),
+                project: z.string().trim().max(300).optional(),
+                repository: z.string().trim().max(300).optional(),
+            }),
+        )
+        .output(z.object({ agent: assistantAgentSchema })),
+    messageAgent: oc
+        .route({ method: 'POST', path: '/agents/message', summary: 'Send a new instruction to a running sub-agent' })
+        .input(z.object({ conversationId: z.string(), jobId: z.string(), text: z.string().trim().min(1).max(4000) }))
+        .output(z.object({ agent: assistantAgentSchema })),
+    answerAgent: oc
+        .route({ method: 'POST', path: '/agents/answer', summary: 'Answer a question a sub-agent asked' })
+        .input(z.object({ conversationId: z.string(), jobId: z.string(), answer: z.string().trim().min(1).max(4000) }))
+        .output(z.object({ agent: assistantAgentSchema })),
+    stopAgent: oc
+        .route({ method: 'POST', path: '/agents/stop', summary: 'Stop a sub-agent' })
+        .input(z.object({ conversationId: z.string(), jobId: z.string(), reason: z.string().max(500).optional() }))
+        .output(z.object({ ok: z.boolean() })),
     createJobDraft: oc
         .route({ method: 'POST', path: '/job-draft', summary: 'Create the job of an editable draft, with the fields as the person left them' })
         .input(z.object({ messageId: z.string() }).and(assistantJobDraftSchema))

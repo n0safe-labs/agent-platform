@@ -43,7 +43,7 @@ function build(options: { repos?: string[]; prs?: any[]; inbox?: any } = {}) {
         render: vi.fn(async (_id: string, vars: Record<string, string>) => ({ instruction: 'x', missing: vars.repository ? [] : ['repository'] })),
         run: vi.fn(async () => ({ jobId: '22222222-2222-2222-2222-222222222222', created: true })),
     };
-    const service = new AssistantToolsService(registry as any, reviews as any, environments as any, jobs as any, {} as any, {} as any, {} as any, insights as any, repository as any, playbooks as any);
+    const service = new AssistantToolsService(registry as any, reviews as any, environments as any, jobs as any, {} as any, {} as any, {} as any, insights as any, repository as any, playbooks as any, { list: vi.fn(), start: vi.fn(), message: vi.fn(), answer: vi.fn(), stop: vi.fn() } as any);
     return { service, reviews, jobs, insights, repository, environments, playbooks };
 }
 
