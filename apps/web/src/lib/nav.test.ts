@@ -5,7 +5,7 @@ describe('navSections', () => {
     it('groups an administrator\'s sidebar into a few plain sections', () => {
         const sections = navSections({ isAdmin: true, setup: false });
         expect(sections.map((s) => s.title)).toEqual([null, 'Work', 'Context', 'Inbox', 'Setup', 'Admin']);
-        expect(sections.flatMap((s) => s.items.map((i) => i.label))).toEqual(['Assistant', 'Jobs', 'Reviews', 'Board', 'Delivery', 'Activity', 'Compare jobs', 'Knowledge', 'Environments', 'Inbox', 'Integrations', 'Studio', 'Projects', 'Project rules', 'Labs', 'Settings', 'People']);
+        expect(sections.flatMap((s) => s.items.map((i) => i.label))).toEqual(['Assistant', 'Jobs', 'Reviews', 'Board', 'Delivery', 'Runbooks', 'Activity', 'Compare jobs', 'Knowledge', 'Environments', 'Inbox', 'Integrations', 'Studio', 'Projects', 'Project rules', 'Labs', 'Settings', 'Audit', 'People']);
     });
     it('gives everyone a description for the tooltip', () => {
         for (const admin of [true, false]) for (const item of navSections({ isAdmin: admin, setup: false }).flatMap((s) => s.items)) expect(item.description.length).toBeGreaterThan(10);

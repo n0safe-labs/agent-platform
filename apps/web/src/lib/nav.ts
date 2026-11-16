@@ -33,6 +33,8 @@ export interface NavContext {
 const ASSISTANT: NavItem = { id: 'assistant', to: '/chat', label: 'Assistant', description: 'Ask the assistant about your projects, jobs and settings.', icon: 'chat', match: ['/chat'] };
 const JOBS: NavItem = { id: 'jobs', to: '/', label: 'Jobs', description: 'Every agent run: live, waiting and finished.', icon: 'jobs', match: ['/', '/jobs'] };
 const REVIEWS: NavItem = { id: 'reviews', to: '/reviews', label: 'Reviews', description: 'Pull requests the agents reviewed, and what they found.', icon: 'reviews', match: ['/reviews'] };
+const RUNBOOKS: NavItem = { id: 'runbooks', to: '/runbooks', label: 'Runbooks', description: 'Team runbooks with variables that start a supervised job.', icon: 'studio', match: ['/runbooks'] };
+const AUDIT: NavItem = { id: 'audit', to: '/audit', label: 'Audit', description: 'Grants, tool calls, policy changes and approvals in one searchable ledger.', icon: 'rules', match: ['/audit'] };
 const DELIVERY: NavItem = { id: 'delivery', to: '/delivery', label: 'Delivery', description: 'Release gates, security fixes, previews, rollback rehearsals and multi-repo changesets.', icon: 'rules', match: ['/delivery'] };
 const BOARD: NavItem = { id: 'board', to: '/board', label: 'Board', description: 'Jobs as a project board: columns, swimlanes, priority and actions.', icon: 'jobs', match: ['/board'] };
 const COMPARE: NavItem = { id: 'compare-jobs', to: '/job-compare', label: 'Compare jobs', description: 'Two runs side by side: state, duration, changes and what differs.', icon: 'jobs', match: ['/job-compare'] };
@@ -62,12 +64,12 @@ export function navSections({ isAdmin, setup }: NavContext): NavSection[] {
     if (setup) return [{ title: 'Setup', items: [integrations(false)] }];
     const sections: NavSection[] = [
         { title: null, items: [ASSISTANT, JOBS] },
-        { title: 'Work', items: [REVIEWS, BOARD, DELIVERY, ACTIVITY, COMPARE] },
+        { title: 'Work', items: [REVIEWS, BOARD, DELIVERY, RUNBOOKS, ACTIVITY, COMPARE] },
         { title: 'Context', items: [KNOWLEDGE, ENVIRONMENTS] },
         { title: 'Inbox', items: [isAdmin ? INBOX : MY_REQUESTS] },
         { title: 'Setup', items: [integrations(isAdmin), STUDIO, PROJECTS, RULES, LABS, SETTINGS] },
     ];
-    if (isAdmin) sections.push({ title: 'Admin', items: [PEOPLE] });
+    if (isAdmin) sections.push({ title: 'Admin', items: [AUDIT, PEOPLE] });
     return sections;
 }
 

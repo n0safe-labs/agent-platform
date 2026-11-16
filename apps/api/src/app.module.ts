@@ -32,6 +32,9 @@ import { WorkflowRunnerModule } from './modules/workflow-runner/workflow-runner.
 import { ToolCatalogModule } from './modules/tool-catalog/tool-catalog.module';
 import { JobActionsModule } from './modules/job-actions/job-actions.module';
 import { DeliveryModule } from './modules/delivery/delivery.module';
+import { AuditModule } from './modules/audit/audit.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
+import { RunbooksModule } from './modules/runbooks/runbooks.module';
 import { HealthController } from './modules/health/health.controller';
 
 @Module({
@@ -67,6 +70,9 @@ import { HealthController } from './modules/health/health.controller';
         ToolCatalogModule,
         JobActionsModule,
         DeliveryModule,
+        AuditModule,
+        NotificationsModule,
+        RunbooksModule,
         // oRPC serves the contract procedures declared by the feature controllers.
         // Services throw Nest HttpExceptions; translate them so callers get 400/404/409 instead of 500.
         ORPCModule.forRoot({ interceptors: [httpExceptionInterceptor] }),
