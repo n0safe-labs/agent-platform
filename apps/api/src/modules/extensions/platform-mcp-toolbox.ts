@@ -150,9 +150,205 @@ export const PLATFORM_TOOLS: readonly ToolSpec[] = [
         sensitivity: 'free',
         write: false,
     },
+    {
+        name: 'jobs_list',
+        description: 'List recent agent jobs of this project, newest first, with id, state, role, title and age. Narrow it with state, repository or role. Use it to see what is queued, running or failing before acting on one.',
+        inputSchema: {
+            type: 'object',
+            properties: {
+                state: str('Only this state (QUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED, TIMED_OUT...)'),
+                repository: str('Only jobs on this repository'),
+                role: str('Only this role (issue_solver, code_reviewer, investigator...)'),
+                limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum rows (default 15)' },
+            },
+            additionalProperties: false,
+        },
+        sensitivity: 'free',
+        write: false,
+    },
+    {
+        name: 'job_get',
+        description: 'Read one job: state, role, failure, result summary, branch and pull request, parent and pause state. Use it before retrying, steering or telling a person what happened.',
+        inputSchema: { type: 'object', properties: { job: str('Job id') }, required: ['job'], additionalProperties: false },
+        sensitivity: 'free',
+        write: false,
+    },
+    {
+        name: 'job_children',
+        description: 'List the sub-agents a job started, with state, role and title. Omit the job to list the children of this job.',
+        inputSchema: { type: 'object', properties: { job: str('Job id; omit for this job') }, additionalProperties: false },
+        sensitivity: 'free',
+        write: false,
+    },
+    {
+        name: 'job_retry',
+        description: 'Retry a finished job as a new run, optionally with a note saying what to do differently. Use it instead of asking a person to press retry.',
+        inputSchema: { type: 'object', properties: { job: str('Finished job id'), note: str('What to do differently', { maxLength: 2000 }) }, required: ['job'], additionalProperties: false },
+        sensitivity: 'sometimes',
+        write: true,
+    },
+    {
+        name: 'job_cancel',
+        description: `Cancel a queued or running job, with a reason it records. Destructive: it stops work in flight. ${NEEDS_APPROVAL}`,
+        inputSchema: { type: 'object', properties: { job: str('Job id'), reason: str('Why', { maxLength: 300 }) }, required: ['job'], additionalProperties: false },
+        sensitivity: 'approval',
+        write: true,
+    },
+    {
+        name: 'job_pause',
+        description: 'Pause a job: a queued job stops being claimed, a running one stops before its next tool call and keeps its container.',
+        inputSchema: { type: 'object', properties: { job: str('Job id'), reason: str('Why', { maxLength: 300 }) }, required: ['job'], additionalProperties: false },
+        sensitivity: 'sometimes',
+        write: true,
+    },
+    {
+        name: 'job_resume',
+        description: 'Resume a paused job so it continues where it stopped.',
+        inputSchema: { type: 'object', properties: { job: str('Job id') }, required: ['job'], additionalProperties: false },
+        sensitivity: 'sometimes',
+        write: true,
+    },
+    {
+        name: 'job_steer',
+        description: `Send a running job a coordination note, question or warning it reads on its next poll. Steering someone else's work is sensitive. ${NEEDS_APPROVAL}`,
+        inputSchema: {
+            type: 'object',
+            properties: { job: str('Job id'), text: str('What to tell the agent', { maxLength: 2000 }), kind: { type: 'string', enum: ['note', 'question', 'warning'] } },
+            required: ['job', 'text'],
+            additionalProperties: false,
+        },
+        sensitivity: 'approval',
+        write: true,
+    },
+    {
+        name: 'job_priority',
+        description: 'Set a job\'s scheduling priority: higher is claimed first, ties run oldest first.',
+        inputSchema: { type: 'object', properties: { job: str('Job id'), priority: { type: 'integer', minimum: -100, maximum: 100 } }, required: ['job', 'priority'], additionalProperties: false },
+        sensitivity: 'sometimes',
+        write: true,
+    },
+    {
+        name: 'workflows_list',
+        description: 'List the workflow definitions and recent workflow runs of this project, with status and step progress.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        sensitivity: 'free',
+        write: false,
+    },
+    {
+        name: 'workflow_get',
+        description: 'Read one workflow run: status, every step with its state, pending approvals and the failure. Use it before ticking or deciding a gate.',
+        inputSchema: { type: 'object', properties: { run: str('Workflow run id') }, required: ['run'], additionalProperties: false },
+        sensitivity: 'free',
+        write: false,
+    },
+    {
+        name: 'workflow_start',
+        description: 'Start a workflow of this project by its key (latest version unless you give one) with its inputs. It runs as ordinary agent jobs of this project.',
+        inputSchema: {
+            type: 'object',
+            properties: { key: str('Workflow key'), version: { type: 'integer', minimum: 1 }, inputs: { type: 'object', description: 'Workflow inputs, as the definition expects' } },
+            required: ['key'],
+            additionalProperties: false,
+        },
+        sensitivity: 'sometimes',
+        write: true,
+    },
+    {
+        name: 'workflow_tick',
+        description: 'Advance a workflow run now: refresh its child jobs and start what became ready, instead of waiting for the ticker.',
+        inputSchema: { type: 'object', properties: { run: str('Workflow run id') }, required: ['run'], additionalProperties: false },
+        sensitivity: 'sometimes',
+        write: true,
+    },
+    {
+        name: 'workflow_decide',
+        description: `Approve or reject a step of a workflow run that is waiting for a person. This is the decision itself, so it is sensitive. ${NEEDS_APPROVAL}`,
+        inputSchema: {
+            type: 'object',
+            properties: { run: str('Workflow run id'), step: str('Step id waiting for approval'), decision: { type: 'string', enum: ['approve', 'reject'] }, comment: str('Why', { maxLength: 1000 }) },
+            required: ['run', 'step', 'decision'],
+            additionalProperties: false,
+        },
+        sensitivity: 'approval',
+        write: true,
+    },
+    {
+        name: 'schedules_list',
+        description: 'List this project\'s schedules (recurring reviews, tests, investigations) with cron, mode, enabled and next run.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        sensitivity: 'free',
+        write: false,
+    },
+    {
+        name: 'schedule_run',
+        description: 'Run one of this project\'s schedules now: it starts the review, test or investigation job the schedule describes.',
+        inputSchema: { type: 'object', properties: { schedule: str('Schedule id') }, required: ['schedule'], additionalProperties: false },
+        sensitivity: 'sometimes',
+        write: true,
+    },
+    {
+        name: 'delivery_status',
+        description: 'Read this repository\'s delivery summaries: release readiness, security fixes, pull-request previews and changesets, with the job behind each.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        sensitivity: 'free',
+        write: false,
+    },
+    {
+        name: 'security_fix_create',
+        description: `Start a fix job for a security alert of this repository: the same alert maps to one job. Sensitive. ${NEEDS_APPROVAL}`,
+        inputSchema: {
+            type: 'object',
+            properties: { source: { type: 'string', enum: ['dependabot', 'code_scanning', 'secret_scanning'] }, alert: { type: 'integer', minimum: 1, description: 'Alert number' } },
+            required: ['source', 'alert'],
+            additionalProperties: false,
+        },
+        sensitivity: 'approval',
+        write: true,
+    },
+    {
+        name: 'capabilities_list',
+        description: 'List exactly the platform tools available to this job, with one line on how to use each. Use it when you are unsure what you can do here.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        sensitivity: 'free',
+        write: false,
+    },
+];
+
+/** The operations toolkit: everything that runs the platform itself rather than a single change. */
+export const OPERATIONS_TOOLS: readonly string[] = [
+    'jobs_list', 'job_get', 'job_children', 'job_retry', 'job_cancel', 'job_pause', 'job_resume', 'job_steer', 'job_priority',
+    'workflows_list', 'workflow_get', 'workflow_start', 'workflow_tick', 'workflow_decide',
+    'schedules_list', 'schedule_run', 'delivery_status', 'security_fix_create', 'capabilities_list',
 ];
 
 export const toolSpec = (name: string): ToolSpec | undefined => PLATFORM_TOOLS.find((tool) => tool.name === name);
+
+/** The first sentence of a tool's description: its one-line instruction. */
+export function toolInstruction(spec: ToolSpec): string {
+    const [first] = spec.description.split(/(?<=[.!?])\s/);
+    return first?.trim() || spec.description;
+}
+
+/** The operation tools this job is offered, each with its one-line instruction. */
+export function capabilityLines(ctx: ToolboxContext): string[] {
+    return toolboxFor(ctx)
+        .filter((spec) => OPERATIONS_TOOLS.includes(spec.name))
+        .map((spec) => `- \`${spec.name}\`: ${toolInstruction(spec)}`);
+}
+
+/** What `capabilities_list` answers: the exact tools, and the rule not to send a person to the dashboard. */
+export function describeCapabilities(ctx: ToolboxContext): string {
+    const tools = toolboxFor(ctx);
+    const ops = capabilityLines(ctx);
+    const other = tools.filter((spec) => !OPERATIONS_TOOLS.includes(spec.name)).map((spec) => `- \`${spec.name}\`: ${toolInstruction(spec)}`);
+    const lines = ['Platform tools available to this job (MCP server "platform"). Use them directly; do not ask a person to open the dashboard for these.', ''];
+    if (ops.length) lines.push('Operating the platform:', ...ops, '');
+    if (other.length) lines.push('Working with knowledge, memory, environments and tickets:', ...other, '');
+    const sensitive = tools.filter((spec) => spec.sensitivity !== 'free');
+    if (sensitive.length) lines.push('These need a person\'s approval first: ' + sensitive.map((spec) => `\`${spec.name}\``).join(', ') + '. If one answers `needs_approval`, stop and end your turn with `request_capability` of kind `action`.');
+    if (READ_ONLY_ROLES.includes(ctx.role)) lines.push('This role is read-only in code and tickets: the list above already excludes the tools that change them.');
+    return lines.join('\n');
+}
 
 /** Whether a job may use (and is offered) a tool. Read-only roles never get tools that write. */
 export function toolAllowed(spec: ToolSpec, ctx: ToolboxContext): boolean {
@@ -177,7 +373,8 @@ export function followUpOf(job: { policySnapshot?: Record<string, unknown> | nul
 
 /** A short markdown summary of what a job can do through the platform, for its prompt. */
 export function describeToolbox(job: { role: string; policySnapshot?: Record<string, unknown> | null; tickets?: boolean }): string {
-    const tools = toolboxFor({ role: job.role, followUp: followUpOf(job), ...(job.tickets === false ? { tickets: false } : {}) });
+    const ctx: ToolboxContext = { role: job.role, followUp: followUpOf(job), ...(job.tickets === false ? { tickets: false } : {}) };
+    const tools = toolboxFor(ctx);
     const has = (name: string) => tools.some((tool) => tool.name === name);
     const lines = ['### Platform tools (MCP server "platform")', 'Ready to use without any setup:'];
     if (has('knowledge_list')) lines.push('- Knowledge: `knowledge_search`/`knowledge_read` to look things up; `knowledge_list` to see sources' + (has('knowledge_write') ? '; `knowledge_write` to leave notes in this project\'s "Project notes" (create, append, or replace your own pages).' : '.'));
@@ -188,8 +385,19 @@ export function describeToolbox(job: { role: string; policySnapshot?: Record<str
     if (sensitive.length) {
         lines.push(
             '',
-            'Sensitive actions need a person\'s approval first: ' + sensitive.map((tool) => (tool.sensitivity === 'approval' ? `\`${tool.name}\`` : `\`${tool.name}\` (outside the defaults: ${tool.name === 'knowledge_write' ? 'team or other sources' : 'other tickets'})`)).join(', ') + '.',
+            'Sensitive actions need a person\'s approval first: ' + sensitive.map((tool) => (tool.sensitivity === 'approval' ? `\`${tool.name}\`` : `\`${tool.name}\` (outside the defaults: ${tool.name === 'knowledge_write' ? 'team or other sources' : tool.name === 'ticket_comment' ? 'other tickets' : 'another job or project'})`)).join(', ') + '.',
             'When one answers `needs_approval`, stop and end your turn with `request_capability` of kind `action` (tool and target as given); after the decision the same call works.',
+        );
+    }
+    const operations = capabilityLines(ctx);
+    if (operations.length) {
+        lines.push(
+            '',
+            '### You can operate this platform',
+            '',
+            'These tools run the platform itself. Prefer them over telling a person to use the dashboard: the dashboard is only for the decisions you cannot make yourself, and those tools answer `needs_approval` instead of acting.',
+            '',
+            ...operations,
         );
     }
     if (READ_ONLY_ROLES.includes(job.role)) {

@@ -31,6 +31,9 @@ const AUDIT_REASON_MAX = 300;
 const READ_TIMEOUT_MS = 15_000;
 const NETWORKED_READ_TIMEOUT_MS = 20_000;
 const WRITE_TIMEOUT_MS = 20_000;
+/** Ops tools that create or drive jobs: one retry or workflow tick can wait on the jobs service. */
+const SLOW_TOOLS: ReadonlySet<string> = new Set(['job_retry', 'workflow_start', 'workflow_tick', 'workflow_decide', 'schedule_run', 'security_fix_create']);
+const SLOW_TIMEOUT_MS = 60_000;
 const WRITE_CALLS_PER_MINUTE = 10;
 
 /** Knowledge tools are not part of PLATFORM_TOOLS (they do not go through the toolbox), but they are gateway tools too. */
@@ -87,7 +90,7 @@ function definitionOf(spec: ToolSpec): ToolDefinition {
         roles: rolesFor(spec),
         access: spec.write ? 'write' : 'read',
         deterministic: CACHEABLE_READS.has(spec.name),
-        timeoutMs: !spec.write ? READ_TIMEOUT_MS : WRITE_TIMEOUT_MS,
+        timeoutMs: !spec.write ? READ_TIMEOUT_MS : SLOW_TOOLS.has(spec.name) ? SLOW_TIMEOUT_MS : WRITE_TIMEOUT_MS,
         // Sensitive tools enforce their own grants; a deployment adds deny rules on top.
         defaultApproval: 'allow',
         maxOutputBytes: RESULT_MAX,
