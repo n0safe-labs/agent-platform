@@ -65,6 +65,10 @@ export const SAMPLES: Record<string, SampleRule> = {
     'codeHost.botCheckName': { from: [], build: () => ({ name: 'smoke-test-bot' }) },
     'codeHost.labels': { from: ['codeHost.repositories'], build: (b) => all({ repositoryFullName: firstRepository(b) }) },
     'codeHost.operations': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
+    'codeHost.releases': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b), limit: 5 }) },
+    'codeHost.deployments': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b), limit: 5 }) },
+    'codeHost.search': { from: [], build: () => ({ query: 'smoke', limit: 5 }) },
+    'codeHost.permissionWizard': { from: [], build: () => ({}) },
     'codeHost.workflows': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'codeHost.health': { from: [], build: () => ({}) },
     'codeHost.transitions': {

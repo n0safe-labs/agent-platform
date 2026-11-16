@@ -615,3 +615,44 @@ describe('GithubOperationsService.transferIssue and closeIssueWithComment', () =
         expect(createComment).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', issue_number: 7, body: 'Closing: fixed in #8' });
     });
 });
+
+describe('GithubOperationsService releases and deployments', () => {
+    it('lists releases with draft and pre-release state', async () => {
+        const listReleases = vi.fn().mockResolvedValue({
+            data: [
+                { tag_name: 'v2.0.0', name: 'Two', draft: false, prerelease: true, published_at: '2026-01-02T00:00:00Z', html_url: 'https://github.com/acme/app/releases/tag/v2.0.0' },
+                { tag_name: 'v1.9.0', name: null, draft: true, prerelease: false, published_at: null, html_url: 'https://github.com/acme/app/releases/tag/v1.9.0' },
+            ],
+        });
+        const service = setupRest({ repos: { listReleases } });
+
+        const releases = await service.listReleases(undefined, 'acme/app', 5);
+
+        expect(listReleases).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', per_page: 5 });
+        expect(releases).toEqual([
+            { tag: 'v2.0.0', name: 'Two', draft: false, prerelease: true, publishedAt: '2026-01-02T00:00:00Z', url: 'https://github.com/acme/app/releases/tag/v2.0.0' },
+            { tag: 'v1.9.0', name: 'v1.9.0', draft: true, prerelease: false, publishedAt: null, url: 'https://github.com/acme/app/releases/tag/v1.9.0' },
+        ]);
+    });
+
+    it('lists deployments with the state of their latest status and stays pending without one', async () => {
+        const listDeployments = vi.fn().mockResolvedValue({
+            data: [
+                { id: 1, environment: 'production', ref: 'main', created_at: '2026-01-01T00:00:00Z' },
+                { id: 2, environment: 'staging', ref: 'dev', created_at: '2026-01-01T00:00:00Z' },
+            ],
+        });
+        const listDeploymentStatuses = vi
+            .fn()
+            .mockResolvedValueOnce({ data: [{ state: 'success', environment_url: 'https://acme.example' }] })
+            .mockResolvedValueOnce({ data: [] });
+        const service = setupRest({ repos: { listDeployments, listDeploymentStatuses } });
+
+        const deployments = await service.listDeployments(undefined, 'acme/app', 5);
+
+        expect(deployments).toEqual([
+            { id: 1, environment: 'production', ref: 'main', state: 'success', url: 'https://acme.example', createdAt: '2026-01-01T00:00:00Z' },
+            { id: 2, environment: 'staging', ref: 'dev', state: 'pending', url: null, createdAt: '2026-01-01T00:00:00Z' },
+        ]);
+    });
+});

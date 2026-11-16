@@ -6,12 +6,14 @@ import type {
     PlatformCodeOwners,
     PlatformDiscussionTriage,
     PlatformDuplicateIssue,
+    PlatformDeployment,
     PlatformMilestone,
     PlatformOperations,
     PlatformOperationsOverview,
     PlatformProjectBoard,
     PlatformProjectFieldValue,
     PlatformPullRequestReview,
+    PlatformRelease,
     PlatformReviewThread,
     PlatformTriageItem,
     PlatformTriageResult,
@@ -61,6 +63,42 @@ export class GithubOperationsService implements PlatformOperations {
     async cancelWorkflow(_ctx: unknown, repositoryFullName: string, runId: number): Promise<void> {
         const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
         await octokit.rest.actions.cancelWorkflowRun({ owner, repo, run_id: runId });
+    }
+
+    /** Releases with the state the release panel needs: draft and pre-release are separate from the name. */
+    async listReleases(_ctx: unknown, repositoryFullName: string, limit = 10): Promise<PlatformRelease[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.repos.listReleases({ owner, repo, per_page: Math.min(Math.max(1, limit), 30) });
+        return response.data.map((release) => ({
+            tag: release.tag_name,
+            name: release.name ?? release.tag_name,
+            draft: release.draft,
+            prerelease: release.prerelease,
+            publishedAt: release.published_at ?? null,
+            url: release.html_url,
+        }));
+    }
+
+    /** Deployments with the state of their latest status; a deployment row alone only says it was created. */
+    async listDeployments(_ctx: unknown, repositoryFullName: string, limit = 10): Promise<PlatformDeployment[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.repos.listDeployments({ owner, repo, per_page: Math.min(Math.max(1, limit), 30) });
+        return await Promise.all(
+            response.data.map(async (deployment) => {
+                const status = await octokit.rest.repos
+                    .listDeploymentStatuses({ owner, repo, deployment_id: deployment.id, per_page: 1 })
+                    .then((statuses) => statuses.data[0] ?? null)
+                    .catch(() => null);
+                return {
+                    id: deployment.id,
+                    environment: deployment.environment,
+                    ref: deployment.ref,
+                    state: status?.state ?? 'pending',
+                    url: status?.environment_url ?? null,
+                    createdAt: deployment.created_at,
+                };
+            }),
+        );
     }
 
     async listWorkflows(_ctx: unknown, repositoryFullName: string): Promise<PlatformWorkflow[]> {

@@ -10,7 +10,9 @@ import { RequireRole } from '@/core/auth/decorators';
 import { AuthService } from '@/core/auth/auth.service';
 import { PlatformEventsService } from '@/core/events/platform-events.service';
 import { AgentWebhookDeliveriesRepository } from '../repositories/agent-webhook-deliveries.repository';
+import { AgentScopedSettingsRepository } from '../repositories/agent-scoped-settings.repository';
 import { AgentJobsService } from '../services/agent-jobs.service';
+import { deliverOutboundWebhook, type OutboundDeliveryRecord, type OutboundWebhookConfig } from './outbound-webhook';
 import {
     addToMergeQueue,
     bulkTriageOrder,
@@ -74,6 +76,7 @@ export class CodeHostController {
         private readonly deliveries: AgentWebhookDeliveriesRepository,
         private readonly jobs: AgentJobsService,
         private readonly settings: SettingsService,
+        private readonly scoped: AgentScopedSettingsRepository,
     ) {}
 
     /** Where the platform must send its webhooks: null when GitHub/Jira could never reach this server. */
@@ -215,6 +218,26 @@ export class CodeHostController {
             const { plugin, ctx } = await this.platform(input.platform);
             if (!plugin.operations?.listWorkflows) return null;
             return { workflows: await plugin.operations.listWorkflows(ctx, input.repositoryFullName) };
+        });
+    }
+
+    @Implement(codeHostContract.releases)
+    releases() {
+        return implement(codeHostContract.releases).handler(async ({ input }) => {
+            if (!input.repositoryFullName) return null;
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listReleases) return null;
+            return { releases: await plugin.operations.listReleases(ctx, input.repositoryFullName, input.limit) };
+        });
+    }
+
+    @Implement(codeHostContract.deployments)
+    deployments() {
+        return implement(codeHostContract.deployments).handler(async ({ input }) => {
+            if (!input.repositoryFullName) return null;
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listDeployments) return null;
+            return { deployments: await plugin.operations.listDeployments(ctx, input.repositoryFullName, input.limit) };
         });
     }
 
@@ -433,15 +456,19 @@ export class CodeHostController {
     createIssue() {
         return implement(codeHostContract.createIssue).handler(async ({ input }) => {
             const { plugin, ctx } = await this.platform(input.platform);
-            if (!plugin.operations?.createIssue) throw new BadRequestException(`${plugin.manifest.name} cannot create issues from here`);
             try {
-                const created = await plugin.operations.createIssue(ctx, input.repositoryFullName, {
-                    title: input.title,
-                    body: input.body,
-                    labels: input.labels,
-                    ...(input.assignee ? { assignee: input.assignee } : {}),
-                    ...(input.milestone ? { milestone: input.milestone } : {}),
-                });
+                const created = plugin.operations?.createIssue
+                    ? await plugin.operations.createIssue(ctx, input.repositoryFullName, {
+                          title: input.title,
+                          body: input.body,
+                          labels: input.labels,
+                          ...(input.type ? { type: input.type } : {}),
+                          ...(input.priority ? { priority: input.priority } : {}),
+                          ...(input.assignee ? { assignee: input.assignee } : {}),
+                          ...(input.milestone ? { milestone: input.milestone } : {}),
+                      })
+                    // A work source without operational surfaces (GitLab, Linear) still creates issues through its gateway.
+                    : await (await this.workSource(input.platform)).facet.gateway.createIssue(input.repositoryFullName, { title: input.title, body: input.body });
                 return { ok: true, message: null, number: created.number, url: created.url };
             } catch (error) {
                 if (error instanceof BadRequestException) throw error;
@@ -1283,6 +1310,57 @@ export class CodeHostController {
         });
     }
 
+    /** What each integration is still missing for a repository, and the platform steps that grant it. */
+    @Implement(codeHostContract.permissionWizard)
+    permissionWizard() {
+        return implement(codeHostContract.permissionWizard).handler(async ({ input }) => {
+            const ids = input.platform ? [input.platform] : this.registry.platforms().map(({ plugin }) => plugin.manifest.id);
+            const rows: Array<{
+                platform: string;
+                platformName: string;
+                scope: string | null;
+                granted: string[];
+                gaps: Array<{ permission: string; effect: string }>;
+                steps: Array<{ title: string; detail: string; url: string | null }>;
+                notes: string[];
+            }> = [];
+            for (const id of ids) {
+                const entry = this.registry.get(id);
+                if (!entry) continue;
+                const plugin = entry.plugin as PlatformPlugin;
+                const platformName = plugin.manifest.name;
+                if (!(await this.registry.isEnabled(id))) {
+                    rows.push({
+                        platform: id,
+                        platformName,
+                        scope: input.repositoryFullName ?? null,
+                        granted: [],
+                        gaps: [],
+                        steps: [{ title: 'Turn the platform on', detail: 'Connect its bot on the Platforms page.', url: null }],
+                        notes: ['This platform is turned off.'],
+                    });
+                    continue;
+                }
+                const ctx = await this.registry.context(id);
+                const report = (await plugin.permissionRequest?.(ctx, input.repositoryFullName ?? null).catch((error: unknown) => ({
+                    scope: input.repositoryFullName ?? null,
+                    granted: [],
+                    gaps: [],
+                    steps: [],
+                    notes: [error instanceof Error ? error.message : String(error)],
+                }))) ?? {
+                    scope: input.repositoryFullName ?? null,
+                    granted: [],
+                    gaps: [],
+                    steps: [] as Array<{ title: string; detail: string; url: string | null }>,
+                    notes: ['This platform does not describe its permissions.'],
+                };
+                rows.push({ platform: id, platformName, ...report });
+            }
+            return { platforms: rows };
+        });
+    }
+
     @Implement(codeHostContract.scopes)
     scopes() {
         return implement(codeHostContract.scopes).handler(async () => {
@@ -1420,6 +1498,29 @@ export class CodeHostController {
         });
     }
 
+    /** One query across every enabled work source, bounded per platform; a platform that refuses is reported, not fatal. */
+    @Implement(codeHostContract.search)
+    search() {
+        return implement(codeHostContract.search).handler(async ({ input }) => {
+            const entries = input.platform ? [await this.workSource(input.platform)] : await this.registry.enabledWith('work-source');
+            const groups = await Promise.all(
+                entries.map(async ({ plugin, ctx }) => {
+                    const platform = plugin.manifest.id;
+                    const platformName = plugin.manifest.name;
+                    const facet = plugin.workSource;
+                    if (!facet?.search) return { platform, platformName, items: [], notes: ['This platform has no search.'], error: null };
+                    try {
+                        const result = await facet.search(ctx, { query: input.query, limit: input.limit });
+                        return { platform, platformName, items: result.items.slice(0, input.limit), notes: result.notes, error: null };
+                    } catch (error) {
+                        return { platform, platformName, items: [], notes: [], error: error instanceof Error ? error.message : String(error) };
+                    }
+                }),
+            );
+            return { query: input.query, groups };
+        });
+    }
+
     @Implement(codeHostContract.labels)
     labels() {
         return implement(codeHostContract.labels).handler(async ({ input }) => {
@@ -1441,6 +1542,72 @@ export class CodeHostController {
         return implement(codeHostContract.projects).handler(async ({ input }) => {
             const { facet, ctx } = await this.workSource(input.platform);
             return { projects: facet.listProjects ? await facet.listProjects(ctx) : [] };
+        });
+    }
+
+    /** The outbound webhook lives in one scoped-settings row: it is a notification rule, not a project setting. */
+    private async outboundState(): Promise<{ rowId: string | null; config: OutboundWebhookConfig | null; deliveries: OutboundDeliveryRecord[] }> {
+        const row = (await this.scoped.list()).find((entry) => entry.level === 'outbound-webhook');
+        const overrides = (row?.overrides ?? {}) as { config?: OutboundWebhookConfig; deliveries?: OutboundDeliveryRecord[] };
+        return { rowId: row?.id ?? null, config: overrides.config ?? null, deliveries: Array.isArray(overrides.deliveries) ? overrides.deliveries.slice(0, 50) : [] };
+    }
+
+    private async saveOutboundState(state: { rowId: string | null; config: OutboundWebhookConfig | null; deliveries: OutboundDeliveryRecord[] }): Promise<void> {
+        const values = {
+            name: 'Outbound webhook',
+            enabled: true,
+            position: 0,
+            level: 'outbound-webhook',
+            sourcePlugin: null,
+            // A pattern that matches no work scope: this row is notification storage, never a job setting.
+            pattern: '__outbound_webhook__',
+            overrides: { config: state.config, deliveries: state.deliveries.slice(0, 50) } as Record<string, unknown>,
+            updatedBy: actorLabel(),
+        };
+        if (state.rowId) await this.scoped.update(state.rowId, values);
+        else await this.scoped.create(values);
+    }
+
+    @Implement(codeHostContract.outboundWebhook)
+    outboundWebhook() {
+        return implement(codeHostContract.outboundWebhook).handler(async () => {
+            const state = await this.outboundState();
+            return {
+                config: state.config ? { url: state.config.url, template: state.config.template, events: state.config.events, signed: Boolean(state.config.secret) } : null,
+                deliveries: state.deliveries,
+            };
+        });
+    }
+
+    @RequireRole('admin')
+    @Implement(codeHostContract.saveOutboundWebhook)
+    saveOutboundWebhook() {
+        return implement(codeHostContract.saveOutboundWebhook).handler(async ({ input }) => {
+            // A webhook URL is an outbound request the server makes: never let it point inside the network.
+            if (!isPublicUrl(input.url)) throw new BadRequestException('The webhook URL must be a public https address');
+            const state = await this.outboundState();
+            state.config = {
+                url: input.url,
+                template: input.template,
+                events: [...new Set(input.events)],
+                secret: input.secret !== undefined ? input.secret.trim() || null : (state.config?.secret ?? null),
+            };
+            await this.saveOutboundState(state);
+            return { ok: true, message: null };
+        });
+    }
+
+    @RequireRole('admin')
+    @Implement(codeHostContract.testOutboundWebhook)
+    testOutboundWebhook() {
+        return implement(codeHostContract.testOutboundWebhook).handler(async ({ input }) => {
+            const state = await this.outboundState();
+            if (!state.config) throw new BadRequestException('Save the outbound webhook first');
+            if (!state.config.events.includes(input.event)) throw new BadRequestException(`The webhook is not configured for ${input.event}`);
+            const record = await deliverOutboundWebhook(state.config, input.event);
+            state.deliveries = [record, ...state.deliveries].slice(0, 50);
+            await this.saveOutboundState(state);
+            return { ok: record.ok, attempts: record.attempts, status: record.status, message: record.error };
         });
     }
 

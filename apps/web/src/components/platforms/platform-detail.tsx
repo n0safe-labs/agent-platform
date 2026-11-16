@@ -11,9 +11,13 @@ import { GithubCapabilities } from './github-capabilities';
 import { GithubOperations } from './github-operations';
 import { GithubOrganizations } from './github-organizations';
 import { GitlabReviews } from './gitlab-reviews';
+import { GitlabWork } from './gitlab-work';
 import { JiraActions } from './jira-actions';
+import { OutboundWebhooks } from './outbound-webhooks';
+import { PermissionWizard } from './permission-wizard';
 import { PlatformHealth } from './platform-health';
 import { PlatformMirror } from './platform-mirror';
+import { WorkSearch } from './work-search';
 import { AssigneeCard, SpeakerCard } from './identity-cards';
 import { CAPABILITY_LABEL } from './platform-grid';
 import type { Platform } from './plugin-card';
@@ -94,6 +98,10 @@ export function PlatformDetail({ platform, canWrite, banner }: { platform: Platf
                     <GithubOperations status={status} />
                     {id === 'jira' ? <JiraActions status={status} /> : null}
                     {id === 'gitlab' ? <GitlabReviews status={status} /> : null}
+                    {id === 'gitlab' ? <GitlabWork status={status} /> : null}
+                    <WorkSearch />
+                    <PermissionWizard />
+                    <OutboundWebhooks />
                     <GithubOrganizations status={status} />
                     <PlatformMirror status={status} platform={id} />
                     {status.scopes.length === 0 ? (

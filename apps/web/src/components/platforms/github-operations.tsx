@@ -125,6 +125,18 @@ export function GithubOperations({ status }: { status: HostStatus }) {
         staleTime: 60_000,
         retry: false,
     });
+    const releases = useQuery({
+        ...orpc.codeHost.releases.queryOptions({ input: { platform: 'github', repositoryFullName: repository, limit: 10 } }),
+        enabled: isGithub && Boolean(repository),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const deployments = useQuery({
+        ...orpc.codeHost.deployments.queryOptions({ input: { platform: 'github', repositoryFullName: repository, limit: 10 } }),
+        enabled: isGithub && Boolean(repository),
+        staleTime: 60_000,
+        retry: false,
+    });
     const assignable = useQuery({
         ...orpc.codeHost.assignableUsers.queryOptions({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }),
         enabled: isGithub && Boolean(repository),
@@ -448,11 +460,37 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                         </section>
                         <section className="grid gap-2">
                             <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitBranchIcon className="size-3.5" />Deployments</h3>
-                            {data.deployments.length ? <ul className="grid gap-1.5">{data.deployments.map((deployment) => <li key={deployment.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm"><Badge variant="secondary" className="font-normal">{deployment.environment}</Badge><StatusBadge tone={deployment.state === 'success' ? 'ok' : deployment.state === 'failure' || deployment.state === 'error' ? 'err' : deployment.state === 'pending' || deployment.state === 'in_progress' ? 'info' : 'plain'}>{deployment.state}</StatusBadge><span className="min-w-0 flex-1 truncate font-mono text-xs">{deployment.ref}</span>{deployment.url ? <a href={deployment.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a> : null}<span className="text-xs text-muted-foreground">{relativeTime(deployment.createdAt)}</span></li>)}</ul> : <p className="text-sm text-muted-foreground">No deployment visible.</p>}
+                            {deployments.isError ? <Notice tone="warn" title="Could not read the deployments">{deployments.error.message}</Notice> : null}
+                            {deployments.data?.deployments.length ? (
+                                <ul className="grid gap-1.5">
+                                    {deployments.data.deployments.map((deployment) => (
+                                        <li key={deployment.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                                            <Badge variant="secondary" className="font-normal">{deployment.environment}</Badge>
+                                            <StatusBadge tone={deployment.state === 'success' ? 'ok' : deployment.state === 'failure' || deployment.state === 'error' ? 'err' : deployment.state === 'pending' || deployment.state === 'in_progress' || deployment.state === 'queued' ? 'info' : 'plain'}>{deployment.state}</StatusBadge>
+                                            <span className="min-w-0 flex-1 truncate font-mono text-xs">{deployment.ref}</span>
+                                            {deployment.url ? <a href={deployment.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a> : null}
+                                            <span className="text-xs text-muted-foreground">{relativeTime(deployment.createdAt)}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : <p className="text-sm text-muted-foreground">No deployment visible.</p>}
                         </section>
                         <section className="grid gap-2">
                             <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><RocketIcon className="size-3.5" />Releases</h3>
-                            {data.releases.length ? <ul className="grid gap-1.5">{data.releases.map((release) => <li key={release.tag} className="flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm"><Badge variant="outline" className="font-normal">{release.tag}</Badge><span className="min-w-0 flex-1 truncate">{release.name}</span><a href={release.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a></li>)}</ul> : <p className="text-sm text-muted-foreground">No release visible.</p>}
+                            {releases.isError ? <Notice tone="warn" title="Could not read the releases">{releases.error.message}</Notice> : null}
+                            {releases.data?.releases.length ? (
+                                <ul className="grid gap-1.5">
+                                    {releases.data.releases.map((release) => (
+                                        <li key={release.tag} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
+                                            <Badge variant="outline" className="font-normal">{release.tag}</Badge>
+                                            {release.draft ? <Badge variant="secondary" className="font-normal">draft</Badge> : release.prerelease ? <Badge variant="secondary" className="font-normal">pre-release</Badge> : null}
+                                            <span className="min-w-0 flex-1 truncate">{release.name}</span>
+                                            <span className="text-xs text-muted-foreground">{release.publishedAt ? relativeTime(release.publishedAt) : 'unpublished'}</span>
+                                            <a href={release.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : <p className="text-sm text-muted-foreground">No release visible.</p>}
                         </section>
                         <section className="grid gap-2">
                             <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ShieldAlertIcon className="size-3.5" />Security alerts</h3>

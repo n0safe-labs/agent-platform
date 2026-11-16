@@ -375,6 +375,11 @@ export interface WorkSourceFacet {
     listPeople(ctx: PluginContext): Promise<Person[]>;
     verifyPerson?(ctx: PluginContext, id: number | string): Promise<Person>;
     listWorkItems(ctx: PluginContext, scope: string, kind: TargetType): Promise<WorkItem[]>;
+    /**
+     * Bounded search of work items in the platform's own index. Permission-aware: what it could not search (a missing
+     * permission, a scope it skipped) goes in `notes` instead of failing the whole search.
+     */
+    search?(ctx: PluginContext, input: { query: string; limit?: number }): Promise<PlatformWorkSearchResult>;
     listLabels(ctx: PluginContext, scope: string): Promise<string[]>;
     /** Create the labels the bot reacts to, where the platform has them. */
     ensureLabels?(ctx: PluginContext, scope: string): Promise<{ created: string[]; existing: string[] }>;
@@ -592,6 +597,55 @@ export interface PlatformWorkflow {
     state: string;
 }
 
+/** One release of a repository, with the part of its state people act on. */
+export interface PlatformRelease {
+    tag: string;
+    name: string;
+    draft: boolean;
+    prerelease: boolean;
+    publishedAt: string | null;
+    url: string;
+}
+
+/** One deployment of a repository, with the state of its latest status. */
+export interface PlatformDeployment {
+    id: number;
+    environment: string;
+    ref: string;
+    /** The latest deployment status (`success`, `failure`, `in_progress`, `queued`...) or `pending` when none was reported. */
+    state: string;
+    url: string | null;
+    createdAt: string;
+}
+
+/** One item of a cross-platform work search. */
+export interface PlatformWorkSearchHit {
+    /** The work scope on its platform (a repository full name, a Jira project key, a Linear team key). */
+    scope: string;
+    number: number;
+    title: string;
+    url: string;
+    kind: 'issue' | 'pull_request';
+    state: string | null;
+    updatedAt: string | null;
+}
+
+export interface PlatformWorkSearchResult {
+    items: PlatformWorkSearchHit[];
+    /** What the search could not include: a missing permission, a scope it skipped. Shown next to the results. */
+    notes: string[];
+}
+
+/** The permission request wizard for one repository/project (or the whole account). */
+export interface PlatformPermissionRequest {
+    scope: string | null;
+    granted: string[];
+    gaps: Array<{ permission: string; effect: string }>;
+    /** What to do on the platform, in order; `url` opens the page where it is done. */
+    steps: Array<{ title: string; detail: string; url: string | null }>;
+    notes: string[];
+}
+
 /** One status a ticket can move to through a workflow transition. */
 export interface PlatformTransition {
     id: string;
@@ -673,11 +727,11 @@ export interface PlatformOperations {
     dismissCodeScanningAlert?(ctx: PluginContext, repositoryFullName: string, alertNumber: number, reason: string): Promise<void>;
     /** Resolve one secret-scanning alert with the platform's accepted resolution. */
     resolveSecretScanningAlert?(ctx: PluginContext, repositoryFullName: string, alertNumber: number, resolution: string): Promise<void>;
-    /** Open an issue with its labels, assignee and milestone in one call. */
+    /** Open an issue with its labels, assignee and milestone in one call. `type` and `priority` are used where the platform has them (Jira). */
     createIssue?(
         ctx: PluginContext,
         repositoryFullName: string,
-        input: { title: string; body: string; labels?: string[]; assignee?: string; milestone?: number | null },
+        input: { title: string; body: string; labels?: string[]; assignee?: string; milestone?: number | null; type?: string; priority?: string },
     ): Promise<{ number: number; url: string }>;
     /** Open issues with their labels, assignees and age, for the triage panel. */
     listTriageItems?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformTriageItem[]>;
@@ -745,6 +799,10 @@ export interface PlatformOperations {
     revokePullRequestReview?(ctx: PluginContext, repositoryFullName: string, number: number): Promise<void>;
     /** Workflows that can be dispatched by hand, with their repository path. */
     listWorkflows?(ctx: PluginContext, repositoryFullName: string): Promise<PlatformWorkflow[]>;
+    /** Releases of a repository, newest first, with draft and pre-release state. */
+    listReleases?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformRelease[]>;
+    /** Deployments of a repository with the state of their latest status. */
+    listDeployments?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformDeployment[]>;
     /** Dispatch one workflow on a ref with its inputs. Returns the run the host created, when it says. */
     dispatchWorkflow?(
         ctx: PluginContext,
@@ -920,6 +978,11 @@ export interface PlatformPlugin {
      * delivery and recent errors next to it; a platform that cannot tell returns what it knows and says so.
      */
     health?(ctx: PluginContext): Promise<PlatformHealthReport>;
+    /**
+     * Optional: the permission request wizard. Says what is missing for one repository/project (or the whole account)
+     * and how to grant it on the platform, step by step.
+     */
+    permissionRequest?(ctx: PluginContext, scope?: string | null): Promise<PlatformPermissionRequest>;
     checkBotName?(ctx: PluginContext, name: string): Promise<NameCheck>;
     /** `features` are optional capabilities the operator opted into (GitHub: `projects`). */
     startRegistration?(ctx: PluginContext, input: { botName: string; owner?: string; features?: string[] }): Promise<RegistrationStart>;
