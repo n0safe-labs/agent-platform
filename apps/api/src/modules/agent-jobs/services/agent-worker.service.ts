@@ -68,6 +68,7 @@ import { parseReviewTarget, reviewRequestOf, storedBody, targetInstruction } fro
 import { autoRetryDelayMs, isTransientProviderFailure } from '../utils/transient-failure';
 import { renderProjectSkills } from '../utils/project-skills';
 import { normalizeDryRun, normalizeSelfCritique, runtimeFeatureEnv } from '../telemetry/runtime-features';
+import { runtimeLimitEnv } from '../telemetry/runtime-limits';
 
 /** How many runs a job may have before link-approved access stops re-running it on its own. */
 const MAX_AUTO_ATTEMPTS = 4;
@@ -609,6 +610,9 @@ export class AgentWorkerService {
                     effort: effortPlan,
                 });
                 Object.assign(toolEnv, runtimeFeatures);
+                // Guard settings (tool budgets, retrieval, edit snapshots, model fallback, help limit) are the deployment's
+                // own environment: forwarded as-is, never invented here.
+                Object.assign(toolEnv, runtimeLimitEnv(process.env));
                 await this.events.record(job.id, 'agent.runtime_features', {
                     message: `Runtime features: self-critique ${normalizeSelfCritique(runtimeFeatures.AGENT_SELF_CRITIQUE)}, dry run ${normalizeDryRun(runtimeFeatures.AGENT_DRY_RUN)}; ${effortPlan.tier} effort, ${effortPlan.stepBudget} steps, temperature ${effortPlan.temperature}`,
                     payload: {

@@ -19,6 +19,12 @@ import { describeRepairs, repairToolArguments } from './tool-args.mjs';
 import { compactToolOutput, readToolOutputBudget } from './tool-summary.mjs';
 import { FailureMemory, readFailureMemory } from './failure-memory.mjs';
 import { CostAwareModelChooser, budgetPressure, readCostPolicy } from './cost-policy.mjs';
+import { ToolBudgetTracker, readToolBudgets, refusalText } from './tool-budgets.mjs';
+import { buildFileIndex, rankChunks, readRetrievalConfig, retrievalCard, retrievalSection, selectWithinBudget } from './retrieval.mjs';
+import { REQUEST_HELP, helpCard, helpPayload, helpResult, parseHelp, readHelpLimit } from './escalation.mjs';
+import { RESTORE_FILES, restoreAck, snapshotStoreFor } from './edit-snapshots.mjs';
+import { CommandOutputHistory, diffNote } from './output-history.mjs';
+import { ModelFallbackChain, readModelFallback } from './model-fallback.mjs';
 import { createRuntimeFeatures } from './runtime-report.mjs';
 import { ToolPolicy } from './tool-policy.mjs';
 import { steeringNote } from './steering.mjs';
@@ -36,6 +42,7 @@ Rules:
 - Do not run git commit, git push or anything that changes git history or remotes; the platform collects your changes from the working tree.
 - Never read, print or write secrets. Never attempt to reach services other than what the task needs.
 - If the request is ambiguous or lacks information only the requester has, call request_information instead of guessing: a few precise questions, as a form when it helps (choices, scales, confirmations, steps, a short HTML explanation beside a question).
+- Decide from the repository before asking. When a wrong guess would waste the run and only a person has the answer, call request_help with ONE concise question (and what you would assume without it) instead of guessing.
 - Reference checkouts in /workspace/.scope are read-only context. Other repositories you were granted write access to are under /workspace/.repos/<name>: change them like the main one, each in the right repository. You may use no other repository; if the task needs one, say so and ask for access as the task prompt describes instead of working around it.
 - Before your first tool call, and whenever you change direction, say in one sentence what you are about to do and why. It is shown in the session.
 - When you are done, answer (no tool call) in proportion to the task: one or two sentences for a trivial change, a short note for a real one. Use the headings "What changed", "How it was verified" and "Notes" only when each has something to say, and leave out any that would be empty. Never restate the ticket and never pad. If the task asks for a review or triage, put the findings there instead.
@@ -859,7 +866,7 @@ async function mapLimit(items, limit, worker) {
  * @param {{definitions: object[], call: (name: string, args: string) => Promise<{ok: boolean, output: string}>}} options.tools
  * @param {{usage?: (usage: {prompt: number, completion: number, total: number, requests: number}) => void, delta: (text: string) => void, reasoning?: (text: string) => void, toolStart: (id: string, name: string, input: string) => void, toolEnd: (id: string, ok: boolean, output: string) => void, questions?: (questions: string[]) => void}} options.emit
  */
-export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 200, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true, targetedChecks = true, perTurnSummary = true, harness = null, critique = null, dryRun = null, recordPlan = true, toolArgRepair = true, toolOutputBudget = null, failureMemory = null, costPolicy = null }) {
+export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, reflection = 'brief', fetchImpl = fetch, maxSteps = 200, signal, requestTimeoutMs = 180_000, canRequestAccess = false, canRequestCapability = false, canRequestContext = false, canComment = false, canShare = false, canReportParent = false, canTestEnvironments = false, autonomous = false, maxRetries = 3, generation = {}, system = SYSTEM_PROMPT, explore = null, contextBudgetTokens = DEFAULT_CONTEXT_BUDGET_TOKENS, selfCheck = true, changedFiles = null, sleepImpl = sleep, checkpointDir = null, resume = false, deterministic = false, cassette = null, clock = null, seed = 42, toolRetry = null, recovery = null, stop = null, budgets = null, steering = null, cacheLayout = false, parallelTools = true, contract = null, workspaceRoot = process.env.AGENT_WORKSPACE || process.cwd(), toolPolicy = null, questionBudget = 3, recordAssumptions = true, targetedChecks = true, perTurnSummary = true, harness = null, critique = null, dryRun = null, recordPlan = true, toolArgRepair = true, toolOutputBudget = null, failureMemory = null, costPolicy = null, toolBudgets = null, retrieval = null, outputHistory = null, modelFallback = null, editSnapshots = null, escalation = null }) {
     // The task contract is optional. When supplied (explicitly or as an agent-contract fence in the prompt) an empty or
     // unusable one rejects the run; a valid one is rendered into the user prompt and its structured checks become the
     // success contract the loop evaluates at safe boundaries.
@@ -885,13 +892,31 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     // Opt-in platform passes. Defaults come from the environment the worker was started with; explicit options win.
     const critiqueMode = critique ?? readCritiqueMode();
     const dryRunMode = dryRun ?? readDryRunMode();
+    // Per-run guards and helpers. Each reads its own environment default; an explicit option wins, `false` turns it off.
+    const toolBudget = toolBudgets instanceof ToolBudgetTracker ? toolBudgets : new ToolBudgetTracker(toolBudgets === false ? { enabled: false } : toolBudgets ?? readToolBudgets());
+    const retrievalConfig = retrieval === false ? { tokens: 0 } : retrieval ?? readRetrievalConfig();
+    const commandHistory = outputHistory ?? new CommandOutputHistory();
+    const fallbackChain = modelFallback instanceof ModelFallbackChain
+        ? modelFallback
+        : modelFallback === false
+          ? null
+          : (() => {
+                const config = modelFallback ?? readModelFallback();
+                return config?.enabled && config.fallbacks?.length ? new ModelFallbackChain(config) : null;
+            })();
+    const snapshotStore = editSnapshots === false ? null : editSnapshots ?? snapshotStoreFor(workspaceRoot);
+    // Restoring only makes sense where this run can write: the read-only explorer sub-loop never sees the tool.
+    const canRestore = Boolean(snapshotStore && (tools.names ?? []).some((name) => WRITE_TOOLS.includes(canonicalToolName(name))));
+    const helpLimit = escalation === false ? 0 : readHelpLimit();
+    let helpsUsed = 0;
+    const canEscalate = !autonomous && helpLimit > 0 && typeof emit.questions === 'function' && typeof emit.present === 'function';
     const present = (card) => { if (card && typeof emit.present === 'function') emit.present(card); };
     let latestPlan = null;
     let critiqueDone = false;
     const questionConfig = questionBudget && typeof questionBudget === 'object' ? questionBudget : { limit: Number(questionBudget) };
     const questionAllowance = new QuestionBudget({ limit: Number.isFinite(Number(questionConfig.limit)) ? Number(questionConfig.limit) : 3, used: questionConfig.used });
     // Fully autonomous: nobody answers, so the agent is not offered the question tool at all.
-    const definitions = stableDefinitions([...tools.definitions, ...(recordPlan ? [PLAN_WRITE] : []), ...(recordAssumptions ? [RECORD_ASSUMPTION] : []), ...(autonomous ? [] : [REQUEST_INFORMATION]), ...(canRequestAccess ? [REQUEST_ACCESS] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), ...(canRequestContext ? [REQUEST_CONTEXT] : []), ...(typeof emit.present === 'function' ? [PRESENT] : []), ...sharingDefinitions({ canComment, canShare, canReportParent, emit }), ...environmentDefinitions({ canTestEnvironments, emit }), ...(explore?.tools ? [EXPLORE] : [])]);
+    const definitions = stableDefinitions([...tools.definitions, ...(recordPlan ? [PLAN_WRITE] : []), ...(recordAssumptions ? [RECORD_ASSUMPTION] : []), ...(autonomous ? [] : [REQUEST_INFORMATION]), ...(canEscalate ? [REQUEST_HELP] : []), ...(canRestore ? [RESTORE_FILES] : []), ...(canRequestAccess ? [REQUEST_ACCESS] : []), ...(canRequestCapability ? [REQUEST_CAPABILITY] : []), ...(canRequestContext ? [REQUEST_CONTEXT] : []), ...(typeof emit.present === 'function' ? [PRESENT] : []), ...sharingDefinitions({ canComment, canShare, canReportParent, emit }), ...environmentDefinitions({ canTestEnvironments, emit }), ...(explore?.tools ? [EXPLORE] : [])]);
     const environmentSent = {};
     let messages = [
         { role: 'system', content: system },
@@ -902,16 +927,31 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     const notice = (payload) => { if (typeof emit.notice === 'function') emit.notice(payload); };
     const now = typeof clock === 'function' ? clock : deterministic ? () => Date.parse('2024-01-01T00:00:00.000Z') : Date.now;
     // Deterministic runs freeze the clock, temperature and seed; providers that do not support a field ignore it.
-    const ask = async (body) => {
-        const wire = deterministic ? { ...body, temperature: 0, seed } : body;
+    const ask = async (body, provider = null) => {
+        const withProvider = provider ? { ...body, model: provider.model } : body;
+        const wire = deterministic ? { ...withProvider, temperature: 0, seed } : withProvider;
         if (cassette) {
             const replayed = cassette.replayModel(wire);
             if (replayed) return replayed;
         }
-        const result = await complete({ baseUrl, apiKey, fetchImpl, signal, requestTimeoutMs, maxRetries, sleepImpl, body: wire });
+        const result = await complete({ baseUrl: provider?.baseUrl || baseUrl, apiKey: provider?.apiKey || apiKey, fetchImpl, signal, requestTimeoutMs, maxRetries, sleepImpl, body: wire });
         if (cassette) await cassette.recordModel(wire, result);
         return result;
     };
+    // Repository retrieval: BM25 over the checkout seeds the task with a bounded, citable selection. A cassette replays
+    // exact request bodies, so it is skipped there (a recording must not change because of a local index).
+    let retrievalState = null;
+    if (retrievalConfig?.tokens > 0 && !cassette) {
+        try {
+            const index = await buildFileIndex(workspaceRoot, { maxFiles: retrievalConfig.maxFiles, chunkLines: retrievalConfig.chunkLines, overlap: retrievalConfig.overlap });
+            const selection = selectWithinBudget(rankChunks(index, prompt, { topK: retrievalConfig.topK }), retrievalConfig.tokens);
+            if (selection.hits.length) {
+                messages[1] = { ...messages[1], content: `${messages[1].content}\n\n${retrievalSection(prompt, selection.hits)}` };
+                retrievalState = { tokens: selection.tokens, budgetTokens: retrievalConfig.tokens, dropped: selection.dropped, citations: selection.hits.map((hit) => `${hit.path}:${hit.startLine}-${hit.endLine}`) };
+                present(retrievalCard({ query: prompt, hits: selection.hits, tokens: selection.tokens, budgetTokens: retrievalConfig.tokens, dropped: selection.dropped, files: index.n }));
+            }
+        } catch { /* retrieval is extra context, never a reason to fail a run */ }
+    }
     const countUsage = (result) => {
         used.requests += 1;
         const usage = normalizeUsage(result?.usage);
@@ -983,6 +1023,8 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     const phaseModel = () => (harness?.phaseModels && currentPhase ? harness.phaseModels[currentPhase] : null);
     let recoveryLeft = recovery ? Math.max(1, recovery.attempts ?? 2) : 0;
     let planningExpected = false;
+    // The provider the run is on: null is the configured one, set after a model fallback.
+    let activeProvider = null;
     const elapsed = () => now() - (stopController?.startedAt ?? now());
 
     // Resume only from a validated snapshot; a dangling tool-call message means that step is asked again.
@@ -1027,6 +1069,17 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
     // Everything the platform appends to the model's answer, in a stable order. Empty sections are empty strings, so a
     // plain run's output is byte-for-byte what it always was.
     const platformSections = async () => `${assumptions.section()}${policy?.section() ?? ''}${contractStop?.section() ?? ''}${await changedSection()}`;
+    /** The guards that leave a trace in this run, for the job result and its telemetry. */
+    const featureSummary = () => ({
+        ...(retrievalState ? { retrieval: retrievalState } : {}),
+        ...(toolBudget.any() ? { toolBudgets: toolBudget.snapshot() } : {}),
+        ...(commandHistory.any() ? { outputDiffs: commandHistory.snapshot() } : {}),
+        ...(fallbackChain?.any() ? { modelFallback: fallbackChain.snapshot() } : {}),
+        ...(snapshotStore?.size() ? { editSnapshots: snapshotStore.snapshot() } : {}),
+    });
+    const presentSnapshots = () => {
+        if (snapshotStore?.size()) present(snapshotStore.card());
+    };
     const snapshot = async (step, phase = null) => {
         if (!checkpoint) return;
         try {
@@ -1050,9 +1103,10 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         const last = [...messages].reverse().find((message) => message.role === 'assistant' && typeof message.content === 'string' && message.content.trim());
         const heading = `> Stopped early (${reason.reason}): ${reason.detail}.`;
         const summary = `${heading}\n\n${last?.content?.trim() ?? ''}`.trim() + (await platformSections());
+        presentSnapshots();
         emit.delta(summary);
         await snapshot(step, currentPhase);
-        return { summary, steps: step, ...(latestPlan ? { plan: latestPlan } : {}), stopped: { reason: reason.reason, detail: reason.detail, atStep: step }, ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}) };
+        return { summary, steps: step, ...featureSummary(), ...(latestPlan ? { plan: latestPlan } : {}), stopped: { reason: reason.reason, detail: reason.detail, atStep: step }, ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}) };
     };
 
     // Model/tool replay goes through the cassette; a live tool call is retried only under the read/search policy and a
@@ -1076,8 +1130,18 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             const report = renderHookReport(results);
             if (results.some((result) => !result.ok)) return { ok: false, output: `BLOCKED BY HARNESS HOOK:${report}` };
         }
+        // Tool budgets: a hard refusal at 100% of the quota, so the call never runs and the run keeps its limits visible.
+        const allowance = toolBudget.before(name);
+        if (!allowance.allowed) {
+            toolBudget.refuse(allowance);
+            present(toolBudget.card());
+            return { ok: false, output: refusalText(allowance, toolBudget.warnAt) };
+        }
+        const startedAt = now();
         const result = await callToolWithPolicy(tools, name, effectiveArguments, { config: retryConfig, sleepImpl });
         if (result.fallbackUsed) policy?.noteFallback(name, result.fallbackName, step, `after ${result.attempts} attempt${result.attempts === 1 ? '' : 's'}`);
+        const timing = toolBudget.after(name, now() - startedAt);
+        if (timing.warning) present(toolBudget.card());
         const after = hooksFor(hookConfig, 'after_tool', name);
         if (after.length) {
             const results = await runHooks(after, 'after_tool', name, { cwd: workspaceRoot });
@@ -1164,6 +1228,15 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             recordRuntimeFeature('summary', { tool: name, chars: compacted.stats.chars, lines: compacted.stats.lines, errors: compacted.stats.errors, ...(compacted.rawPath ? { rawPath: compacted.rawPath } : {}) }, step);
             notice({ kind: 'runtime_features', feature: 'tool_output_summarised', tool: name, chars: compacted.stats.chars, ...(compacted.rawPath ? { rawPath: compacted.rawPath } : {}), step });
         }
+        // A repeat command's output is compared with its previous run: one short note says what changed, instead of the
+        // model having to notice it by re-reading. The raw output is the baseline, before any summarisation.
+        if (outcome.ok && canonical === 'run_command' && typeof checked.args?.command === 'string') {
+            const diff = commandHistory.compare(checked.args.command, String(outcome.output ?? ''));
+            if (diff.changed) {
+                output = `${diffNote(diff, { command: checked.args.command })}\n${output}`;
+                present(commandHistory.card());
+            }
+        }
         if (checked.repairs?.length) output = `[platform note] your arguments were repaired before this call: ${describeRepairs(checked.repairs)}.\n${output}`;
         const changedBefore = changed.size;
         if (canonical === 'run_command' || canonical === 'run_tests') ranCommand = true;
@@ -1230,7 +1303,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 const structure = mergeStructure(carriedStructure, structuredSpan(slice));
                 Object.assign(carriedStructure, structure);
                 try {
-                    const result = await ask({ model, stream: false, messages: [{ role: 'system', content: PROGRESS_SYSTEM }, { role: 'user', content: renderTranscript(slice) }], ...generationBody({ temperature: generation.temperature, maxTokens: 900 }) });
+                    const result = await ask({ model, stream: false, messages: [{ role: 'system', content: PROGRESS_SYSTEM }, { role: 'user', content: renderTranscript(slice) }], ...generationBody({ temperature: generation.temperature, maxTokens: 900 }) }, activeProvider);
                     countUsage(result);
                     summary = String(result?.choices?.[0]?.message?.content ?? '').trim();
                 } catch (error) {
@@ -1321,7 +1394,20 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
         }
         const activeModel = budgetChoice.model;
         const activeGeneration = { ...generation, ...(phase?.temperature !== undefined ? { temperature: phase.temperature } : {}) };
-        const result = await ask({ ...generationBody(activeGeneration), ...(lastStep ? { model: activeModel, messages, stream: false } : { model: activeModel, messages, tools: definitions, tool_choice: 'auto', stream: false }) });
+        const stepBody = { ...generationBody(activeGeneration), ...(lastStep ? { model: activeModel, messages, stream: false } : { model: activeModel, messages, tools: definitions, tool_choice: 'auto', stream: false }) };
+        let result;
+        try {
+            result = await ask(stepBody, activeProvider);
+        } catch (error) {
+            if (signal?.aborted || !(error instanceof ModelApiError)) throw error;
+            // Repeated provider failure (its own retries inside `complete` are exhausted): continue on a configured
+            // fallback. Never on the wrap-up step, and never for publication, which runs outside this loop.
+            const decision = fallbackChain?.decide({ model: activeProvider?.model ?? activeModel, baseUrl: activeProvider?.baseUrl ?? baseUrl, step, lastStep, publication: false, error });
+            if (!decision) throw error;
+            activeProvider = decision.provider;
+            present(fallbackChain.card());
+            result = await ask(stepBody, activeProvider);
+        }
         const message = result?.choices?.[0]?.message;
         if (!message) throw new ModelApiError('The model API returned no message');
         countUsage(result);
@@ -1440,7 +1526,7 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                     critiqueDone = true;
                     let critique = null;
                     try {
-                        const result = await ask({ model, stream: false, messages: [{ role: 'system', content: CRITIC_SYSTEM }, { role: 'user', content: buildCritiquePrompt({ task: prompt, diff, summary: text, changed: [...changed] }) }], ...generationBody({ temperature: 0, maxTokens: 800 }) });
+                        const result = await ask({ model, stream: false, messages: [{ role: 'system', content: CRITIC_SYSTEM }, { role: 'user', content: buildCritiquePrompt({ task: prompt, diff, summary: text, changed: [...changed] }) }], ...generationBody({ temperature: 0, maxTokens: 800 }) }, activeProvider);
                         countUsage(result);
                         critique = parseCritique(result?.choices?.[0]?.message?.content);
                     } catch (error) {
@@ -1457,8 +1543,9 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
             const outputRemaining = outputValidation.ok ? '' : remainingProblem(outputValidation.problems);
             const remaining = contractRemaining();
             const summary = (lastStep ? `> Ran out of its step budget (${maxSteps} steps): this is the state it stopped in.\n\n${text}` : text) + (remaining ? `\n\n${remaining}` : '') + outputRemaining + (remainingChecks ? `\n\n${remainingChecks}` : '') + (await platformSections());
+            presentSnapshots();
             emit.delta(summary);
-            return { summary, steps: step, ...(latestPlan ? { plan: latestPlan } : {}), ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}), ...(lastStep ? { budgetExhausted: true, ...(stopController ? { stopped: { reason: 'budget', detail: `the ${maxSteps}-step budget is exhausted`, atStep: step } } : {}) } : {}) };
+            return { summary, steps: step, ...featureSummary(), ...(latestPlan ? { plan: latestPlan } : {}), ...(assumptions.list().length ? { assumptions: assumptions.list() } : {}), ...(questionAllowance.used ? { questionBudget: { used: questionAllowance.used, limit: questionAllowance.limit } } : {}), ...(lastStep ? { budgetExhausted: true, ...(stopController ? { stopped: { reason: 'budget', detail: `the ${maxSteps}-step budget is exhausted`, atStep: step } } : {}) } : {}) };
         }
         // Asked for tools on the wrap-up turn: they are not run, and the run ends as it always did.
         if (lastStep) break;
@@ -1548,6 +1635,46 @@ export async function runAgent({ prompt, model, baseUrl, apiKey, tools, emit, re
                 present(planCard(latestPlan));
                 emit.toolEnd(id, true, 'Plan saved and shown in the session.');
                 messages.push({ role: 'tool', tool_call_id: id, content: planAck(latestPlan) });
+                continue;
+            }
+            // Escalation: the question ends the turn instead of a guess. The platform's answer flow shows it, parks the
+            // job and runs it again with the answer; the card says what the agent would assume without one.
+            if (name === 'request_help' && canEscalate) {
+                const { help, error } = parseHelp(parseArguments(call.function?.arguments));
+                if (error) {
+                    const problem = `ERROR: ${error}`;
+                    emit.toolEnd(id, false, problem);
+                    messages.push({ role: 'tool', tool_call_id: id, content: problem });
+                    continue;
+                }
+                if (helpsUsed >= helpLimit) {
+                    const problem = `ERROR: you already asked once this run (limit ${helpLimit}). Decide with the least risky assumption, record it if it matters, and continue.`;
+                    emit.toolEnd(id, false, problem);
+                    messages.push({ role: 'tool', tool_call_id: id, content: problem });
+                    continue;
+                }
+                helpsUsed += 1;
+                if (typeof emit.needsHelp === 'function') emit.needsHelp(helpPayload(help, { step }));
+                present(helpCard(help, { step }));
+                emit.toolEnd(id, true, `Asked a person: ${help.question}`);
+                emit.questions([help.question]);
+                return helpResult(help, { step });
+            }
+            // Edit snapshots: undo this run's changes from the backups taken before each write, all or a named few.
+            if (name === 'restore_files' && snapshotStore) {
+                const args = parseArguments(call.function?.arguments);
+                const paths = Array.isArray(args.paths) ? args.paths.filter((entry) => typeof entry === 'string' && entry.trim()) : null;
+                const restored = await snapshotStore.restore(paths);
+                const ok = !restored.failed.length && (restored.restored.length > 0 || !restored.missing.length);
+                const text = restoreAck(restored);
+                emit.toolEnd(id, ok, text);
+                messages.push({ role: 'tool', tool_call_id: id, content: ok ? text : `ERROR: ${text}` });
+                for (const path of restored.restored) changed.add(path);
+                if (restored.restored.length) {
+                    changeCalls += 1;
+                    stuck.reset();
+                }
+                present(snapshotStore.card());
                 continue;
             }
             if (name === 'record_assumption') {

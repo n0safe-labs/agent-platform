@@ -16,6 +16,7 @@ import { importsInSource, SymbolPatternError, symbolMatcher } from './code-searc
 import { formatJsonValue, JsonQueryError, parseJsonPath, queryJson } from './json-query.mjs';
 import { outlineLanguage, outlineSource } from './symbols.mjs';
 import { createSymbolIndex, gitCommit, readSymbolIndexConfig } from './symbol-index.mjs';
+import { snapshotStoreFor } from './edit-snapshots.mjs';
 
 // The outline engine lives in symbols.mjs so the symbol index and the tools share one implementation.
 export { outlineLanguage, outlineSource } from './symbols.mjs';
@@ -129,7 +130,13 @@ const TODO_STATES = ['pending', 'in_progress', 'completed'];
  * @param {{root: string, env?: object, readOnly?: boolean, enabled?: string[] | null}} options
  *   readOnly: leave out the tools that change files. enabled: only these tools (by their own names), when given.
  */
-export function createTools({ root, env = commandEnv(), readOnly = false, enabled = null }) {
+export function createTools({ root, env = commandEnv(), readOnly = false, enabled = null, snapshots = undefined }) {
+    // Every change is preceded by one bounded backup of the file (restore_files can undo it before the run finishes).
+    const snapshotStore = snapshots === false ? null : snapshots ?? (typeof root === 'string' ? snapshotStoreFor(root) : null);
+    const capture = async (resolved, relative) => {
+        if (!snapshotStore) return;
+        await snapshotStore.capture(resolved, relative);
+    };
     const definitions = [
         {
             name: 'list_files',
@@ -495,6 +502,7 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
         async write_file(args) {
             if (typeof args.content !== 'string') throw new ToolError('content must be a string');
             const { resolved, relative } = await confine(root, args.path, { write: true });
+            await capture(resolved, relative);
             await fs.mkdir(path.dirname(resolved), { recursive: true });
             await fs.writeFile(resolved, args.content);
             return `Wrote ${relative} (${args.content.length} characters)`;
@@ -507,6 +515,7 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             const count = text.split(args.old_text).length - 1;
             if (count === 0) throw new ToolError('old_text was not found');
             if (count > 1) throw new ToolError(`old_text matches ${count} places; include more context to make it unique`);
+            await capture(resolved, relative);
             await fs.writeFile(resolved, text.replace(args.old_text, () => String(args.new_text ?? '')));
             return `Edited ${relative}`;
         },
@@ -526,6 +535,7 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             const stat = await fs.lstat(resolved).catch(() => null);
             if (!stat) throw new ToolError('No such file');
             if (stat.isDirectory()) throw new ToolError('That is a directory: delete its files one by one');
+            await capture(resolved, relative);
             await fs.rm(resolved);
             return `Deleted ${relative}`;
         },
@@ -536,6 +546,7 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             const stat = await fs.lstat(from.resolved).catch(() => null);
             if (!stat || stat.isDirectory()) throw new ToolError('Move a file that exists (directories are not supported)');
             if (await fs.lstat(to.resolved).then(() => true, () => false)) throw new ToolError(`${to.relative} already exists`);
+            await capture(from.resolved, from.relative);
             await fs.mkdir(path.dirname(to.resolved), { recursive: true });
             await fs.rename(from.resolved, to.resolved);
             return `Moved ${from.relative} to ${to.relative}`;
@@ -647,6 +658,7 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
                 if (count > 1) throw fail(`old matches ${count} places; include more context to make it unique`);
                 text = text.replace(edit.old, () => String(edit.new ?? ''));
             }
+            await capture(resolved, relative);
             await fs.writeFile(resolved, text);
             return `Applied ${total} edit${total === 1 ? '' : 's'} to ${relative}`;
         },
@@ -699,6 +711,7 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             const dryRun = args.dry_run === true;
             if (!dryRun) {
                 for (const entry of planned) {
+                    await capture(entry.resolved, entry.relative);
                     if (entry.deleting) {
                         await fs.rm(entry.resolved);
                         continue;
@@ -969,6 +982,7 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
             const existing = await fs.stat(path.join(root, testRelative)).catch(() => null);
             if (existing && args.overwrite !== true) throw new ToolError(`${testRelative} already exists; use replace_in_file to extend it, or pass overwrite=true`);
             const { resolved: testResolved } = await confine(root, testRelative, { write: true });
+            await capture(testResolved, testRelative);
             await fs.mkdir(path.dirname(testResolved), { recursive: true });
             await fs.writeFile(testResolved, args.content);
             return `Synthesized ${testRelative} for ${relative} after reading ${source.length} characters of the target (${args.content.length} test characters). This tool does NOT run tests: run it with run_tests.`;
@@ -1039,6 +1053,8 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
     return {
         definitions: offered.map((definition) => ({ type: 'function', function: definition })),
         names: Object.keys(handlers),
+        /** The run's bounded edit backups, shared with the loop's restore_files tool. */
+        snapshots: snapshotStore,
         /** Never throws: a tool failure is information for the model, not a crash. */
         async call(name, rawArguments) {
             const handler = handlers[name];
