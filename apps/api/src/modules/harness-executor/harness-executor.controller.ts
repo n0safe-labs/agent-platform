@@ -1,0 +1,44 @@
+import { Controller } from '@nestjs/common';
+import { Implement, implement } from '@orpc/nest';
+import { harnessContract } from '@agent-platform/api-contracts';
+import { HarnessExecutorService } from './harness-executor.service';
+
+/** Harness Studio's preview surface: validate, clone, move and compare stored harness documents. */
+@Controller()
+export class HarnessExecutorController {
+    constructor(private readonly harnesses: HarnessExecutorService) {}
+
+    @Implement(harnessContract.lint)
+    lint() {
+        return implement(harnessContract.lint).handler(async ({ input }) => this.harnesses.lint(input));
+    }
+
+    @Implement(harnessContract.clone)
+    clone() {
+        return implement(harnessContract.clone).handler(async ({ input }) => ({
+            document: await this.harnesses.clone(input),
+        }));
+    }
+
+    @Implement(harnessContract.export)
+    export() {
+        return implement(harnessContract.export).handler(async ({ input }) => ({
+            document: await this.harnesses.exportDocument(input),
+        }));
+    }
+
+    @Implement(harnessContract.import)
+    import() {
+        return implement(harnessContract.import).handler(async ({ input }) => this.harnesses.importDocument(input));
+    }
+
+    @Implement(harnessContract.simulate)
+    simulate() {
+        return implement(harnessContract.simulate).handler(async ({ input }) => this.harnesses.simulateCompile(input));
+    }
+
+    @Implement(harnessContract.diff)
+    diff() {
+        return implement(harnessContract.diff).handler(async ({ input }) => this.harnesses.diff(input.from, input.to));
+    }
+}

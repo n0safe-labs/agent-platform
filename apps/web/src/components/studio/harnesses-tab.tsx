@@ -1,14 +1,15 @@
 import { useState } from 'react';
-import { FlaskConicalIcon, HistoryIcon, PlayIcon, SaveIcon, ShieldCheckIcon, SparklesIcon } from 'lucide-react';
+import { HistoryIcon, SaveIcon, ShieldCheckIcon, SparklesIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
-import { Field, Notice, SelectField, TextField, toast } from '@/components/app/kit';
+import { Field, Notice, TextField, toast } from '@/components/app/kit';
 import { linesOf, names, num, parseJsonObject, prettyJson, str } from '@/lib/studio';
 import type { DocumentView } from './documents';
 import { useDocumentActions, useDocuments, useDocumentVersions } from './documents';
 import { DocumentGrid, EditorDialog, IssueList, JsonField, ResultBlock, VersionHistoryDialog } from './panels';
-import { compile, diffHarness, lint, parseHarness, simulate } from './specs';
+import { compile, lint, parseHarness } from './specs';
+import { HarnessCloneButton, HarnessDiffPanel, HarnessSimulatePanel, HarnessTransfer, HarnessValidationPanel } from './harness-tools';
 
 interface PhaseLine {
     id: string;
@@ -173,13 +174,6 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
     const [compiled, setCompiled] = useState<unknown>(undefined);
     const [providedText, setProvidedText] = useState('{\n  \n}');
     const [providedProblem, setProvidedProblem] = useState('');
-    const [eventKind, setEventKind] = useState('manual');
-    const [eventRisk, setEventRisk] = useState<'low' | 'medium' | 'high'>('low');
-    const [eventFiles, setEventFiles] = useState('');
-    const [simulation, setSimulation] = useState<unknown>(undefined);
-    const [compareFrom, setCompareFrom] = useState('');
-    const [compareTo, setCompareTo] = useState('');
-    const [compareResult, setCompareResult] = useState<unknown>(undefined);
 
     const build = (): Record<string, unknown> => ({
         id: str(data.id, document.key),
@@ -270,8 +264,6 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
         }
     };
 
-    const versionOptions = (versions.data?.documents ?? []).map((entry) => ({ value: String(entry.version), label: `v${entry.version} · ${entry.key}` }));
-
     return (
         <EditorDialog
             title={`Harness · ${document.key}`}
@@ -358,54 +350,11 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
                     </section>
                 ) : null}
 
-                <section className="grid gap-2 rounded-md border p-3">
-                    <p className="flex items-center gap-1.5 text-sm font-medium"><FlaskConicalIcon className="size-4" /> Simulate a task</p>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                        <TextField label="Event kind" value={eventKind} onChange={setEventKind} placeholder="issue, pull_request, schedule…" />
-                        <SelectField label="Risk" value={eventRisk} options={[{ value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' }, { value: 'high', label: 'High' }]} onChange={(value) => { if (value) setEventRisk(value); }} />
-                    </div>
-                    <Textarea value={eventFiles} rows={2} aria-label="Files in the event" placeholder="Files, one per line" className="font-mono text-xs" spellCheck={false} onChange={(event) => setEventFiles(event.target.value)} />
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="w-fit"
-                        onClick={() => {
-                            const parsed = parsedOrProblems();
-                            if (parsed?.ok) setSimulation(simulate(parsed.value, { kind: eventKind.trim() || 'manual', files: linesOf(eventFiles), risk: eventRisk }));
-                        }}
-                    >
-                        <PlayIcon /> Run simulation
-                    </Button>
-                    <ResultBlock label="Simulation" value={simulation} />
-                </section>
+                <HarnessValidationPanel scope={document.scope} key={document.key} version={document.version} />
 
-                <section className="grid gap-2 rounded-md border p-3">
-                    <p className="text-sm font-medium">Compare two stored versions</p>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                        <SelectField label="From" value={compareFrom} options={versionOptions} onChange={setCompareFrom} placeholder="Version…" />
-                        <SelectField label="To" value={compareTo} options={versionOptions} onChange={setCompareTo} placeholder="Version…" />
-                    </div>
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        className="w-fit"
-                        disabled={!compareFrom || !compareTo || compareFrom === compareTo}
-                        onClick={() => {
-                            const from = (versions.data?.documents ?? []).find((entry) => String(entry.version) === compareFrom);
-                            const to = (versions.data?.documents ?? []).find((entry) => String(entry.version) === compareTo);
-                            if (!from || !to) return;
-                            const parsedFrom = parseHarness(from.data);
-                            const parsedTo = parseHarness(to.data);
-                            if (!parsedFrom.ok || !parsedTo.ok) { setProblem('One of those versions does not match the harness schema.'); return; }
-                            setCompareResult(diffHarness(parsedFrom.value, parsedTo.value));
-                        }}
-                    >
-                        Compare
-                    </Button>
-                    <ResultBlock label="Version diff" value={compareResult} />
-                </section>
+                <HarnessSimulatePanel scope={document.scope} key={document.key} version={document.version} />
+
+                <HarnessDiffPanel scope={document.scope} key={document.key} versions={versions.data?.documents ?? []} />
 
                 <p className="text-xs text-muted-foreground">Tip: Ctrl/Cmd+S saves a new version. Keys are stable; use Duplicate for a new name.</p>
             </div>
@@ -420,6 +369,7 @@ export function HarnessesTab({ scope, canWrite }: { scope: string; canWrite: boo
 
     return (
         <>
+            <HarnessTransfer scope={scope} documents={documents.data?.documents ?? []} canWrite={canWrite} />
             <DocumentGrid
                 kind="harness"
                 scope={scope}
@@ -430,6 +380,7 @@ export function HarnessesTab({ scope, canWrite }: { scope: string; canWrite: boo
                 createLabel="New harness"
                 createData={HARNESS_STARTER}
                 summary={(document) => <HarnessSummary data={document.data} documentKey={document.key} />}
+                extraActions={(document) => <HarnessCloneButton document={document} onCloned={setEditing} />}
                 onOpen={setEditing}
                 onHistory={setHistory}
                 onCreated={setEditing}

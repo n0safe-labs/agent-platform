@@ -6,11 +6,14 @@ import type {
     HarnessCompletionCheck,
     HarnessLayer,
     HarnessLayerSpec,
+    HarnessLintIssue,
     HarnessOutputContract,
     HarnessPhaseRole,
     HarnessRuntimeCapabilityInput,
+    HarnessSpecDiff,
     HarnessStopCondition,
     HarnessVariableValues,
+    MissingHarnessCapability,
 } from '@agent-platform/api-contracts';
 
 /** Where a harness document lives. `kind` defaults to `harness`. */
@@ -155,4 +158,46 @@ export interface HarnessJobCompletionContract {
     requiredOutputs: string[];
     criteria: string[];
     verifyCommand: string;
+}
+
+export interface HarnessLintRequest {
+    document: HarnessDocumentRef;
+    knownTools?: string[];
+    readOnlyRoles?: HarnessPhaseRole[];
+    writeTools?: string[];
+    runtime?: HarnessRuntimeCapabilityInput;
+}
+
+export interface HarnessLintReport {
+    document: ResolvedHarnessDocument;
+    ok: boolean;
+    issues: HarnessLintIssue[];
+    errors: HarnessLintIssue[];
+    warnings: HarnessLintIssue[];
+    capabilities: {
+        required: string[];
+        checked: boolean;
+        satisfied: string[];
+        missing: MissingHarnessCapability[];
+    };
+}
+
+export interface HarnessCloneRequest {
+    from: HarnessDocumentRef;
+    to: { kind?: string; scope: string; key: string };
+    name?: string;
+}
+
+export interface HarnessImportRequest {
+    scope: string;
+    key: string;
+    data: Record<string, unknown>;
+    overwrite?: boolean;
+}
+
+export interface HarnessDiffReport {
+    from: ResolvedHarnessDocument;
+    to: ResolvedHarnessDocument;
+    diff: HarnessSpecDiff;
+    summary: string[];
 }

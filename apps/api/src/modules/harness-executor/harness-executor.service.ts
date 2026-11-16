@@ -1,9 +1,11 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import {
     assignHarnessAb,
     checkHarnessCapabilities,
     compileHarness,
+    diffHarnessSpecs,
     harnessSpecSchema,
+    lintHarness,
     mergeHarnessLayers,
     type HarnessCompileDiagnostic,
     type HarnessLayer,
@@ -11,19 +13,25 @@ import {
     type HarnessPhase,
     type HarnessRuntimeCapabilityInput,
     type HarnessSpec,
+    type HarnessSpecDiff,
 } from '@agent-platform/api-contracts';
 import { z } from 'zod';
 import { DocumentsService, type DocumentView } from '@/modules/documents/documents.service';
 import type {
     HarnessCapabilityGap,
     HarnessCapabilityKind,
+    HarnessCloneRequest,
+    HarnessDiffReport,
     HarnessDocumentRef,
     HarnessExecutionPhase,
     HarnessExecutionProfile,
     HarnessExecutionRefusal,
     HarnessExecutorRequest,
+    HarnessImportRequest,
     HarnessJobCompletionContract,
     HarnessJobContext,
+    HarnessLintReport,
+    HarnessLintRequest,
     HarnessModelRouting,
     HarnessPhaseModelRoutingInput,
 } from './harness-executor.types';
@@ -226,6 +234,62 @@ function diagnosticReason(diagnostic: HarnessCompileDiagnostic): string {
     return `${diagnostic.kind} "${diagnostic.name}": ${diagnostic.reason}`;
 }
 
+function completionChanges(before: HarnessSpec, after: HarnessSpec): string[] {
+    const labels = (spec: HarnessSpec): string[] => [
+        ...spec.completion.requirePhases.map((value) => `phase "${value}"`),
+        ...spec.completion.requireOutputs.map((value) => `output "${value}"`),
+        ...spec.completion.criteria.map((value) => `criterion "${value}"`),
+    ];
+    const previous = new Set(labels(before));
+    const next = new Set(labels(after));
+    const lines: string[] = [];
+    for (const label of next) if (!previous.has(label)) lines.push(`Completion check added: ${label}.`);
+    for (const label of previous) if (!next.has(label)) lines.push(`Completion check removed: ${label}.`);
+    if (before.completion.verifyCommand !== after.completion.verifyCommand) {
+        lines.push(
+            `Verify command changed from "${before.completion.verifyCommand || 'none'}" to "${after.completion.verifyCommand || 'none'}".`,
+        );
+    }
+    return lines;
+}
+
+/** Plain-language lines over a structured spec diff, for the Studio's version comparison. */
+export function summarizeHarnessDiff(diff: HarnessSpecDiff, completionLines: readonly string[] = []): string[] {
+    if (diff.identical) return ['No changes between these versions.'];
+
+    const lines: string[] = [];
+    for (const field of diff.changedFields) {
+        if (field === 'completion') {
+            if (completionLines.length > 0) lines.push(...completionLines);
+            else lines.push('Completion checks changed.');
+        } else if (field === 'maxSteps') continue; // Already covered by the budget lines.
+        else if (field === 'metadata') lines.push('Metadata changed.');
+        else lines.push(`Harness ${field} changed.`);
+    }
+    for (const id of diff.addedPhases) lines.push(`Phase "${id}" was added.`);
+    for (const id of diff.removedPhases) lines.push(`Phase "${id}" was removed.`);
+    for (const change of diff.changedPhases) {
+        const fields = change.changes.filter((field) => field !== 'prompt' && field !== 'budgets');
+        if (fields.length > 0) lines.push(`Phase "${change.id}" changed: ${fields.join(', ')}.`);
+    }
+    if (diff.tools.added.length > 0) lines.push(`Tools newly allowed: ${diff.tools.added.join(', ')}.`);
+    if (diff.tools.removed.length > 0) lines.push(`Tools no longer allowed: ${diff.tools.removed.join(', ')}.`);
+    if (diff.tools.deniedAdded.length > 0) lines.push(`Tools newly denied: ${diff.tools.deniedAdded.join(', ')}.`);
+    if (diff.tools.deniedRemoved.length > 0) lines.push(`Tools no longer denied: ${diff.tools.deniedRemoved.join(', ')}.`);
+    for (const prompt of diff.prompts) {
+        lines.push(`Phase "${prompt.phaseId}" prompt changed (${prompt.before.length} → ${prompt.after.length} characters).`);
+    }
+    for (const budget of diff.budgets) {
+        const scope = budget.scope === 'harness' ? 'Harness' : `Phase "${budget.scope.replace(/^phase:/, '')}"`;
+        lines.push(`${scope} ${budget.field} changed from ${budget.before} to ${budget.after}.`);
+    }
+    for (const name of diff.variables.added) lines.push(`Variable "${name}" was added.`);
+    for (const name of diff.variables.removed) lines.push(`Variable "${name}" was removed.`);
+    for (const name of diff.variables.changed) lines.push(`Variable "${name}" changed.`);
+
+    return lines;
+}
+
 function buildRefusal(
     diagnostics: readonly HarnessCompileDiagnostic[],
     gaps: readonly HarnessCapabilityGap[],
@@ -372,6 +436,92 @@ export class HarnessExecutorService {
             requiredOutputs: checks.filter((check) => check.kind === 'output').map((check) => check.value),
             criteria: checks.filter((check) => check.kind === 'criterion').map((check) => check.value),
             verifyCommand: checks.find((check) => check.kind === 'command')?.value ?? '',
+        };
+    }
+
+    /** Static validation of a stored harness, including the runtime features it would need. No job is created. */
+    async lint(request: HarnessLintRequest): Promise<HarnessLintReport> {
+        const document = await this.read(request.document);
+        const spec = parseSpec(document.data);
+        const knownTools = request.knownTools ?? (request.runtime?.tools?.length ? request.runtime.tools : undefined);
+        const result = lintHarness(spec, {
+            readOnlyRoles: request.readOnlyRoles,
+            writeTools: request.writeTools,
+            ...(knownTools ? { knownTools } : {}),
+        });
+        const capabilities = {
+            required: [...spec.requiredCapabilities],
+            checked: request.runtime !== undefined,
+            satisfied: [] as string[],
+            missing: [] as HarnessLintReport['capabilities']['missing'],
+        };
+        if (request.runtime) {
+            const check = checkHarnessCapabilities(spec.requiredCapabilities, request.runtime);
+            capabilities.satisfied = check.satisfied;
+            capabilities.missing = check.missing;
+        }
+        return {
+            document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
+            ok: result.ok && capabilities.missing.length === 0,
+            issues: result.issues,
+            errors: result.errors,
+            warnings: result.warnings,
+            capabilities,
+        };
+    }
+
+    /** Copy a stored harness to another key or scope. Refuses to overwrite the destination. */
+    async clone(request: HarnessCloneRequest): Promise<DocumentView> {
+        const source = await this.read(request.from);
+        const spec = parseSpec(source.data);
+        const kind = request.to.kind ?? source.kind;
+        const existing = (await this.documents.list(kind, request.to.scope)).some((document) => document.key === request.to.key);
+        if (existing) {
+            throw new ConflictException(`A ${kind} document named “${request.to.key}” already exists in ${request.to.scope}`);
+        }
+        const data: Record<string, unknown> = {
+            ...spec,
+            id: request.to.key,
+            ...(request.name ? { name: request.name } : {}),
+        };
+        return this.documents.put(kind, request.to.scope, request.to.key, data);
+    }
+
+    /** The stored harness document as-is, for a JSON download. */
+    async exportDocument(ref: HarnessDocumentRef): Promise<DocumentView> {
+        return this.read(ref);
+    }
+
+    /** Validate a pasted or uploaded harness and store it; a collision is refused unless `overwrite` is set. */
+    async importDocument(request: HarnessImportRequest): Promise<{ document: DocumentView; created: boolean }> {
+        const spec = parseSpec(request.data);
+        const existing = (await this.documents.list('harness', request.scope)).some((document) => document.key === request.key);
+        if (existing && !request.overwrite) {
+            throw new ConflictException(`A harness named “${request.key}” already exists in ${request.scope}`);
+        }
+        const document = await this.documents.put('harness', request.scope, request.key, { ...spec, id: request.key });
+        return { document, created: !existing };
+    }
+
+    /** Compile a stored harness with sample inputs without creating a job; also lints it. */
+    async simulateCompile(request: Omit<HarnessExecutorRequest, 'jobId' | 'ab' | 'substitutes'>): Promise<{ profile: HarnessExecutionProfile; lint: HarnessLintReport }> {
+        const profile = await this.buildProfile(request);
+        const lint = await this.lint({ document: request.document, runtime: request.runtime });
+        return { profile, lint };
+    }
+
+    /** Compare two stored versions and describe the prompt, tool, budget and completion changes. */
+    async diff(from: HarnessDocumentRef, to: HarnessDocumentRef): Promise<HarnessDiffReport> {
+        const before = await this.read(from);
+        const after = await this.read(to);
+        const beforeSpec = parseSpec(before.data);
+        const afterSpec = parseSpec(after.data);
+        const diff = diffHarnessSpecs(beforeSpec, afterSpec);
+        return {
+            from: { kind: before.kind, scope: before.scope, key: before.key, version: before.version },
+            to: { kind: after.kind, scope: after.scope, key: after.key, version: after.version },
+            diff,
+            summary: summarizeHarnessDiff(diff, completionChanges(beforeSpec, afterSpec)),
         };
     }
 

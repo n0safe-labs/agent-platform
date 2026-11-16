@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { harnessLayerSchema, harnessSpecSchema, type HarnessLayerSpec } from '@agent-platform/api-contracts';
 import { describe, expect, it } from 'vitest';
 import type { DocumentsService, DocumentView } from '@/modules/documents/documents.service';
@@ -34,6 +34,16 @@ class FakeDocumentsService {
         const row = version ? rows.find((entry) => entry.version === version) : [...rows].sort((a, b) => b.version - a.version)[0];
         if (!row) throw new Error(`missing document ${kind}/${scope}/${key}@${version ?? 'current'}`);
         return row;
+    }
+
+    async list(kind?: string, scope?: string): Promise<DocumentView[]> {
+        return [...this.rows.values()]
+            .map((versions) => [...versions].sort((a, b) => b.version - a.version)[0]!)
+            .filter((row) => (!kind || row.kind === kind) && (!scope || row.scope === scope));
+    }
+
+    async put(kind: string, scope: string, key: string, data: Record<string, unknown>): Promise<DocumentView> {
+        return this.seed(scope, key, data, { kind });
     }
 }
 
@@ -347,5 +357,137 @@ describe('HarnessExecutorService', () => {
         await expect(
             service.buildProfile({ document: { scope: 'global', key: 'build' }, variables: { task: 'x' } }),
         ).rejects.toBeInstanceOf(BadRequestException);
+    });
+
+    it('lints tools, budgets, completion references and missing runtime features', async () => {
+        const fake = new FakeDocumentsService();
+        seedBuild(fake, {
+            variables: [{ name: 'task', type: 'string', required: true }],
+            maxSteps: 10,
+            requiredCapabilities: ['feature:sandbox'],
+            tools: { allow: ['ghost_tool', 'write_file'] },
+            phases: [
+                { id: 'plan', name: 'Plan', role: 'planner', prompt: 'Plan {{task}}', tools: { allow: ['ghost_tool'] }, budgets: { maxSteps: 50 } },
+                { id: 'review', name: 'Review', role: 'reviewer', prompt: 'Review', tools: { allow: ['write_file'] }, requires: ['missing_phase'] },
+            ],
+            completion: { requirePhases: ['ghost_phase'], requireOutputs: [], criteria: [], verifyCommand: '' },
+        });
+        const service = serviceFor(fake);
+
+        const report = await service.lint({
+            document: { scope: 'global', key: 'build' },
+            knownTools: ['read_file', 'write_file'],
+            runtime: { features: [], tools: ['read_file'], providers: [] },
+        });
+
+        expect(report.ok).toBe(false);
+        const codes = report.issues.map((issue) => issue.code);
+        expect(codes).toContain('unknown_tool');
+        expect(codes).toContain('budget_conflict');
+        expect(codes).toContain('missing_phase_reference');
+        expect(report.warnings.some((issue) => issue.code === 'unresolved_variable')).toBe(true);
+        expect(report.capabilities).toMatchObject({
+            checked: true,
+            required: ['feature:sandbox'],
+            satisfied: [],
+        });
+        expect(report.capabilities.missing.map((gap) => gap.capability)).toEqual(['feature:sandbox']);
+    });
+
+    it('clones a harness to a new key and scope but refuses a collision', async () => {
+        const fake = new FakeDocumentsService();
+        seedBuild(fake);
+        const service = serviceFor(fake);
+
+        const cloned = await service.clone({
+            from: { scope: 'global', key: 'build' },
+            to: { scope: 'team', key: 'build-copy' },
+            name: 'Team build',
+        });
+
+        expect(cloned.key).toBe('build-copy');
+        expect(cloned.scope).toBe('team');
+        expect(cloned.version).toBe(1);
+        expect(cloned.data).toMatchObject({ id: 'build-copy', name: 'Team build' });
+
+        await expect(
+            service.clone({ from: { scope: 'global', key: 'build' }, to: { scope: 'team', key: 'build-copy' } }),
+        ).rejects.toBeInstanceOf(ConflictException);
+        await expect(
+            service.clone({ from: { scope: 'global', key: 'build' }, to: { scope: 'global', key: 'build' } }),
+        ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('imports a validated harness and refuses to overwrite without permission', async () => {
+        const fake = new FakeDocumentsService();
+        const service = serviceFor(fake);
+
+        const imported = await service.importDocument({ scope: 'team', key: 'imported', data: harness() });
+        expect(imported.created).toBe(true);
+        expect(imported.document.data.id).toBe('imported');
+
+        await expect(service.importDocument({ scope: 'team', key: 'imported', data: harness() })).rejects.toBeInstanceOf(ConflictException);
+        const overwritten = await service.importDocument({ scope: 'team', key: 'imported', data: harness(), overwrite: true });
+        expect(overwritten.created).toBe(false);
+        expect(overwritten.document.version).toBe(2);
+    });
+
+    it('simulates compilation with sample variables and exposes refusal reasons', async () => {
+        const fake = new FakeDocumentsService();
+        seedBuild(fake);
+        const service = serviceFor(fake);
+
+        const refused = await service.simulateCompile({ document: { scope: 'global', key: 'build' } });
+        expect(refused.profile.ok).toBe(false);
+        expect(refused.profile.refusal?.missingVariables).toEqual(['task']);
+        expect(refused.lint.document.key).toBe('build');
+
+        const compiled = await service.simulateCompile({
+            document: { scope: 'global', key: 'build' },
+            variables: { task: 'fix login' },
+            runtime: { features: [], tools: ['read_file', 'write_file', 'run_command'], providers: [] },
+        });
+        expect(compiled.profile.ok).toBe(true);
+        expect(compiled.profile.systemPrompt).toContain('Plan fix login');
+        expect([...compiled.profile.toolAllowlist].sort()).toEqual(['read_file', 'write_file']);
+        expect(compiled.profile.budgets.maxSteps).toBe(15);
+        expect(compiled.profile.completionChecks).toHaveLength(4);
+    });
+
+    it('diffs two stored versions in plain language', async () => {
+        const fake = new FakeDocumentsService();
+        seedBuild(fake, {}, { version: 1 });
+        seedBuild(
+            fake,
+            {
+                phases: [
+                    { id: 'plan', name: 'Plan', role: 'planner', prompt: 'Plan {{task}} carefully', tools: { allow: ['read_file'] }, budgets: { maxSteps: 9 } },
+                    { id: 'implement', name: 'Implement', role: 'implementer', prompt: 'Do {{task}}', requires: ['plan'], tools: { allow: ['read_file'] }, budgets: { maxSteps: 10 } },
+                ],
+                tools: { allow: ['read_file'], deny: ['git_push'] },
+                completion: { requirePhases: ['implement'], requireOutputs: ['patch'], criteria: ['tests pass', 'docs updated'], verifyCommand: 'bun test' },
+                metadata: { modelRouting: { default: 'cheap', byPhase: { plan: 'strong' } } },
+            },
+            { version: 2 },
+        );
+        const service = serviceFor(fake);
+
+        const report = await service.diff(
+            { scope: 'global', key: 'build', version: 1 },
+            { scope: 'global', key: 'build', version: 2 },
+        );
+
+        expect(report.from.version).toBe(1);
+        expect(report.to.version).toBe(2);
+        expect(report.diff.identical).toBe(false);
+        expect(report.summary).toEqual(
+            expect.arrayContaining([
+                'Completion check added: criterion "docs updated".',
+                'Tools no longer allowed: write_file, run_command.',
+                'Tools newly denied: git_push.',
+                'Phase "plan" prompt changed (13 → 23 characters).',
+                'Phase "plan" maxSteps changed from 5 to 9.',
+            ]),
+        );
     });
 });
