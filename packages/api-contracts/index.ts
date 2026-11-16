@@ -29,6 +29,7 @@ import { skillsContract } from './modules/skills';
 import { evalsContract } from './modules/evals';
 import { promptPreviewContract } from './modules/prompt-preview';
 import { deliveryContract } from './modules/delivery';
+import { actionsContract } from './modules/actions';
 import { auditContract } from './modules/audit';
 import { notificationsContract } from './modules/notifications';
 import { runbooksContract } from './modules/runbooks';
@@ -99,6 +100,8 @@ export const appContract = oc.router({
     promptPreview: promptPreviewContract,
     /** Delivery gates, security fixes, previews, rollback rehearsals and changesets */
     delivery: deliveryContract,
+    /** Contextual actions a person or agent can run on a project or job */
+    actions: actionsContract,
     /** Audit ledger, team digests and runbooks */
     audit: auditContract,
     notifications: notificationsContract,
