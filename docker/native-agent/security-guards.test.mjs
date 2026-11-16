@@ -186,6 +186,11 @@ test('command limits: output cap is reported, the timeout kills the shell and it
 
     const small = await runCommandBounded('printf hello', { maxOutputBytes: 100, timeoutMs: 10_000 });
     assert.deepEqual([small.truncated, small.output, small.code], [false, 'hello', 0]);
+    assert.deepEqual([small.stdout, small.stderr], ['hello', '']);
+
+    const both = await runCommandBounded('printf out; printf err >&2');
+    assert.equal(both.output, 'out\n[stderr]\nerr');
+    assert.deepEqual([both.stdout, both.stderr], ['out', 'err']);
 
     const slow = await runCommandBounded('sleep 30', { timeoutMs: 250 });
     assert.equal(slow.timedOut, true);

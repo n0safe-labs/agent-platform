@@ -181,6 +181,7 @@ export function redactSecrets(text, { secrets = [], env = null, limit = MAX_REDA
 // bytes and the truncation is reported (silently cutting output would make the model reason on a half file).
 export const COMMAND_ENV_ALLOWLIST = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TERM', 'TZ', 'TMPDIR', 'NODE_ENV', 'CI'];
 export const MAX_COMMAND_OUTPUT_BYTES = 64 * 1024;
+export const MAX_COMMAND_BUFFER_BYTES = 4 * 1024 * 1024;
 export const MAX_COMMAND_TIMEOUT_MS = 600_000;
 
 /** Only allowlisted variables reach a tool process. AGENT_* never does, even when the operator grants a name. */
@@ -197,9 +198,9 @@ export function scrubbedEnv(source = process.env, { granted = source?.AGENT_GRAN
 }
 
 /**
- * Runs `command` through bash with a wall-clock timeout, a byte cap on combined stdout+stderr and a process-group kill.
- * Resolves (never rejects) with {code, signal, timedOut, truncated, bytes, output}. `output` ends with a truncation
- * notice when the cap was hit.
+ * Runs `command` through bash with a wall-clock timeout, a byte cap on stdout+stderr together and a process-group kill.
+ * Resolves (never rejects) with {code, signal, timedOut, truncated, bytes, stdout, stderr, output}. `output` is stdout
+ * followed by "\n[stderr]\n" + stderr, then a truncation notice when the cap was hit.
  */
 export function runCommandBounded(command, {
     cwd = process.cwd(),
@@ -208,27 +209,27 @@ export function runCommandBounded(command, {
     maxOutputBytes = MAX_COMMAND_OUTPUT_BYTES,
 } = {}) {
     return new Promise((resolve) => {
-        const limit = Math.max(1, Math.min(MAX_COMMAND_OUTPUT_BYTES, Number(maxOutputBytes) || MAX_COMMAND_OUTPUT_BYTES));
+        const limit = Math.max(1, Math.min(MAX_COMMAND_BUFFER_BYTES, Number(maxOutputBytes) || MAX_COMMAND_OUTPUT_BYTES));
         const timeout = Math.max(1, Math.min(MAX_COMMAND_TIMEOUT_MS, Number(timeoutMs) || 120_000));
         let child;
         try {
             child = spawn('/bin/bash', ['-c', String(command ?? '')], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
         } catch (error) {
-            return resolve({ code: 1, signal: null, timedOut: false, truncated: false, bytes: 0, output: `failed to start: ${error?.message ?? 'error'}` });
+            return resolve({ code: 1, signal: null, timedOut: false, truncated: false, bytes: 0, stdout: '', stderr: '', output: `failed to start: ${error?.message ?? 'error'}` });
         }
-        const chunks = [];
+        const buffers = { stdout: [], stderr: [] };
         let size = 0;
         let truncated = false;
         let timedOut = false;
-        const keep = (chunk) => {
+        const keep = (name) => (chunk) => {
             if (size >= limit) { truncated = true; return; }
             const room = limit - size;
-            chunks.push(chunk.subarray(0, room));
+            buffers[name].push(chunk.subarray(0, room));
             size += Math.min(chunk.length, room);
             if (chunk.length > room) truncated = true;
         };
-        child.stdout.on('data', keep);
-        child.stderr.on('data', keep);
+        child.stdout.on('data', keep('stdout'));
+        child.stderr.on('data', keep('stderr'));
         const killTree = () => {
             try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* already gone */ } }
         };
@@ -236,19 +237,23 @@ export function runCommandBounded(command, {
         timer.unref?.();
         const finish = (code, signal) => {
             clearTimeout(timer);
-            const text = Buffer.concat(chunks).toString('utf8');
+            const stdout = Buffer.concat(buffers.stdout).toString('utf8');
+            const stderr = Buffer.concat(buffers.stderr).toString('utf8');
+            const text = stderr ? `${stdout}\n[stderr]\n${stderr}` : stdout;
             resolve({
                 code: code ?? (timedOut ? 124 : 1),
                 signal: signal ?? null,
                 timedOut,
                 truncated,
                 bytes: size,
+                stdout,
+                stderr,
                 output: truncated ? `${text}\n... [truncated at ${limit} bytes]` : text,
             });
         };
         child.on('error', (error) => {
             clearTimeout(timer);
-            resolve({ code: 1, signal: null, timedOut, truncated, bytes: size, output: `failed to start: ${error?.message ?? 'error'}` });
+            resolve({ code: 1, signal: null, timedOut, truncated, bytes: size, stdout: '', stderr: '', output: `failed to start: ${error?.message ?? 'error'}` });
         });
         child.on('close', finish);
     });

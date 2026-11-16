@@ -263,3 +263,30 @@ test('commands see an approved credential and nothing else secret', () => {
     assert.equal(env.OPENAI_API_KEY, undefined);
     assert.equal(env.AGENT_HOST_TOKEN, undefined);
 });
+
+test('run_command: exit code and [stderr] shape, timeout, output cap notice, scrubbed environment', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'native-runcmd-'));
+    madeDirs.push(root);
+    process.env.AGENT_MODEL_API_KEY_TEST = 'sk-leak-me-0123456789';
+    process.env.AHP_TOKEN_TEST = 'ahp-leak-me-0123456789';
+    try {
+        const tools = createTools({ root }); // default env is commandEnv(process.env)
+        const both = await tools.call('run_command', { command: 'printf out; printf err >&2' });
+        assert.match(both.output, /^exit code 0\nout\n\[stderr\]\nerr$/);
+
+        const envOut = await tools.call('run_command', { command: 'printf "model=[$AGENT_MODEL_API_KEY_TEST] ahp=[$AHP_TOKEN_TEST]"' });
+        assert.match(envOut.output, /^exit code 0\nmodel=\[\] ahp=\[\]$/);
+        assert.doesNotMatch(envOut.output, /sk-leak|ahp-leak/);
+
+        const slow = await tools.call('run_command', { command: 'sleep 5', timeout_seconds: 1 });
+        assert.match(slow.output, /^\[timed out after 1s\]\nexit code 1\n/);
+
+        const big = await tools.call('run_command', { command: `node -e "process.stdout.write('x'.repeat(200000))"` });
+        assert.match(big.output, /exit code 0/);
+        assert.match(big.output, /truncated at 65536 bytes/);
+        assert.ok(big.output.length < 21_000, `the visible output stays capped (${big.output.length})`);
+    } finally {
+        delete process.env.AGENT_MODEL_API_KEY_TEST;
+        delete process.env.AHP_TOKEN_TEST;
+    }
+});

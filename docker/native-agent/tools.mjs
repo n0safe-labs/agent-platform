@@ -6,6 +6,7 @@ import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { headTail, summarizeSearch } from './output.mjs';
+import { MAX_COMMAND_BUFFER_BYTES, MAX_COMMAND_OUTPUT_BYTES, runCommandBounded, scrubbedEnv } from './guards.mjs';
 import { coverageDeltaReport, DEFAULT_BASELINE_FILES, parseCoverageBaseline, parseCoveragePercent } from './coverage.mjs';
 import { defaultCoverageCommand, defaultTestCommand, discoverProjectCommands, readGuidelines, readSkill, renderProjectCommands } from './project-info.mjs';
 import { parseTestOutput, rawTail } from './test-parsers.mjs';
@@ -55,33 +56,20 @@ export async function confine(root, input, { write = false } = {}) {
     return { resolved, relative: relative || '.' };
 }
 
-function run(command, { cwd, timeoutMs, env, maxOutput = MAX_OUTPUT }) {
-    return new Promise((resolve) => {
-        const child = execFile('/bin/bash', ['-lc', command], { cwd, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env }, (error, stdout, stderr) => {
-            const timedOut = Boolean(error && error.killed);
-            resolve({
-                code: error ? (typeof error.code === 'number' ? error.code : 1) : 0,
-                timedOut,
-                output: truncate(`${stdout}${stderr ? `\n[stderr]\n${stderr}` : ''}`, maxOutput),
-            });
-        });
-        child.stdin?.end();
-    });
+/** Shell commands run bounded: own process group (timeout kills the tree), byte-capped output with an honest notice. */
+async function run(command, { cwd, timeoutMs, env, maxOutput = MAX_OUTPUT, maxOutputBytes = MAX_COMMAND_BUFFER_BYTES }) {
+    const result = await runCommandBounded(command, { cwd, timeoutMs, env, maxOutputBytes });
+    return {
+        // Keep the historical exit code for a kill: the timeout line already says what happened.
+        code: result.timedOut ? 1 : result.code,
+        timedOut: result.timedOut,
+        output: truncate(result.output, maxOutput),
+    };
 }
 
-/** Environment for commands: no model credentials, no tokens. */
+/** Environment for commands: no model credentials, no tokens. See guards.scrubbedEnv. */
 export function commandEnv(source = process.env) {
-    const allowed = ['PATH', 'HOME', 'LANG', 'LC_ALL', 'TERM', 'TZ', 'NODE_ENV', 'CI'];
-    const env = {};
-    for (const key of allowed) if (source[key]) env[key] = source[key];
-    // Credentials a person approved for this run (AGENT_GRANTED_SECRETS lists their names): available to commands, nothing else is.
-    for (const key of String(source.AGENT_GRANTED_SECRETS ?? '').split(',')) {
-        const name = key.trim();
-        if (/^[A-Z][A-Z0-9_]{1,63}$/.test(name) && !name.startsWith('AGENT_') && source[name]) env[name] = source[name];
-    }
-    env.CI = env.CI ?? '1';
-    env.GIT_TERMINAL_PROMPT = '0';
-    return env;
+    return scrubbedEnv(source);
 }
 
 
@@ -1114,7 +1102,7 @@ export function createTools({ root, env = commandEnv(), readOnly = false, enable
         async run_command(args) {
             if (typeof args.command !== 'string' || !args.command.trim()) throw new ToolError('command is required');
             const seconds = Math.min(600, Math.max(1, Number(args.timeout_seconds) || 120));
-            const result = await run(args.command, { cwd: root, timeoutMs: seconds * 1000, env });
+            const result = await run(args.command, { cwd: root, timeoutMs: seconds * 1000, env, maxOutputBytes: MAX_COMMAND_OUTPUT_BYTES });
             return `${result.timedOut ? `[timed out after ${seconds}s]\n` : ''}exit code ${result.code}\n${result.output}`;
         },
     };
