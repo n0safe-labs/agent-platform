@@ -14,6 +14,7 @@ import {
     type PlatformHealthReport,
     type PlatformPermissionRequest,
     type PlatformPlugin,
+    type PlatformApprovalSummary,
     type PlatformPullRequestReview,
     type PlatformOperations,
     type PluginContext,
@@ -244,6 +245,42 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
             revokePullRequestReview: async (ctx, repo, number) => {
                 const { client } = await this.client(ctx);
                 await client.unapproveMergeRequest(repo, number);
+            },
+            /** Approval rules plus who has approved, read-only; a missing endpoint (CE) is reported in notes, never fatal. */
+            pullRequestApprovalRules: async (ctx, repo, number): Promise<PlatformApprovalSummary> => {
+                const { client } = await this.client(ctx);
+                const notes: string[] = [];
+                const approvals = await client.mergeRequestApprovals(repo, number).catch((error: unknown) => {
+                    notes.push(`Approvals: ${error instanceof Error ? error.message : String(error)}`);
+                    return null;
+                });
+                const state = await client.mergeRequestApprovalState(repo, number).catch((error: unknown) => {
+                    notes.push(`Approval rules: ${error instanceof Error ? error.message : String(error)}`);
+                    return null;
+                });
+                if (state === null && notes.length === 0) notes.push('This GitLab instance does not expose approval rules for the merge request.');
+                const rules = (state?.rules ?? []).map((rule) => {
+                    const approvedBy = (rule.approved_by ?? []).map((user) => user.username ?? '').filter(Boolean);
+                    const required = rule.approvals_required ?? 0;
+                    return {
+                        id: rule.id ?? null,
+                        name: rule.name ?? 'Approval rule',
+                        approvalsRequired: required,
+                        approvedBy,
+                        eligible: [...(rule.eligible_approvers ?? []).map((user) => user.username ?? ''), ...(rule.users ?? []).map((user) => user.username ?? ''), ...(rule.groups ?? []).map((group) => group.name ?? '')].filter(Boolean),
+                        remaining: Math.max(0, required - approvedBy.length),
+                    };
+                });
+                const approvedBy = [...new Set([...(approvals?.approved_by ?? []).map((entry) => entry.user?.username ?? '').filter(Boolean), ...rules.flatMap((rule) => rule.approvedBy)])];
+                const approvalsRequired = approvals?.approvals_required ?? rules.reduce((sum, rule) => sum + rule.approvalsRequired, 0);
+                return {
+                    number,
+                    approvalsRequired,
+                    approvalsLeft: approvals?.approvals_left ?? Math.max(0, approvalsRequired - approvedBy.length),
+                    approvedBy,
+                    rules,
+                    notes,
+                };
             },
             addIssueComment: async (ctx, scope, number, body) => {
                 const { client, creds } = await this.client(ctx);

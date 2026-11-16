@@ -399,6 +399,123 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
             }),
         )
         .output(z.object({ ok: z.boolean(), message: z.string().nullable(), number: z.number().nullable(), url: z.string().nullable() })),
+    issueTemplates: oc
+        .route({ method: 'GET', path: '/issues/templates', summary: 'Issue templates of a repository (markdown templates and issue forms)' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
+        .output(
+            z
+                .object({
+                    templates: z.array(
+                        z.object({
+                            id: z.string(),
+                            name: z.string(),
+                            description: z.string().nullable(),
+                            title: z.string().nullable(),
+                            labels: z.array(z.string()),
+                            body: z.string(),
+                            fields: z.array(
+                                z.object({
+                                    id: z.string(),
+                                    label: z.string(),
+                                    type: z.string(),
+                                    required: z.boolean(),
+                                    description: z.string().nullable(),
+                                    options: z.array(z.string()),
+                                }),
+                            ),
+                        }),
+                    ),
+                })
+                .nullable(),
+        ),
+    createIssueFromTemplate: oc
+        .route({ method: 'POST', path: '/issues/from-template', summary: 'Open an issue from one of the repository issue templates' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                /** The template file name (`bug.yml`). */
+                templateId: z.string().trim().min(1).max(200),
+                title: z.string().trim().min(1).max(300).optional(),
+                /** Form values keyed by field id. A required field that is missing is refused. */
+                fields: z.record(z.string(), z.string().max(10_000)).optional(),
+                labels: z.array(z.string().trim().min(1).max(200)).max(20).optional(),
+            }),
+        )
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable(), number: z.number().nullable(), url: z.string().nullable() })),
+    pullRequestAutoMerge: oc
+        .route({ method: 'GET', path: '/operations/pull-request/auto-merge', summary: 'Whether a pull request is set to merge by itself, and how' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.coerce.number().int().positive() }))
+        .output(
+            z
+                .object({
+                    number: z.number(),
+                    enabled: z.boolean(),
+                    method: z.string().nullable(),
+                    enabledBy: z.string().nullable(),
+                    mergeable: z.boolean().nullable(),
+                    notes: z.array(z.string()),
+                })
+                .nullable(),
+        ),
+    setPullRequestAutoMerge: oc
+        .route({ method: 'POST', path: '/operations/pull-request/auto-merge', summary: 'Turn auto-merge on (with a method) or off on a pull request' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                number: z.number().int().positive(),
+                enabled: z.boolean(),
+                method: z.enum(['merge', 'squash', 'rebase']).optional(),
+            }),
+        )
+        .output(
+            z.object({
+                ok: z.boolean(),
+                message: z.string().nullable(),
+                state: z.object({ number: z.number(), enabled: z.boolean(), method: z.string().nullable(), enabledBy: z.string().nullable(), mergeable: z.boolean().nullable(), notes: z.array(z.string()) }).nullable(),
+            }),
+        ),
+    branchProtection: oc
+        .route({ method: 'GET', path: '/operations/branch-protection', summary: 'Read-only summary of a branch protection rule (checks, reviews, restrictions)' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), branch: z.string().trim().min(1).max(300).optional() }))
+        .output(
+            z
+                .object({
+                    branch: z.string(),
+                    protected: z.boolean(),
+                    requiredChecks: z.object({ strict: z.boolean(), contexts: z.array(z.string()) }),
+                    requiredReviews: z.object({ count: z.number(), dismissStale: z.boolean(), requireCodeOwners: z.boolean(), requireLastPushApproval: z.boolean() }).nullable(),
+                    enforceAdmins: z.boolean(),
+                    restrictions: z.object({ users: z.array(z.string()), teams: z.array(z.string()), apps: z.array(z.string()) }).nullable(),
+                    allowForcePushes: z.boolean().nullable(),
+                    requiredLinearHistory: z.boolean().nullable(),
+                    notes: z.array(z.string()),
+                })
+                .nullable(),
+        ),
+    pullRequestApprovalRules: oc
+        .route({ method: 'GET', path: '/operations/pull-request/approvals', summary: 'Approval rules and current approvals of one merge request' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.coerce.number().int().positive() }))
+        .output(
+            z
+                .object({
+                    number: z.number(),
+                    approvalsRequired: z.number(),
+                    approvalsLeft: z.number(),
+                    approvedBy: z.array(z.string()),
+                    rules: z.array(
+                        z.object({
+                            id: z.number().nullable(),
+                            name: z.string(),
+                            approvalsRequired: z.number(),
+                            approvedBy: z.array(z.string()),
+                            eligible: z.array(z.string()),
+                            remaining: z.number(),
+                        }),
+                    ),
+                    notes: z.array(z.string()),
+                })
+                .nullable(),
+        ),
     triageWorkItems: oc
         .route({ method: 'GET', path: '/work-items/triage', summary: 'Open issues with labels, assignees and age, for triage' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), limit: z.coerce.number().int().min(1).max(100).default(30) }))

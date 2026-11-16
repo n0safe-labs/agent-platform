@@ -274,8 +274,24 @@ export class GitlabClient {
         return this.request(`/projects/${GitlabClient.id(path)}/merge_requests/${iid}/unapprove`, { method: 'POST', body: {} });
     }
 
-    mergeRequestApprovals(path: string, iid: number): Promise<{ approved_by?: Array<{ user?: { username?: string } }>; approvals_required?: number } | null> {
+    mergeRequestApprovals(path: string, iid: number): Promise<{ approved_by?: Array<{ user?: { username?: string } }>; approvals_required?: number; approvals_left?: number } | null> {
         return this.request(`/projects/${GitlabClient.id(path)}/merge_requests/${iid}/approvals`, { allow404: true });
+    }
+
+    /** Approval rules of one merge request (available where the instance supports approval rules; 404 elsewhere). */
+    mergeRequestApprovalState(path: string, iid: number): Promise<{
+        approval_rules_overwritten?: boolean;
+        rules?: Array<{
+            id?: number;
+            name?: string;
+            approvals_required?: number;
+            approved_by?: Array<{ username?: string }>;
+            eligible_approvers?: Array<{ username?: string }>;
+            users?: Array<{ username?: string }>;
+            groups?: Array<{ name?: string }>;
+        }>;
+    } | null> {
+        return this.request(`/projects/${GitlabClient.id(path)}/merge_requests/${iid}/approval_state`, { allow404: true });
     }
 
     updateNote(path: string, kind: ItemPath, iid: number, id: number, body: string): Promise<GitlabNote | null> {

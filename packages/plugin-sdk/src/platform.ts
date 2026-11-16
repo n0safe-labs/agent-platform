@@ -643,6 +643,82 @@ export interface PlatformRelease {
     url: string;
 }
 
+/** One field an issue form asks the author to fill in. */
+export interface PlatformIssueTemplateField {
+    /** The form field id (`version`, `steps`); what `fields` is keyed by when creating an issue. */
+    id: string;
+    label: string;
+    /** `input`, `textarea`, `dropdown` or `checkboxes`. */
+    type: string;
+    required: boolean;
+    description: string | null;
+    options: string[];
+}
+
+/** A repository issue template: a markdown template or an issue form. */
+export interface PlatformIssueTemplate {
+    /** The template file name (`bug.yml`), which is what creating an issue names. */
+    id: string;
+    name: string;
+    description: string | null;
+    /** Title the template proposes; the author can replace it. */
+    title: string | null;
+    labels: string[];
+    /** Form fields. Empty for a markdown template, whose body is already written. */
+    fields: PlatformIssueTemplateField[];
+    /** Markdown body of a markdown template. */
+    body: string;
+}
+
+/** Whether a pull request will merge by itself, and how. */
+export interface PlatformAutoMergeState {
+    number: number;
+    enabled: boolean;
+    /** `merge`, `squash` or `rebase`, in the host's own words. */
+    method: string | null;
+    /** Who turned it on. */
+    enabledBy: string | null;
+    /** The host's own mergeability answer; null while it is still computing. */
+    mergeable: boolean | null;
+    notes: string[];
+}
+
+/** Read-only summary of a branch's protection rule. */
+export interface PlatformBranchProtection {
+    branch: string;
+    protected: boolean;
+    requiredChecks: { strict: boolean; contexts: string[] };
+    requiredReviews: { count: number; dismissStale: boolean; requireCodeOwners: boolean; requireLastPushApproval: boolean } | null;
+    enforceAdmins: boolean;
+    /** Who may push when the rule restricts pushes; null when it does not restrict them. */
+    restrictions: { users: string[]; teams: string[]; apps: string[] } | null;
+    allowForcePushes: boolean | null;
+    requiredLinearHistory: boolean | null;
+    notes: string[];
+}
+
+/** One approval rule of a merge request. */
+export interface PlatformApprovalRule {
+    id: number | null;
+    name: string;
+    approvalsRequired: number;
+    approvedBy: string[];
+    /** Users and groups the rule accepts an approval from. */
+    eligible: string[];
+    /** Approvals the rule still needs. */
+    remaining: number;
+}
+
+/** Approval rules and current approvals of one merge request. */
+export interface PlatformApprovalSummary {
+    number: number;
+    approvalsRequired: number;
+    approvalsLeft: number;
+    approvedBy: string[];
+    rules: PlatformApprovalRule[];
+    notes: string[];
+}
+
 /** The permission keys the dashboard shows per repository. `projects` maps to the host's Projects (v2) grant. */
 export const CODE_PERMISSION_KEYS = ['contents', 'issues', 'pull_requests', 'actions', 'projects'] as const;
 export type CodePermissionKey = (typeof CODE_PERMISSION_KEYS)[number];
@@ -834,6 +910,27 @@ export interface PlatformOperations {
         repositoryFullName: string,
         input: { title: string; body: string; labels?: string[]; assignee?: string; milestone?: number | null; type?: string; priority?: string },
     ): Promise<{ number: number; url: string }>;
+    /** Issue templates of a repository (markdown templates and issue forms), so an issue can be opened from one. */
+    listIssueTemplates?(ctx: PluginContext, repositoryFullName: string): Promise<PlatformIssueTemplate[]>;
+    /** Open an issue from one of the repository's templates, with the form fields the author filled in. */
+    createIssueFromTemplate?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        input: { templateId: string; title?: string | null; fields?: Record<string, string>; labels?: string[] },
+    ): Promise<{ number: number; url: string }>;
+    /** Whether a pull request is set to merge by itself, and with which method. */
+    pullRequestAutoMerge?(ctx: PluginContext, repositoryFullName: string, number: number): Promise<PlatformAutoMergeState | null>;
+    /** Turn auto-merge on (with a method) or off on a pull request, and report the resulting state. */
+    setPullRequestAutoMerge?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        number: number,
+        input: { enabled: boolean; method?: 'merge' | 'squash' | 'rebase' },
+    ): Promise<PlatformAutoMergeState>;
+    /** Read-only summary of one branch's protection rule. */
+    branchProtection?(ctx: PluginContext, repositoryFullName: string, branch: string): Promise<PlatformBranchProtection>;
+    /** Approval rules and current approvals of one merge request (GitLab). */
+    pullRequestApprovalRules?(ctx: PluginContext, repositoryFullName: string, number: number): Promise<PlatformApprovalSummary | null>;
     /** Open issues with their labels, assignees and age, for the triage panel. */
     listTriageItems?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformTriageItem[]>;
     /** Apply a triage decision: a priority label, more labels and one assignee. Each action reports its own outcome. */

@@ -521,6 +521,95 @@ export class CodeHostController {
         });
     }
 
+    /** Issue templates and the issue they open: a write like any other issue creation (no role guard). */
+    @Implement(codeHostContract.issueTemplates)
+    issueTemplates() {
+        return implement(codeHostContract.issueTemplates).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listIssueTemplates) return null;
+            return { templates: await plugin.operations.listIssueTemplates(ctx, input.repositoryFullName) };
+        });
+    }
+
+    @Implement(codeHostContract.createIssueFromTemplate)
+    createIssueFromTemplate() {
+        return implement(codeHostContract.createIssueFromTemplate).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.createIssueFromTemplate) throw new BadRequestException(`${plugin.manifest.name} does not open issues from templates`);
+            try {
+                const created = await plugin.operations.createIssueFromTemplate(ctx, input.repositoryFullName, {
+                    templateId: input.templateId,
+                    ...(input.title ? { title: input.title } : {}),
+                    ...(input.fields ? { fields: input.fields } : {}),
+                    ...(input.labels ? { labels: input.labels } : {}),
+                });
+                return { ok: true, message: null, number: created.number, url: created.url };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), number: null, url: null };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.branchProtection)
+    branchProtection() {
+        return implement(codeHostContract.branchProtection).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.branchProtection) return null;
+            const branch = input.branch ?? (await this.defaultBranchOf(input.platform, input.repositoryFullName));
+            if (!branch) return null;
+            return await plugin.operations.branchProtection(ctx, input.repositoryFullName, branch);
+        });
+    }
+
+    /** The repository's default branch, when the platform tells it. */
+    private async defaultBranchOf(platformId: string | undefined, repositoryFullName: string): Promise<string | null> {
+        try {
+            const { facet, ctx } = await this.codeHost(platformId);
+            return (await facet.listRepositories(ctx)).find((repository) => repository.fullName === repositoryFullName)?.defaultBranch ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    @Implement(codeHostContract.pullRequestApprovalRules)
+    pullRequestApprovalRules() {
+        return implement(codeHostContract.pullRequestApprovalRules).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.pullRequestApprovalRules) return null;
+            return await plugin.operations.pullRequestApprovalRules(ctx, input.repositoryFullName, input.number);
+        });
+    }
+
+    @Implement(codeHostContract.pullRequestAutoMerge)
+    pullRequestAutoMerge() {
+        return implement(codeHostContract.pullRequestAutoMerge).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.pullRequestAutoMerge) return null;
+            return await plugin.operations.pullRequestAutoMerge(ctx, input.repositoryFullName, input.number);
+        });
+    }
+
+    /** Auto-merge changes what the host merges without a person, so it is administrator-only like the merge queue. */
+    @RequireRole('admin')
+    @Implement(codeHostContract.setPullRequestAutoMerge)
+    setPullRequestAutoMerge() {
+        return implement(codeHostContract.setPullRequestAutoMerge).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.setPullRequestAutoMerge) throw new BadRequestException(`${plugin.manifest.name} cannot change auto-merge from here`);
+            try {
+                const state = await plugin.operations.setPullRequestAutoMerge(ctx, input.repositoryFullName, input.number, {
+                    enabled: input.enabled,
+                    ...(input.method ? { method: input.method } : {}),
+                });
+                return { ok: true, message: null, state };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), state: null };
+            }
+        });
+    }
+
     @Implement(codeHostContract.triageWorkItems)
     triageWorkItems() {
         return implement(codeHostContract.triageWorkItems).handler(async ({ input }) => {

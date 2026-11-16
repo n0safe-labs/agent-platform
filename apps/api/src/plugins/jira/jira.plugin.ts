@@ -9,6 +9,7 @@ import {
     type ConfigField,
     type CredentialRotation,
     type ExistingBotConnector,
+    type HostEvent,
     type HostStatus,
     type PlatformPlugin,
     type PlatformHealthReport,
@@ -17,6 +18,7 @@ import {
     type PluginContext,
     type PluginHttpRequest,
     type PluginHttpResponse,
+    type PlatformWebhookReplay,
     type WebhookDelivery,
     type WorkGateway,
     type WorkItem,
@@ -31,11 +33,24 @@ import { jiraTicketAssets, syncMirroredTicketAssets, type TicketAssets } from '.
 import { parseJiraWebhook, splitKey } from './webhook-parser';
 
 const CREDENTIALS_KEY = 'credentials';
+const DELIVERY_LOG_KEY = 'recent-webhook-deliveries';
+/** ponytail: 20 recent raw bodies is enough to re-parse what went wrong; move to the core ledger if a longer window is needed. */
+const DELIVERY_LOG_SIZE = 20;
 const BOT_TTL_MS = 5 * 60 * 1000;
 const ISSUE_FIELDS = ['summary', 'description', 'labels', 'reporter', 'updated', 'project'];
 
 /** A route answer when the bot is not connected: the person is told what to do, not given a 500. */
 const notConfigured = (): PluginHttpResponse => ({ type: 'json', status: 400, body: { ok: false, message: 'Jira is not connected: add the site, e-mail and API token on the Platforms page' } });
+
+/** A delivery kept in the plugin store so it can be re-parsed after the fact (Jira keeps no log of its own). */
+interface StoredWebhookDelivery {
+    deliveryId: string;
+    rawBody: string;
+    event: string;
+    action: string | null;
+    deliveredAt: string;
+    payloadSummary: string;
+}
 
 /** `Atlas Bot` -> `atlas-bot`: what people type after the `@` and the label that hands a ticket over. */
 export function slugOf(displayName: string): string {
@@ -190,6 +205,8 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
                 releases: [],
                 security: { dependabot: null, codeScanning: null, secretScanning: null, notes: ['Jira has no workflow runs, deployments or releases.'], dependabotAlerts: [], codeScanningAlerts: [], secretScanningAlerts: [] },
             }),
+            // Jira keeps no delivery log of its own: the plugin keeps the last few raw bodies, and re-parses one.
+            replayWebhookDelivery: async (ctx, deliveryId) => this.replayDelivery(ctx, deliveryId),
             listTransitions: async (ctx, scope, number) => {
                 const { client } = await this.client(ctx);
                 return (await client.transitions(`${scope}-${number}`)).map((transition) => ({ id: transition.id, name: transition.name, to: transition.to?.name ?? null }));
@@ -495,7 +512,49 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
             throw new WebhookFormatError('body is not valid JSON');
         }
         const bot = await this.getBot(ctx);
-        return parseJiraWebhook({ rawBody: delivery.rawBody, payload, bot: bot ? { accountId: bot.botLogin, handle: bot.handle } : null, siteUrl: creds.siteUrl });
+        const botRef = bot ? { accountId: bot.botLogin, handle: bot.handle } : null;
+        const events = parseJiraWebhook({ rawBody: delivery.rawBody, payload, bot: botRef, siteUrl: creds.siteUrl });
+        // Kept so a delivery can be re-parsed later; Jira itself keeps no log. Best effort: never fail the delivery for it.
+        await this.rememberDelivery(ctx, delivery.rawBody, payload, events).catch((error: unknown) => ctx.logger.warn(`Could not keep the Jira delivery for replay: ${error instanceof Error ? error.message : String(error)}`));
+        return events;
+    }
+
+    /** Adds the raw body of one delivery, once per delivery id, to the bounded log. */
+    private async rememberDelivery(ctx: PluginContext, rawBody: string, payload: Record<string, unknown>, events: HostEvent[]): Promise<void> {
+        const ids = [...new Set(events.map((event) => event.deliveryId))];
+        if (!ids.length) return;
+        const issue = (payload.issue ?? {}) as { key?: string; fields?: { summary?: string; project?: { key?: string } } };
+        const event = typeof payload.webhookEvent === 'string' ? payload.webhookEvent : events[0]!.type;
+        const payloadSummary = [issue.key ?? issue.fields?.project?.key, issue.fields?.summary].filter(Boolean).join(' · ') || 'No human-readable summary in the payload';
+        const deliveredAt = new Date().toISOString();
+        const stored = (await ctx.store.get<StoredWebhookDelivery[]>(DELIVERY_LOG_KEY)) ?? [];
+        const fresh = ids.map((deliveryId) => ({ deliveryId, rawBody, event, action: null, deliveredAt, payloadSummary }));
+        const next = [...fresh, ...stored.filter((entry) => !ids.includes(entry.deliveryId))].slice(0, DELIVERY_LOG_SIZE);
+        await ctx.store.set(DELIVERY_LOG_KEY, next);
+    }
+
+    /** Re-parses one kept delivery through the parser. Diagnostic only: the ledger still deduplicates by id. */
+    private async replayDelivery(ctx: PluginContext, deliveryId: string): Promise<PlatformWebhookReplay> {
+        const stored = ((await ctx.store.get<StoredWebhookDelivery[]>(DELIVERY_LOG_KEY)) ?? []).find((entry) => entry.deliveryId === deliveryId);
+        if (!stored) throw new Error('This delivery is not kept for replay (only the most recent Jira deliveries are).');
+        const creds = await this.credentials(ctx);
+        const bot = await this.getBot(ctx);
+        const payload = JSON.parse(stored.rawBody) as Record<string, any>;
+        const events = parseJiraWebhook({
+            rawBody: stored.rawBody,
+            payload,
+            bot: bot ? { accountId: bot.botLogin, handle: bot.handle } : null,
+            siteUrl: creds?.siteUrl ?? '',
+        });
+        return {
+            deliveryId,
+            event: stored.event,
+            action: stored.action,
+            deliveredAt: stored.deliveredAt,
+            payloadSummary: stored.payloadSummary,
+            events: events.map(summarizeJiraEvent),
+            notes: ['Re-parsed only: deliveries stay deduplicated by id, so no job is started.'],
+        };
     }
 
     // ---------------------------------------------------------------------------------------- directory
@@ -639,5 +698,19 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
         if (!type) throw new Error(`Project ${scope} has no ticket type the bot can create`);
         const created = await client.createIssue(scope, type.id, input.title.slice(0, 250), markdownToAdf(input.body));
         return { number: issueNumberOf(created.key), url: `${creds.siteUrl}/browse/${created.key}` };
+    }
+}
+
+/** One line per parsed event, for the replay dialog. */
+export function summarizeJiraEvent(event: HostEvent): { type: string; summary: string } {
+    switch (event.type) {
+        case 'work':
+            return { type: 'work', summary: `${event.trigger.event}${event.trigger.action ? `.${event.trigger.action}` : ''} on ${event.work.scope}-${event.work.number}` };
+        case 'ci_completed':
+            return { type: 'ci_completed', summary: `${event.repository} ${event.branch}: ${event.conclusion}` };
+        case 'directory-changed':
+            return { type: 'directory-changed', summary: event.reason };
+        default:
+            return { type: 'ignored', summary: event.reason };
     }
 }

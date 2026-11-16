@@ -70,6 +70,22 @@ export const SAMPLES: Record<string, SampleRule> = {
     'codeHost.search': { from: [], build: () => ({ query: 'smoke', limit: 5 }) },
     'codeHost.permissionWizard': { from: [], build: () => ({}) },
     'codeHost.workflows': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
+    'codeHost.issueTemplates': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
+    'codeHost.branchProtection': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
+    'codeHost.pullRequestAutoMerge': {
+        from: ['codeHost.repositories', 'codeHost.pullRequestReviews'],
+        build: (b) => {
+            const review = first(b['codeHost.pullRequestReviews'], 'reviews');
+            return all({ platform: 'github', repositoryFullName: firstRepository(b), number: typeof review?.number === 'number' ? review.number : undefined });
+        },
+    },
+    'codeHost.pullRequestApprovalRules': {
+        from: ['codeHost.repositories', 'codeHost.pullRequestReviews'],
+        build: (b) => {
+            const review = first(b['codeHost.pullRequestReviews'], 'reviews');
+            return all({ repositoryFullName: firstRepository(b), number: typeof review?.number === 'number' ? review.number : undefined });
+        },
+    },
     'codeHost.health': { from: [], build: () => ({}) },
     'codeHost.transitions': {
         from: ['codeHost.scopes'],

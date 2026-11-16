@@ -8,8 +8,12 @@ import { LoadingButton, Notice, PageHeader, toast } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { BotSetup } from './create-bot';
 import { GithubCapabilities } from './github-capabilities';
+import { GithubAutoMerge } from './github-auto-merge';
+import { GithubBranchProtection } from './github-branch-protection';
+import { GithubIssueTemplates } from './github-issue-templates';
 import { GithubOperations } from './github-operations';
 import { GithubOrganizations } from './github-organizations';
+import { GitlabApprovalRules } from './gitlab-approval-rules';
 import { GitlabReviews } from './gitlab-reviews';
 import { GitlabPipelines } from './gitlab-pipelines';
 import { JiraSprints } from './jira-sprints';
@@ -102,6 +106,10 @@ export function PlatformDetail({ platform, canWrite, banner }: { platform: Platf
                     <InstallNotices status={status} />
                     <GithubCapabilities status={status} />
                     <GithubOperations status={status} />
+                    {id === 'github' ? <GithubIssueTemplates status={status} /> : null}
+                    {id === 'github' ? <GithubAutoMerge status={status} /> : null}
+                    {id === 'github' ? <GithubBranchProtection status={status} /> : null}
+                    {id === 'gitlab' ? <GitlabApprovalRules status={status} /> : null}
                     {id === 'jira' ? <JiraActions status={status} /> : null}
                     {id === 'jira' ? <JiraSprints status={status} /> : null}
                     {id === 'jira' ? <TicketAssetSync status={status} /> : null}

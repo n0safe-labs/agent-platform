@@ -139,3 +139,35 @@ describe('GitLab merge-request review actions', () => {
         expect(await plugin.workSource!.gateway.itemStatus?.('grp/app', 12, undefined, 'pull_request')).toBe('opened');
     });
 });
+
+describe('GitLab merge-request approval rules', () => {
+    it('lists each rule with its eligible approvers and what is left', async () => {
+        const { plugin, ctx, calls } = setup({
+            'GET /projects/grp%2Fapp/merge_requests/12/approvals': () => ({ approvals_required: 2, approvals_left: 1, approved_by: [{ user: { username: 'ann' } }] }),
+            'GET /projects/grp%2Fapp/merge_requests/12/approval_state': () => ({
+                rules: [
+                    { id: 1, name: 'Backend', approvals_required: 1, approved_by: [{ username: 'ann' }], eligible_approvers: [{ username: 'ann' }, { username: 'bob' }] },
+                    { id: 2, name: 'Security', approvals_required: 1, approved_by: [], groups: [{ name: 'security' }] },
+                ],
+            }),
+        });
+
+        const summary = await plugin.operations.pullRequestApprovalRules!(ctx, 'grp/app', 12);
+
+        expect(summary).toMatchObject({ number: 12, approvalsRequired: 2, approvalsLeft: 1, approvedBy: ['ann'] });
+        expect(summary!.rules).toEqual([
+            { id: 1, name: 'Backend', approvalsRequired: 1, approvedBy: ['ann'], eligible: ['ann', 'bob'], remaining: 0 },
+            { id: 2, name: 'Security', approvalsRequired: 1, approvedBy: [], eligible: ['security'], remaining: 1 },
+        ]);
+        expect(calls.map((call) => call.url)).toContain('/projects/grp%2Fapp/merge_requests/12/approval_state');
+    });
+
+    it('reports an instance without the endpoints instead of failing the page', async () => {
+        const { plugin, ctx } = setup({});
+
+        const summary = await plugin.operations.pullRequestApprovalRules!(ctx, 'grp/app', 12);
+
+        expect(summary!.rules).toEqual([]);
+        expect(summary!.notes.join(' ')).toContain('does not expose approval rules');
+    });
+});

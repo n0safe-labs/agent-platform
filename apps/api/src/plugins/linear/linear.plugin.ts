@@ -8,9 +8,12 @@ import {
     type BotIdentity,
     type ConfigField,
     type ExistingBotConnector,
+    type HostEvent,
     type HostStatus,
+    type PlatformOperations,
     type PlatformPlugin,
     type PlatformPermissionRequest,
+    type PlatformWebhookReplay,
     type PluginContext,
     type PluginHttpRequest,
     type PluginHttpResponse,
@@ -27,7 +30,20 @@ import { LinearClient, LinearError, type LinearCredentials, type LinearViewer } 
 import { parseLinearWebhook, splitIdentifier } from './webhook-parser';
 
 const CREDENTIALS_KEY = 'credentials';
+const DELIVERY_LOG_KEY = 'recent-webhook-deliveries';
+/** ponytail: 20 recent raw bodies is enough to re-parse what went wrong; move to the core ledger if a longer window is needed. */
+const DELIVERY_LOG_SIZE = 20;
 const BOT_TTL_MS = 5 * 60 * 1000;
+
+/** A delivery kept in the plugin store so it can be re-parsed after the fact (Linear keeps no API-visible log). */
+interface StoredWebhookDelivery {
+    deliveryId: string;
+    rawBody: string;
+    event: string;
+    action: string | null;
+    deliveredAt: string;
+    payloadSummary: string;
+}
 
 /** `Ada Lovelace` -> `ada-lovelace`, used as the handle people @mention and as the trigger label. */
 export function linearSlug(displayName: string): string {
@@ -90,6 +106,8 @@ export class LinearPlatformPlugin implements PlatformPlugin, OnModuleInit {
     });
 
     readonly workSource: WorkSourceFacet;
+    /** The webhook replay surface: Linear keeps no delivery log, so the plugin keeps the last few raw bodies. */
+    readonly operations: PlatformOperations;
     private readonly bots = new Map<string, { at: number; bot: BotIdentity }>();
 
     constructor(private readonly registry: PluginRegistry) {
@@ -137,6 +155,17 @@ export class LinearPlatformPlugin implements PlatformPlugin, OnModuleInit {
                 };
             },
             listLabels: async (ctx) => (await this.client(ctx)).client.labels(),
+        };
+        this.operations = {
+            // Linear has no Actions, deployments or releases: the overview is empty and says so.
+            overview: async () => ({
+                repository: '',
+                actions: [],
+                deployments: [],
+                releases: [],
+                security: { dependabot: null, codeScanning: null, secretScanning: null, notes: ['Linear has no workflow runs, deployments or releases.'], dependabotAlerts: [], codeScanningAlerts: [], secretScanningAlerts: [] },
+            }),
+            replayWebhookDelivery: async (ctx, deliveryId) => this.replayDelivery(ctx, deliveryId),
         };
     }
 
@@ -311,7 +340,43 @@ export class LinearPlatformPlugin implements PlatformPlugin, OnModuleInit {
             throw new WebhookFormatError('body is not valid JSON');
         }
         const bot = await this.getBot(ctx);
-        return parseLinearWebhook({ rawBody: delivery.rawBody, payload, bot: bot ? { id: bot.botLogin, name: bot.name, handle: bot.handle } : null });
+        const botRef = bot ? { id: bot.botLogin, name: bot.name, handle: bot.handle } : null;
+        const events = parseLinearWebhook({ rawBody: delivery.rawBody, payload, bot: botRef });
+        await this.rememberDelivery(ctx, delivery.rawBody, payload, events).catch((error: unknown) => ctx.logger.warn(`Could not keep the Linear delivery for replay: ${error instanceof Error ? error.message : String(error)}`));
+        return events;
+    }
+
+    /** Adds the raw body of one delivery, once per delivery id, to the bounded log. */
+    private async rememberDelivery(ctx: PluginContext, rawBody: string, payload: Record<string, unknown>, events: HostEvent[]): Promise<void> {
+        const ids = [...new Set(events.map((event) => event.deliveryId))];
+        if (!ids.length) return;
+        const data = (payload.data ?? {}) as { identifier?: string; title?: string; team?: { key?: string } };
+        const event = typeof payload.type === 'string' ? payload.type : events[0]!.type;
+        const action = typeof payload.action === 'string' ? payload.action : null;
+        const payloadSummary = [data.identifier ?? data.team?.key, data.title].filter(Boolean).join(' · ') || 'No human-readable summary in the payload';
+        const deliveredAt = new Date().toISOString();
+        const stored = (await ctx.store.get<StoredWebhookDelivery[]>(DELIVERY_LOG_KEY)) ?? [];
+        const fresh = ids.map((deliveryId) => ({ deliveryId, rawBody, event, action, deliveredAt, payloadSummary }));
+        const next = [...fresh, ...stored.filter((entry) => !ids.includes(entry.deliveryId))].slice(0, DELIVERY_LOG_SIZE);
+        await ctx.store.set(DELIVERY_LOG_KEY, next);
+    }
+
+    /** Re-parses one kept delivery through the parser. Diagnostic only: the ledger still deduplicates by id. */
+    private async replayDelivery(ctx: PluginContext, deliveryId: string): Promise<PlatformWebhookReplay> {
+        const stored = ((await ctx.store.get<StoredWebhookDelivery[]>(DELIVERY_LOG_KEY)) ?? []).find((entry) => entry.deliveryId === deliveryId);
+        if (!stored) throw new Error('This delivery is not kept for replay (only the most recent Linear deliveries are).');
+        const bot = await this.getBot(ctx);
+        const payload = JSON.parse(stored.rawBody) as Record<string, any>;
+        const events = parseLinearWebhook({ rawBody: stored.rawBody, payload, bot: bot ? { id: bot.botLogin, name: bot.name, handle: bot.handle } : null });
+        return {
+            deliveryId,
+            event: stored.event,
+            action: stored.action,
+            deliveredAt: stored.deliveredAt,
+            payloadSummary: stored.payloadSummary,
+            events: events.map(summarizeLinearEvent),
+            notes: ['Re-parsed only: deliveries stay deduplicated by id, so no job is started.'],
+        };
     }
 
     private async listScopes(ctx: PluginContext): Promise<WorkScopeInfo[]> {
@@ -366,5 +431,19 @@ export class LinearPlatformPlugin implements PlatformPlugin, OnModuleInit {
         const created = await client.createIssue(scope, input.title.slice(0, 250), input.body);
         const number = splitIdentifier(created.identifier)?.number ?? 0;
         return { number, url: created.url };
+    }
+}
+
+/** One line per parsed event, for the replay dialog. */
+export function summarizeLinearEvent(event: HostEvent): { type: string; summary: string } {
+    switch (event.type) {
+        case 'work':
+            return { type: 'work', summary: `${event.trigger.event}${event.trigger.action ? `.${event.trigger.action}` : ''} on ${event.work.scope}-${event.work.number}` };
+        case 'ci_completed':
+            return { type: 'ci_completed', summary: `${event.repository} ${event.branch}: ${event.conclusion}` };
+        case 'directory-changed':
+            return { type: 'directory-changed', summary: event.reason };
+        default:
+            return { type: 'ignored', summary: event.reason };
     }
 }

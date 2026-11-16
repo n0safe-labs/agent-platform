@@ -489,3 +489,30 @@ describe('Jira ticket actions', () => {
         expect(health.permissions.granted).toContain('BROWSE_PROJECTS');
     });
 });
+
+describe('Jira delivery replay', () => {
+    const payload = {
+        webhookEvent: 'comment_created',
+        issue: { id: '1', key: 'PROJ-12', fields: { summary: 'Login is slow', project: { key: 'PROJ' }, labels: [] } },
+        comment: { id: '9', author: { accountId: 'acc-alice', displayName: 'Alice' }, body: 'please fix' },
+    };
+
+    it('keeps the delivery it parsed and re-parses it on replay', async () => {
+        const { plugin, ctx, kv } = setup();
+        const raw = JSON.stringify(payload);
+        const events = await plugin.workSource!.handleWebhook(ctx, { headers: { 'x-hub-signature': signature(SECRET, raw) }, rawBody: raw });
+        const deliveryId = events[0]!.deliveryId;
+
+        expect((kv.get('recent-webhook-deliveries') as Array<{ deliveryId: string }>).some((entry) => entry.deliveryId === deliveryId)).toBe(true);
+        const replay = await plugin.operations.replayWebhookDelivery!(ctx, deliveryId);
+
+        expect(replay).toMatchObject({ deliveryId, event: 'comment_created', payloadSummary: 'PROJ-12 · Login is slow' });
+        expect(replay.events[0]).toMatchObject({ type: 'work' });
+        expect(replay.notes[0]).toContain('no job is started');
+    });
+
+    it('fails clearly for a delivery it no longer keeps', async () => {
+        const { plugin, ctx } = setup();
+        await expect(plugin.operations.replayWebhookDelivery!(ctx, 'gone')).rejects.toThrow(/not kept for replay/);
+    });
+});

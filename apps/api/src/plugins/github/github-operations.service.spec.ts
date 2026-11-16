@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { codeownersFor, GithubOperationsService, parseCodeowners, rankDuplicateIssues, repositoryPermissionMatrix, tokensOf } from './github-operations.service';
+import { codeownersFor, GithubOperationsService, parseCodeowners, parseIssueTemplate, rankDuplicateIssues, renderIssueTemplateBody, repositoryPermissionMatrix, tokensOf } from './github-operations.service';
 
 function setup(jobs: unknown[]) {
     const listJobsForWorkflowRun = vi.fn().mockResolvedValue({ data: { jobs } });
@@ -830,5 +830,195 @@ describe('repositoryPermissionMatrix', () => {
         expect(matrix.notes[0]).toContain('did not report the App permissions');
         expect(matrix.repositories[0]!.notes[0]).toContain('suspended');
         expect(matrix.repositories[0]!.missing.map((gap) => gap.permission)).toEqual(['contents: write', 'issues: write', 'pull_requests: write', 'actions: write', 'projects: read']);
+    });
+});
+
+const ISSUE_FORM = `name: Bug report
+description: Something is broken
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release you run
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - api
+        - web
+`;
+
+describe('parseIssueTemplate', () => {
+    it('reads an issue form: name, title, labels and the fields an author fills in', () => {
+        expect(parseIssueTemplate('bug.yml', ISSUE_FORM)).toEqual({
+            id: 'bug.yml',
+            name: 'Bug report',
+            description: 'Something is broken',
+            title: '[Bug]:',
+            labels: ['bug', 'needs-triage'],
+            body: '',
+            fields: [
+                { id: 'version', label: 'Version', type: 'input', required: true, description: 'The release you run', options: [] },
+                { id: 'steps', label: 'Steps to reproduce', type: 'textarea', required: false, description: null, options: [] },
+                { id: 'area', label: 'Area', type: 'dropdown', required: false, description: null, options: ['api', 'web'] },
+            ],
+        });
+    });
+
+    it('reads a markdown template from its front matter', () => {
+        const markdown = ['---', 'name: Feature request', 'about: Suggest an idea', 'labels: enhancement, ui', '---', '', '## Why', '', 'Some text', ''].join('\n');
+        expect(parseIssueTemplate('feature.md', markdown)).toMatchObject({
+            name: 'Feature request',
+            description: null,
+            labels: ['enhancement', 'ui'],
+            fields: [],
+            body: '## Why\n\nSome text',
+        });
+    });
+
+    it('returns null for a file that is not a template', () => {
+        expect(parseIssueTemplate('notes.txt', 'hello')).toBeNull();
+        expect(parseIssueTemplate('plain.md', 'no front matter')).toBeNull();
+    });
+});
+
+describe('renderIssueTemplateBody', () => {
+    const template = parseIssueTemplate('bug.yml', ISSUE_FORM)!;
+
+    it('writes one section per filled field, in the form order, and keeps unknown keys', () => {
+        expect(renderIssueTemplateBody(template, { steps: 'click', version: '2.1', extra: 'note' })).toBe('### Version\n\n2.1\n\n### Steps to reproduce\n\nclick\n\n### extra\n\nnote');
+    });
+
+    it('refuses when a required field is empty', () => {
+        expect(() => renderIssueTemplateBody(template, { steps: 'click' })).toThrow(/"Version" is required/);
+    });
+});
+
+describe('GithubOperationsService.createIssueFromTemplate', () => {
+    const repositories = { findByFullName: vi.fn().mockResolvedValue({ fullName: 'acme/app', installationId: 7 }) };
+
+    it('reads the template file and opens the issue with its labels', async () => {
+        const getContent = vi
+            .fn()
+            .mockResolvedValueOnce({ data: [{ type: 'file', name: 'bug.yml', path: '.github/ISSUE_TEMPLATE/bug.yml' }, { type: 'file', name: 'config.yml', path: '.github/ISSUE_TEMPLATE/config.yml' }] })
+            .mockResolvedValueOnce({ data: { content: Buffer.from(ISSUE_FORM).toString('base64') } });
+        const create = vi.fn().mockResolvedValue({ data: { number: 9, html_url: 'https://github.com/acme/app/issues/9' } });
+        const github = { installationClient: vi.fn().mockResolvedValue({ rest: { repos: { getContent }, issues: { create } } }) };
+        const service = new GithubOperationsService(github as never, repositories as never);
+
+        const created = await service.createIssueFromTemplate(undefined, 'acme/app', { templateId: 'bug.yml', fields: { version: '2.1', steps: 'click' } });
+
+        expect(created).toEqual({ number: 9, url: 'https://github.com/acme/app/issues/9' });
+        expect(create).toHaveBeenCalledWith({
+            owner: 'acme',
+            repo: 'app',
+            title: '[Bug]:',
+            body: '### Version\n\n2.1\n\n### Steps to reproduce\n\nclick',
+            labels: ['bug', 'needs-triage'],
+        });
+    });
+
+    it('names a template that does not exist', async () => {
+        const getContent = vi.fn().mockResolvedValue({ data: [] });
+        const github = { installationClient: vi.fn().mockResolvedValue({ rest: { repos: { getContent } } }) };
+        const service = new GithubOperationsService(github as never, repositories as never);
+        await expect(service.createIssueFromTemplate(undefined, 'acme/app', { templateId: 'nope.yml' })).rejects.toThrow(/No issue template/);
+    });
+});
+
+describe('GithubOperationsService auto-merge', () => {
+    const repositories = { findByFullName: vi.fn().mockResolvedValue({ fullName: 'acme/app', installationId: 7 }) };
+    const pull = (auto_merge: unknown, mergeable: boolean | null) => ({ data: { node_id: 'PR_1', auto_merge, mergeable } });
+
+    it('reports the current state and says when mergeability is still computing', async () => {
+        const get = vi.fn().mockResolvedValue(pull(null, null));
+        const github = { installationClient: vi.fn().mockResolvedValue({ rest: { pulls: { get } }, graphql: vi.fn() }) };
+        const service = new GithubOperationsService(github as never, repositories as never);
+
+        const state = await service.pullRequestAutoMerge(undefined, 'acme/app', 12);
+
+        expect(state).toMatchObject({ number: 12, enabled: false, method: null, enabledBy: null, mergeable: null });
+        expect(state!.notes[0]).toContain('still computing');
+    });
+
+    it('enables auto-merge through GraphQL and reports the state GitHub then shows', async () => {
+        const get = vi.fn().mockResolvedValueOnce(pull(null, false)).mockResolvedValueOnce(pull({ merge_method: 'squash', enabled_by: { login: 'ana' } }, true));
+        const graphql = vi.fn().mockResolvedValue({ enablePullRequestAutoMerge: { pullRequest: { number: 12 } } });
+        const github = { installationClient: vi.fn().mockResolvedValue({ rest: { pulls: { get } }, graphql }) };
+        const service = new GithubOperationsService(github as never, repositories as never);
+
+        const state = await service.setPullRequestAutoMerge(undefined, 'acme/app', 12, { enabled: true, method: 'squash' });
+
+        expect(graphql.mock.calls[0]![1]).toEqual({ pullRequestId: 'PR_1', mergeMethod: 'SQUASH' });
+        expect(state).toMatchObject({ enabled: true, method: 'squash', enabledBy: 'ana', mergeable: true });
+    });
+
+    it('disables auto-merge through the other mutation', async () => {
+        const get = vi.fn().mockResolvedValueOnce(pull({ merge_method: 'merge' }, true)).mockResolvedValueOnce(pull(null, true));
+        const graphql = vi.fn().mockResolvedValue({});
+        const github = { installationClient: vi.fn().mockResolvedValue({ rest: { pulls: { get } }, graphql }) };
+        const service = new GithubOperationsService(github as never, repositories as never);
+
+        const state = await service.setPullRequestAutoMerge(undefined, 'acme/app', 12, { enabled: false });
+
+        expect(String(graphql.mock.calls[0]![0])).toContain('disablePullRequestAutoMerge');
+        expect(state.enabled).toBe(false);
+    });
+});
+
+describe('GithubOperationsService.branchProtection', () => {
+    const repositories = { findByFullName: vi.fn().mockResolvedValue({ fullName: 'acme/app', installationId: 7 }) };
+
+    it('summarizes checks, reviews, restrictions and the flags', async () => {
+        const request = vi.fn().mockResolvedValue({
+            data: {
+                required_status_checks: { strict: true, contexts: ['ci'] },
+                required_pull_request_reviews: { required_approving_review_count: 2, dismiss_stale_reviews: true, require_code_owner_reviews: true, require_last_push_approval: false },
+                enforce_admins: { enabled: true },
+                restrictions: { users: [{ login: 'ana' }], teams: [{ slug: 'core' }], apps: [{ slug: 'ci' }] },
+                allow_force_pushes: { enabled: false },
+                required_linear_history: { enabled: true },
+            },
+        });
+        const github = { installationClient: vi.fn().mockResolvedValue({ rest: {}, request }) };
+        const service = new GithubOperationsService(github as never, repositories as never);
+
+        expect(await service.branchProtection(undefined, 'acme/app', 'main')).toEqual({
+            branch: 'main',
+            protected: true,
+            requiredChecks: { strict: true, contexts: ['ci'] },
+            requiredReviews: { count: 2, dismissStale: true, requireCodeOwners: true, requireLastPushApproval: false },
+            enforceAdmins: true,
+            restrictions: { users: ['ana'], teams: ['core'], apps: ['ci'] },
+            allowForcePushes: false,
+            requiredLinearHistory: true,
+            notes: [],
+        });
+        expect(request).toHaveBeenCalledWith('GET /repos/{owner}/{repo}/branches/{branch}/protection', { owner: 'acme', repo: 'app', branch: 'main' });
+    });
+
+    it('reports an unprotected branch instead of failing', async () => {
+        const request = vi.fn().mockRejectedValue(Object.assign(new Error('Not Found'), { status: 404 }));
+        const github = { installationClient: vi.fn().mockResolvedValue({ rest: {}, request }) };
+        const service = new GithubOperationsService(github as never, repositories as never);
+
+        const rule = await service.branchProtection(undefined, 'acme/app', 'main');
+
+        expect(rule.protected).toBe(false);
+        expect(rule.notes[0]).toContain('No branch protection rule');
     });
 });

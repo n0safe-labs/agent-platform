@@ -2,6 +2,8 @@ import { Injectable, Optional } from '@nestjs/common';
 import type {
     HostEvent,
     PlatformAssignableUser,
+    PlatformAutoMergeState,
+    PlatformBranchProtection,
     PlatformCheckAnnotations,
     PlatformCheckRun,
     PlatformCodeOwners,
@@ -12,6 +14,8 @@ import type {
     PlatformItemGraph,
     PlatformItemGraphEdge,
     PlatformItemGraphNode,
+    PlatformIssueTemplate,
+    PlatformIssueTemplateField,
     PlatformMilestone,
     PlatformOperations,
     PlatformOperationsOverview,
@@ -442,6 +446,145 @@ export class GithubOperationsService implements PlatformOperations {
             ...(input.milestone ? { milestone: input.milestone } : {}),
         });
         return { number: response.data.number, url: response.data.html_url };
+    }
+
+    /** Markdown templates and issue forms of `.github/ISSUE_TEMPLATE`, read one file at a time. */
+    async listIssueTemplates(_ctx: unknown, repositoryFullName: string): Promise<PlatformIssueTemplate[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const listing = await octokit.rest.repos
+            .getContent({ owner, repo, path: '.github/ISSUE_TEMPLATE' })
+            .then((response) => response.data)
+            .catch(() => null);
+        if (!Array.isArray(listing)) return [];
+        const files = listing.filter((entry) => entry.type === 'file' && /\.(ya?ml|md)$/i.test(entry.name) && !/^config\.ya?ml$/i.test(entry.name));
+        const templates = await Promise.all(
+            files.map(async (file) => {
+                const content = await octokit.rest.repos
+                    .getContent({ owner, repo, path: file.path })
+                    .then((response) => {
+                        const data = response.data as { content?: string } | Array<{ content?: string }>;
+                        return !Array.isArray(data) && data.content ? Buffer.from(data.content, 'base64').toString('utf8') : null;
+                    })
+                    .catch(() => null);
+                return content ? parseIssueTemplate(file.name, content) : null;
+            }),
+        );
+        return templates.filter((template): template is PlatformIssueTemplate => template !== null).sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    /** Build the issue body from the template and the filled fields, then create it. */
+    async createIssueFromTemplate(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: { templateId: string; title?: string | null; fields?: Record<string, string>; labels?: string[] },
+    ): Promise<{ number: number; url: string }> {
+        const wanted = input.templateId.trim().toLowerCase();
+        const template = (await this.listIssueTemplates(_ctx, repositoryFullName)).find((entry) => entry.id.toLowerCase() === wanted || entry.name.toLowerCase() === wanted);
+        if (!template) throw new Error(`No issue template "${input.templateId}" in ${repositoryFullName}`);
+        const title = input.title?.trim() || template.title?.trim() || template.name;
+        const body = renderIssueTemplateBody(template, input.fields ?? {});
+        const labels = [...new Set([...template.labels, ...(input.labels ?? [])])];
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.issues.create({ owner, repo, title, body, ...(labels.length ? { labels } : {}) });
+        return { number: response.data.number, url: response.data.html_url };
+    }
+
+    /** Whether the pull request merges by itself, with the method GitHub will use. */
+    async pullRequestAutoMerge(_ctx: unknown, repositoryFullName: string, number: number): Promise<PlatformAutoMergeState | null> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.pulls.get({ owner, repo, pull_number: number }).catch((error) => {
+            if ((error as { status?: number }).status === 404) return null;
+            throw error;
+        });
+        return response ? autoMergeState(number, response.data) : null;
+    }
+
+    /** GitHub exposes auto-merge through GraphQL only; the REST read gives the node id and the resulting state. */
+    async setPullRequestAutoMerge(
+        _ctx: unknown,
+        repositoryFullName: string,
+        number: number,
+        input: { enabled: boolean; method?: 'merge' | 'squash' | 'rebase' },
+    ): Promise<PlatformAutoMergeState> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const pull = await octokit.rest.pulls.get({ owner, repo, pull_number: number });
+        if (input.enabled) {
+            await octokit.graphql(
+                `mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
+                    enablePullRequestAutoMerge(input: { pullRequestId: $pullRequestId, mergeMethod: $mergeMethod }) { pullRequest { number } }
+                }`,
+                { pullRequestId: pull.data.node_id, mergeMethod: (input.method ?? 'merge').toUpperCase() },
+            );
+        } else {
+            await octokit.graphql(
+                `mutation($pullRequestId: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $pullRequestId }) { pullRequest { number } } }`,
+                { pullRequestId: pull.data.node_id },
+            );
+        }
+        const after = await octokit.rest.pulls.get({ owner, repo, pull_number: number });
+        return autoMergeState(number, after.data);
+    }
+
+    /** Read-only branch protection: required checks and reviews, who may push, and what the rule forbids. */
+    async branchProtection(_ctx: unknown, repositoryFullName: string, branch: string): Promise<PlatformBranchProtection> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.request('GET /repos/{owner}/{repo}/branches/{branch}/protection', { owner, repo, branch }).catch((error) => {
+            if ((error as { status?: number }).status === 404) return null;
+            throw error;
+        });
+        const notes: string[] = [];
+        if (!response) {
+            return {
+                branch,
+                protected: false,
+                requiredChecks: { strict: false, contexts: [] },
+                requiredReviews: null,
+                enforceAdmins: false,
+                restrictions: null,
+                allowForcePushes: null,
+                requiredLinearHistory: null,
+                notes: ['No branch protection rule covers this branch.'],
+            };
+        }
+        const rule = response.data as {
+            required_status_checks?: { strict?: boolean; contexts?: string[]; checks?: Array<{ context?: string }> } | null;
+            required_pull_request_reviews?: {
+                required_approving_review_count?: number;
+                dismiss_stale_reviews?: boolean;
+                require_code_owner_reviews?: boolean;
+                require_last_push_approval?: boolean;
+            } | null;
+            enforce_admins?: { enabled?: boolean } | null;
+            restrictions?: { users?: Array<{ login?: string }>; teams?: Array<{ slug?: string }>; apps?: Array<{ slug?: string }> } | null;
+            allow_force_pushes?: { enabled?: boolean } | null;
+            required_linear_history?: { enabled?: boolean } | null;
+        };
+        const contexts = rule.required_status_checks?.contexts ?? (rule.required_status_checks?.checks ?? []).map((check) => check.context ?? '').filter(Boolean);
+        if (!contexts.length) notes.push('No required status check.');
+        return {
+            branch,
+            protected: true,
+            requiredChecks: { strict: Boolean(rule.required_status_checks?.strict), contexts },
+            requiredReviews: rule.required_pull_request_reviews
+                ? {
+                      count: rule.required_pull_request_reviews.required_approving_review_count ?? 0,
+                      dismissStale: Boolean(rule.required_pull_request_reviews.dismiss_stale_reviews),
+                      requireCodeOwners: Boolean(rule.required_pull_request_reviews.require_code_owner_reviews),
+                      requireLastPushApproval: Boolean(rule.required_pull_request_reviews.require_last_push_approval),
+                  }
+                : null,
+            enforceAdmins: Boolean(rule.enforce_admins?.enabled),
+            restrictions: rule.restrictions
+                ? {
+                      users: (rule.restrictions.users ?? []).map((user) => user.login ?? '').filter(Boolean),
+                      teams: (rule.restrictions.teams ?? []).map((team) => team.slug ?? '').filter(Boolean),
+                      apps: (rule.restrictions.apps ?? []).map((app) => app.slug ?? '').filter(Boolean),
+                  }
+                : null,
+            allowForcePushes: rule.allow_force_pushes?.enabled ?? null,
+            requiredLinearHistory: rule.required_linear_history?.enabled ?? null,
+            notes,
+        };
     }
 
     async listTriageItems(_ctx: unknown, repositoryFullName: string, limit = 30): Promise<PlatformTriageItem[]> {
@@ -1262,6 +1405,148 @@ export class GithubOperationsService implements PlatformOperations {
         return { repository: repository.fullName, actions, deployments, releases, security };
     }
 }
+
+// ---------------------------------------------------------------- issue templates
+
+const unquoteTemplateValue = (value: string): string => {
+    const trimmed = value.trim();
+    if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) return trimmed.slice(1, -1);
+    return trimmed;
+};
+
+const templateList = (value: string | undefined): string[] => {
+    const text = value?.trim() ?? '';
+    if (!text) return [];
+    const inner = text.startsWith('[') && text.endsWith(']') ? text.slice(1, -1) : text;
+    return inner.split(',').map((entry) => unquoteTemplateValue(entry)).filter(Boolean);
+};
+
+/** Top-level `key: value` scalars, stopping at the `body:` list. */
+function templateScalars(text: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const line of text.split(/\r?\n/)) {
+        if (/^body\s*:/.test(line)) break;
+        const match = /^([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line);
+        if (!match) continue;
+        const value = match[2]!.trim();
+        if (!value || value === '|' || value === '>') continue;
+        out[match[1]!] = unquoteTemplateValue(value);
+    }
+    return out;
+}
+
+/**
+ * The `body:` components of an issue form, reduced to what an author has to fill in. Markdown components are dropped;
+ * forms below the common shapes (input, textarea, dropdown, checkboxes) keep their id and label but no options.
+ */
+function templateFormFields(text: string): PlatformIssueTemplateField[] {
+    const lines = text.split(/\r?\n/);
+    const start = lines.findIndex((line) => /^body\s*:/.test(line));
+    if (start < 0) return [];
+    const fields: PlatformIssueTemplateField[] = [];
+    let current: PlatformIssueTemplateField | null = null;
+    let readingOptions = false;
+    const flush = () => {
+        if (current?.id && current.label && current.type !== 'markdown') fields.push(current);
+        current = null;
+    };
+    for (const line of lines.slice(start + 1)) {
+        if (!line.trim()) continue;
+        if (/^\S/.test(line)) break;
+        const item = /^\s*-\s*type\s*:\s*(.+)$/.exec(line);
+        if (item) {
+            flush();
+            current = { id: '', label: '', type: unquoteTemplateValue(item[1]!), required: false, description: null, options: [] };
+            readingOptions = false;
+            continue;
+        }
+        if (!current) continue;
+        const option = /^\s*-\s+(.+)$/.exec(line);
+        if (readingOptions && option) {
+            current.options.push(unquoteTemplateValue(option[1]!.replace(/^label\s*:\s*/, '')));
+            continue;
+        }
+        const entry = /^\s{2,}([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(line);
+        if (!entry) continue;
+        const [, key, raw] = entry;
+        const value = unquoteTemplateValue(raw!);
+        readingOptions = false;
+        if (key === 'id') current.id = value;
+        else if (key === 'label') current.label = value;
+        else if (key === 'description' && !current.description) current.description = value;
+        else if (key === 'required') current.required = value === 'true';
+        else if (key === 'options') readingOptions = value === '';
+    }
+    flush();
+    return fields;
+}
+
+/** One issue template file: markdown front matter, or an issue form. */
+export function parseIssueTemplate(fileName: string, text: string): PlatformIssueTemplate | null {
+    const extension = fileName.split('.').pop()?.toLowerCase() ?? '';
+    if (extension === 'md') {
+        const front = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+        if (!front) return null;
+        const meta = templateScalars(front[1]!);
+        return {
+            id: fileName,
+            name: meta.name?.trim() || fileName.replace(/\.md$/i, ''),
+            description: meta.description?.trim() || null,
+            title: meta.title?.trim() || null,
+            labels: templateList(meta.labels),
+            fields: [],
+            body: front[2]!.trim(),
+        };
+    }
+    if (extension !== 'yml' && extension !== 'yaml') return null;
+    const meta = templateScalars(text);
+    return {
+        id: fileName,
+        name: meta.name?.trim() || fileName.replace(/\.ya?ml$/i, ''),
+        description: meta.description?.trim() || null,
+        title: meta.title?.trim() || null,
+        labels: templateList(meta.labels),
+        fields: templateFormFields(text),
+        body: '',
+    };
+}
+
+/** The issue body: the template's own text, then one section per filled field in the form's order. */
+export function renderIssueTemplateBody(template: PlatformIssueTemplate, fields: Record<string, string>): string {
+    const parts: string[] = [];
+    if (template.body.trim()) parts.push(template.body.trim());
+    const known = new Set<string>();
+    for (const field of template.fields) {
+        known.add(field.id);
+        const value = (fields[field.id] ?? '').trim();
+        if (!value) {
+            if (field.required) throw new Error(`"${field.label}" is required by the template`);
+            continue;
+        }
+        parts.push(`### ${field.label}\n\n${value}`);
+    }
+    for (const [key, value] of Object.entries(fields)) {
+        if (known.has(key) || !value.trim()) continue;
+        parts.push(`### ${key}\n\n${value.trim()}`);
+    }
+    return parts.join('\n\n');
+}
+
+const autoMergeState = (
+    number: number,
+    pull: { auto_merge?: { merge_method?: string | null; enabled_by?: { login?: string } | null } | null; mergeable?: boolean | null },
+): PlatformAutoMergeState => {
+    const notes: string[] = [];
+    if (pull.mergeable === null || pull.mergeable === undefined) notes.push('GitHub is still computing whether this pull request can merge; try again shortly.');
+    return {
+        number,
+        enabled: Boolean(pull.auto_merge),
+        method: pull.auto_merge?.merge_method ?? null,
+        enabledBy: pull.auto_merge?.enabled_by?.login ?? null,
+        mergeable: pull.mergeable ?? null,
+        notes,
+    };
+};
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
