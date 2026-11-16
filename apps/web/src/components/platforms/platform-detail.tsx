@@ -11,6 +11,12 @@ import { GithubCapabilities } from './github-capabilities';
 import { GithubOperations } from './github-operations';
 import { GithubOrganizations } from './github-organizations';
 import { GitlabReviews } from './gitlab-reviews';
+import { GitlabPipelines } from './gitlab-pipelines';
+import { JiraSprints } from './jira-sprints';
+import { LinearProjects } from './linear-projects';
+import { SlackThreads } from './slack-threads';
+import { BitbucketPipelines } from './bitbucket-pipelines';
+import { TicketAssetSync } from './ticket-asset-sync';
 import { GitlabWork } from './gitlab-work';
 import { JiraActions } from './jira-actions';
 import { OutboundWebhooks } from './outbound-webhooks';
@@ -97,6 +103,13 @@ export function PlatformDetail({ platform, canWrite, banner }: { platform: Platf
                     <GithubCapabilities status={status} />
                     <GithubOperations status={status} />
                     {id === 'jira' ? <JiraActions status={status} /> : null}
+                    {id === 'jira' ? <JiraSprints status={status} /> : null}
+                    {id === 'jira' ? <TicketAssetSync status={status} /> : null}
+                    {id === 'gitlab' ? <TicketAssetSync status={status} /> : null}
+                    {id === 'gitlab' ? <GitlabPipelines status={status} /> : null}
+                    {id === 'linear' ? <LinearProjects status={status} /> : null}
+                    {id === 'slack' ? <SlackThreads /> : null}
+                    {id === 'bitbucket' ? <BitbucketPipelines status={status} /> : null}
                     {id === 'gitlab' ? <GitlabReviews status={status} /> : null}
                     {id === 'gitlab' ? <GitlabWork status={status} /> : null}
                     <WorkSearch />
