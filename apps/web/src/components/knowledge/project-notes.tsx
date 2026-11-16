@@ -9,6 +9,7 @@ import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { ConfirmDialog, EmptyState, Field, ListSkeleton, LoadingButton, Notice, SelectField, TextField, toast, type Option } from '@/components/app/kit';
 import { useKnowledgeProjects } from '@/components/knowledge/source-dialog';
 import { downloadMarkdown, noteBody, noteTitle, NOTE_FILE_MAX } from '@/components/knowledge/notes-file';
+import { KnowledgeFreshnessBadge } from '@/components/knowledge/freshness-badge';
 import { NOTE_TEMPLATES, templateBodyOf } from '@/components/knowledge/note-templates';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
@@ -83,6 +84,7 @@ export function ProjectNotes({ ready, isAdmin }: { ready: boolean; isAdmin: bool
                     <FileTextIcon className="size-4 text-muted-foreground" />
                     {notes.data?.source.name ?? 'Project notes'}
                     {notes.data ? <Badge variant="secondary">{total} {total === 1 ? 'page' : 'pages'}</Badge> : null}
+                    {projectScope ? <KnowledgeFreshnessBadge scope={projectScope} /> : null}
                 </CardTitle>
                 <CardDescription>
                     What agents read for a project, and what they write while they work. {isAdmin ? 'You can write here too.' : 'Only an administrator can change these pages.'}

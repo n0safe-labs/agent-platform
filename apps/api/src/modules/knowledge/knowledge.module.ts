@@ -6,6 +6,7 @@ import { KnowledgeRepository } from './repositories/knowledge.repository';
 import { KnowledgePluginsService } from './services/knowledge-plugins.service';
 import { KnowledgeSourcesService } from './services/knowledge-sources.service';
 import { KnowledgeSyncService } from './services/knowledge-sync.service';
+import { RepoFreshnessService } from './repo-freshness.service';
 
 /**
  * Knowledge (FEATURE)
@@ -15,7 +16,7 @@ import { KnowledgeSyncService } from './services/knowledge-sync.service';
  */
 @Module({
     controllers: [KnowledgeController],
-    providers: [KnowledgeRepository, KnowledgePluginsService, KnowledgeSyncService, KnowledgeSourcesService, KnowledgeService, AgentMemoriesRepository],
-    exports: [KnowledgeService],
+    providers: [KnowledgeRepository, KnowledgePluginsService, KnowledgeSyncService, KnowledgeSourcesService, KnowledgeService, AgentMemoriesRepository, RepoFreshnessService],
+    exports: [KnowledgeService, RepoFreshnessService],
 })
 export class KnowledgeModule {}

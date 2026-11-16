@@ -9,6 +9,8 @@ import { CapabilitiesService } from '@/modules/agent-jobs/services/capabilities.
 import { SharedMemoryService, projectScope, repositoryScope } from '@/modules/agent-jobs/services/shared-memory.service';
 import { BindingService } from '@/modules/agent-jobs/services/binding.service';
 import { KnowledgeService } from '@/modules/knowledge/knowledge.service';
+import type { KnowledgeFreshnessView } from '@/modules/knowledge/repo-freshness.service';
+import { RepoFreshnessService } from '@/modules/knowledge/repo-freshness.service';
 import { PlaybooksService } from '@/modules/playbooks/playbooks.service';
 import { buildPlaybookRequest } from '@/modules/playbooks/utils/playbook-request';
 import { JobActionsService } from '@/modules/job-actions/job-actions.service';
@@ -16,6 +18,12 @@ import { SchedulesService } from '@/modules/schedules/schedules.service';
 import { MONTHLY_CRON, planRefresh, profileTitle, pullRequestNumber, sameMonthlySchedule, summariseJobs } from './utils/actions.logic';
 
 const ACTIONS: ReadonlyArray<Omit<ActionView, 'availability' | 'why'>> = [
+    {
+        id: 'onboard_project',
+        label: 'Onboard project',
+        description: 'Learn the repository once, write its profile and memories, and create a paused monthly refresh schedule in one step.',
+        requiresApproval: true,
+    },
     {
         id: 'learn_repository',
         label: 'Learn repository',
@@ -101,6 +109,7 @@ export class ActionsService {
         private readonly capabilities: CapabilitiesService,
         private readonly jobActions: JobActionsService,
         private readonly moduleRef: ModuleRef,
+        private readonly freshness: RepoFreshnessService,
     ) {}
 
     private async binding(): Promise<BindingService> {
@@ -167,7 +176,7 @@ export class ActionsService {
             return 'error' in parsed ? 'Choose a pull request first (variables.pullRequest)' : null;
         }
         if (!ctx.repository) return ctx.repositoryProblem ?? 'This project has no code repository to work in';
-        if (id === 'learn_repository' || id === 'refresh_knowledge') {
+        if (id === 'onboard_project' || id === 'learn_repository' || id === 'refresh_knowledge') {
             const selected = await this.playbook(ctx, 'onboard-repository');
             return 'why' in selected ? selected.why : null;
         }
@@ -178,16 +187,32 @@ export class ActionsService {
         return null;
     }
 
-    async list(input: { project?: string; repository?: string; job?: string }): Promise<{ project: string; repository: string | null; actions: ActionView[] }> {
+    async list(input: { project?: string; repository?: string; job?: string }): Promise<{ project: string; repository: string | null; actions: ActionView[]; knowledgeFreshness: KnowledgeFreshnessView | null }> {
         const ctx = await this.contextOf(input);
-        const failed = await this.failedJobs(ctx);
+        const [failed, knowledgeFreshness] = await Promise.all([
+            this.failedJobs(ctx),
+            ctx.repository ? this.freshness.freshness({ project: ctx.project, repository: ctx.repository, codePlugin: ctx.codePlugin }) : Promise.resolve(null),
+        ]);
         const actions = await Promise.all(
             ACTIONS.map(async (action): Promise<ActionView> => {
                 const why = await this.whyFor(action.id, ctx, failed);
                 return { ...action, availability: why ? 'unavailable' : 'available', why };
             }),
         );
-        return { project: ctx.project, repository: ctx.repository, actions };
+        // A stale profile is offered as its own action so an agent scanning actions_list knows what to run.
+        if (knowledgeFreshness?.status === 'stale') {
+            const behind = knowledgeFreshness.commitsBehind === null ? 'many commits' : `${knowledgeFreshness.commitsBehind} commit${knowledgeFreshness.commitsBehind === 1 ? '' : 's'}`;
+            const why = await this.whyFor('refresh_knowledge', ctx, failed);
+            actions.push({
+                id: 'knowledge_freshness',
+                label: 'Knowledge is stale',
+                description: `The repository profile was learned from an older commit (${behind} behind HEAD). Refresh it so later runs use the current code.`,
+                requiresApproval: true,
+                availability: why ? 'unavailable' : 'available',
+                why,
+            });
+        }
+        return { project: ctx.project, repository: ctx.repository, actions, knowledgeFreshness };
     }
 
     private async playbookVariables(ctx: ScopeContext, variables: Record<string, string> | undefined): Promise<Record<string, string>> {
@@ -228,18 +253,49 @@ export class ActionsService {
         return { action: 'refresh_knowledge', jobId: result.job.id, jobIds: [result.job.id], created: result.created };
     }
 
+    /** One step that turns a repository into durable knowledge and keeps it fresh: learn now, schedule a paused monthly refresh. */
+    private async onboard(ctx: ScopeContext, variables: Record<string, string> | undefined, actor: string): Promise<ActionResult> {
+        const selected = await this.playbook(ctx, 'onboard-repository');
+        if ('why' in selected) throw new BadRequestException(selected.why);
+        if (!ctx.repository || !ctx.codePlugin) throw new BadRequestException(ctx.repositoryProblem ?? 'This project has no code repository to work in');
+        const result = await this.playbooks.run({ playbookId: selected.playbook.id, variables: await this.playbookVariables(ctx, variables), actor });
+        const schedule = await this.ensureMonthly(ctx, selected.playbook, actor);
+        return {
+            action: 'onboard_project',
+            jobId: result.jobId,
+            jobIds: [result.jobId],
+            created: Boolean(result.created) || schedule.created,
+            plan: [
+                `Read ${ctx.repository} once and write “${profileTitle(ctx.repository)}” into Project notes.`,
+                `Save repository-scoped memories (commands, conventions, pitfalls) for ${repositoryScope({ codePlugin: ctx.codePlugin, repositoryFullName: ctx.repository })}.`,
+                `Run the same onboarding again every month (${MONTHLY_CRON}, UTC), paused until someone turns it on.`,
+            ],
+            links: { job: `/jobs/${result.jobId}`, schedule: '/schedules' },
+            schedule: schedule.schedule,
+        };
+    }
+
     async run(input: { action: ActionId; project?: string; repository?: string; job?: string; variables?: Record<string, string> }, actor: string): Promise<ActionResult> {
         const ctx = await this.contextOf(input);
-        const action = ACTIONS.find((entry) => entry.id === input.action);
+        // `knowledge_freshness` only appears in the list while stale; it is the same refresh under a name an agent can act on.
+        const action = ACTIONS.find((entry) => entry.id === input.action) ?? (input.action === 'knowledge_freshness' ? { id: input.action, label: 'Knowledge is stale', description: '', requiresApproval: true } : null);
         if (!action) throw new BadRequestException('Unknown action');
         const variables = input.variables ?? {};
         const why = await this.whyFor(input.action, ctx, await this.failedJobs(ctx), variables);
         if (why) throw new BadRequestException(`${action.label}: ${why}`);
 
+        if (['learn_repository', 'onboard_project', 'refresh_knowledge', 'knowledge_freshness'].includes(input.action) && ctx.repository) {
+            // Capture the revision before the job reads the repository: that is what the profile will describe.
+            await this.freshness.recordLearned({ project: ctx.project, repository: ctx.repository, codePlugin: ctx.codePlugin });
+        }
+
         switch (input.action) {
+            case 'onboard_project':
+                return await this.onboard(ctx, variables, actor);
             case 'learn_repository':
                 return await this.startPlaybook('learn_repository', ctx, 'onboard-repository', variables, actor);
             case 'refresh_knowledge':
+            case 'knowledge_freshness':
                 return await this.refresh(ctx, variables, actor);
             case 'security_review':
                 return await this.startPlaybook('security_review', ctx, 'security-review-repository', variables, actor);
@@ -297,12 +353,13 @@ export class ActionsService {
     async health(projectInput: string): Promise<ProjectHealth> {
         const ctx = await this.contextOf({ project: projectInput });
         const schedules = await this.schedules();
-        const [jobResult, notes, scheduleRows, projectMemories, repoMemories] = await Promise.all([
+        const [jobResult, notes, scheduleRows, projectMemories, repoMemories, knowledgeFreshness] = await Promise.all([
             ctx.repository ? this.jobs.list({ repositoryFullName: ctx.repository, limit: 500 }) : Promise.resolve({ jobs: [] as AgentJob[], total: 0 }),
             this.knowledge.notesOverview({ scope: ctx.project, limit: 1, offset: 0 }).catch(() => null),
             schedules.list().catch(() => [] as ScheduleView[]),
             this.memories.list(projectScope({ sourcePlugin: ctx.platform, sourceScope: ctx.scope, repositoryFullName: ctx.repository ?? ctx.scope })).catch(() => []),
             ctx.repository && ctx.codePlugin ? this.memories.list(repositoryScope({ codePlugin: ctx.codePlugin, repositoryFullName: ctx.repository })).catch(() => []) : Promise.resolve([]),
+            ctx.repository ? this.freshness.freshness({ project: ctx.project, repository: ctx.repository, codePlugin: ctx.codePlugin }).catch(() => null) : Promise.resolve(null),
         ]);
         const jobs = jobResult.jobs.filter((job) => projectOf(job) === ctx.project);
         const summary = summariseJobs(jobs, new Date());
@@ -321,7 +378,33 @@ export class ActionsService {
             overdueSchedules: overdue,
             notesPages: notes?.total ?? 0,
             memories: { project: projectMemories.length, repository: repoMemories.length, total: projectMemories.length + repoMemories.length },
+            knowledgeFreshness,
         };
+    }
+
+    private async ensureMonthly(ctx: ScopeContext, playbook: AgentPlaybookRow, actor: string): Promise<{ schedule: ScheduleView; created: boolean }> {
+        const schedules = await this.schedules();
+        const existing = (await schedules.list()).find((row) => sameMonthlySchedule(row, { playbookId: playbook.id, scope: ctx.project, repository: ctx.repository! }));
+        if (existing) return { schedule: existing, created: false };
+        const schedule = await schedules.create(
+            {
+                name: `Monthly knowledge refresh · ${ctx.repository}`.slice(0, 120),
+                scope: ctx.project,
+                repository: ctx.repository!,
+                cron: MONTHLY_CRON,
+                timezone: 'UTC',
+                mode: 'investigate',
+                target: { type: 'repository', paths: [] },
+                instruction: null,
+                environment: null,
+                playbookId: playbook.id,
+                variables: { repository: ctx.repository! },
+                enabled: false,
+                overlap: 'skip',
+            },
+            actor,
+        );
+        return { schedule, created: true };
     }
 
     async monthlySchedule(input: { project: string; repository?: string }, actor: string): Promise<{ schedule: ScheduleView; created: boolean }> {
@@ -329,27 +412,6 @@ export class ActionsService {
         if (!ctx.repository) throw new BadRequestException(ctx.repositoryProblem ?? 'This project has no code repository to work in');
         const selected = await this.playbook(ctx, 'onboard-repository');
         if ('why' in selected) throw new BadRequestException(selected.why);
-        const schedules = await this.schedules();
-        const existing = (await schedules.list()).find((row) => sameMonthlySchedule(row, { playbookId: selected.playbook.id, scope: ctx.project, repository: ctx.repository! }));
-        if (existing) return { schedule: existing, created: false };
-        const schedule = await schedules.create(
-            {
-                name: `Monthly knowledge refresh · ${ctx.repository}`.slice(0, 120),
-                scope: ctx.project,
-                repository: ctx.repository,
-                cron: MONTHLY_CRON,
-                timezone: 'UTC',
-                mode: 'investigate',
-                target: { type: 'repository', paths: [] },
-                instruction: null,
-                environment: null,
-                playbookId: selected.playbook.id,
-                variables: { repository: ctx.repository },
-                enabled: false,
-                overlap: 'skip',
-            },
-            actor,
-        );
-        return { schedule, created: true };
+        return await this.ensureMonthly(ctx, selected.playbook, actor);
     }
 }

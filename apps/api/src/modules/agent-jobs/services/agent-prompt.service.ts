@@ -68,6 +68,8 @@ export interface PromptContext {
     testing?: { environments: string; focus?: string | null; chosen?: string | null; context?: string | null } | null;
     /** Sections a project switched off for this run (memory, knowledge, environments, extensions): said plainly, not silently dropped. */
     disabledSections?: readonly string[];
+    /** The project's repository profile is behind HEAD: warn once rather than let the agent trust stale knowledge. */
+    knowledgeFreshness?: { status: 'stale'; commitsBehind: number | null; learnedAt?: string | null } | null;
 }
 
 export function buildAgentPrompt(context: PromptContext): string {
@@ -97,6 +99,16 @@ export function buildAgentPrompt(context: PromptContext): string {
             '## Sections switched off for this project',
             '',
             `This project turned off: ${context.disabledSections.join(', ')}. Do not expect them and do not ask for them; work with what you are given.`,
+            '',
+        );
+    }
+
+    if (context.knowledgeFreshness?.status === 'stale') {
+        const behind = context.knowledgeFreshness.commitsBehind === null ? 'older than the recent history' : `${context.knowledgeFreshness.commitsBehind} commit${context.knowledgeFreshness.commitsBehind === 1 ? '' : 's'} behind HEAD`;
+        lines.push(
+            '## Stale repository knowledge',
+            '',
+            `The project's repository profile was learned from a commit ${behind}. Treat its conventions, commands and traps as a starting point, not as current truth: verify them against the checkout. When an action list is available, run \`refresh_knowledge\` (or \`knowledge_freshness\`) before relying on it.`,
             '',
         );
     }

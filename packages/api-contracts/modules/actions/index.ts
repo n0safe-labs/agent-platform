@@ -1,5 +1,6 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
+import { knowledgeFreshnessSchema } from '../knowledge';
 import { scheduleSchema } from '../schedules';
 
 /**
@@ -8,8 +9,10 @@ import { scheduleSchema } from '../schedules';
  * Routes: /actions/*
  */
 export const actionIdSchema = z.enum([
+    'onboard_project',
     'learn_repository',
     'refresh_knowledge',
+    'knowledge_freshness',
     'security_review',
     'run_tests',
     'triage_issues',
@@ -45,6 +48,8 @@ export const actionsListOutput = z.object({
     project: z.string(),
     repository: z.string().nullable(),
     actions: z.array(actionViewSchema),
+    /** How far the learned repository profile is from HEAD (also offered as a `knowledge_freshness` action when stale). */
+    knowledgeFreshness: knowledgeFreshnessSchema.nullable().optional(),
 });
 
 export const actionsRunInput = z.object({
@@ -63,6 +68,12 @@ export const actionsRunOutput = z.object({
     jobIds: z.array(z.string()),
     /** False when an identical run already existed. Null when the action started no job. */
     created: z.boolean().nullable(),
+    /** What onboarding will do, in order. */
+    plan: z.array(z.string()).optional(),
+    /** Where to follow it: dashboard routes, relative. */
+    links: z.object({ job: z.string().nullable(), schedule: z.string().nullable() }).optional(),
+    /** The paused monthly refresh schedule onboarding created (or reused). */
+    schedule: scheduleSchema.nullable().optional(),
 });
 export type ActionResult = z.infer<typeof actionsRunOutput>;
 
@@ -92,6 +103,8 @@ export const projectHealthSchema = z.object({
     overdueSchedules: z.number(),
     notesPages: z.number(),
     memories: z.object({ project: z.number(), repository: z.number(), total: z.number() }),
+    /** Whether the repository profile is behind HEAD; null when it cannot be compared. */
+    knowledgeFreshness: knowledgeFreshnessSchema.nullable().optional(),
 });
 export type ProjectHealth = z.infer<typeof projectHealthSchema>;
 

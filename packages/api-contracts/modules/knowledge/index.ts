@@ -97,6 +97,22 @@ export const knowledgeSyncEventSchema = z.object({
     at: z.string(),
 });
 
+/** How far the stored repository profile is from the repository's current HEAD. */
+export const knowledgeFreshnessSchema = z.object({
+    project: z.string(),
+    repository: z.string().nullable(),
+    status: z.enum(['fresh', 'stale', 'unknown']),
+    /** The commit the profile was learned from; null when it was never recorded or could not be read. */
+    learnedSha: z.string().nullable(),
+    learnedAt: z.string().nullable(),
+    /** Current HEAD; null when the code host could not say. */
+    headSha: z.string().nullable(),
+    /** Commits between the learned sha and HEAD; null when stale beyond the bounded window or HEAD is unknown. */
+    commitsBehind: z.number().nullable(),
+    checkedAt: z.string(),
+});
+
+
 const sourceInput = z.object({
     scope: z.string().trim().min(1).max(200).default('global'),
     name: z.string().trim().min(1).max(80),
@@ -208,6 +224,10 @@ export const knowledgeContract = oc.tag('Knowledge').prefix('/knowledge').router
         .route({ method: 'GET', path: '/sources/history', summary: 'The most recent sync attempts, newest first' })
         .input(z.object({ sourceId: z.string().optional(), limit: z.coerce.number().int().min(1).max(100).default(30) }))
         .output(z.object({ events: z.array(knowledgeSyncEventSchema) })),
+    freshness: oc
+        .route({ method: 'GET', path: '/freshness', summary: 'How far a project’s learned repository profile is from HEAD' })
+        .input(z.object({ project: z.string().trim().min(3).max(300) }))
+        .output(knowledgeFreshnessSchema),
     promoteMemory: oc
         .route({ method: 'POST', path: '/memory/promote', summary: 'Write a memory into a project’s notes and mark it promoted' })
         .input(z.object({ memoryId: z.string(), scope: z.string().trim().min(1).max(200) }))

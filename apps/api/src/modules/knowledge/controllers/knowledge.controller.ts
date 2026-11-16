@@ -9,6 +9,7 @@ import { KnowledgeRepository } from '../repositories/knowledge.repository';
 import { KnowledgePluginsService, modesOf } from '../services/knowledge-plugins.service';
 import { KnowledgeSourcesService } from '../services/knowledge-sources.service';
 import { KnowledgeSyncService } from '../services/knowledge-sync.service';
+import { RepoFreshnessService } from '../repo-freshness.service';
 
 const STATUSES = ['idle', 'syncing', 'error'] as const;
 
@@ -32,6 +33,7 @@ export class KnowledgeController {
         private readonly sources: KnowledgeSourcesService,
         private readonly sync: KnowledgeSyncService,
         private readonly knowledge: KnowledgeService,
+        private readonly freshness: RepoFreshnessService,
     ) {}
 
     private view(row: AgentKnowledgeSourceRow, counts: { docs: number; chunks: number } = { docs: 0, chunks: 0 }) {
@@ -193,6 +195,11 @@ export class KnowledgeController {
                 at: event.at.toISOString(),
             })),
         }));
+    }
+
+    @Implement(knowledgeContract.freshness)
+    freshnessStatus() {
+        return implement(knowledgeContract.freshness).handler(async ({ input }) => await this.freshness.freshnessOf(input.project));
     }
 
     @RequireRole('admin')

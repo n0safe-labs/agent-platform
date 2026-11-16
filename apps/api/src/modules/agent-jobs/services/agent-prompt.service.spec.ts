@@ -149,4 +149,14 @@ describe('buildAgentPrompt', () => {
         expect(prompt).toContain('login with the qa account');
         expect(buildAgentPrompt({ ...base, role: 'qa_tester', testing: { environments: '', context: '' } })).not.toContain('What the team recorded');
     });
+
+    it('warns that repository knowledge is stale, with how far behind, and asks to refresh', () => {
+        expect(buildAgentPrompt({ ...base })).not.toContain('## Stale repository knowledge');
+        const prompt = buildAgentPrompt({ ...base, knowledgeFreshness: { status: 'stale', commitsBehind: 7, learnedAt: '2026-01-01T00:00:00.000Z' } });
+        expect(prompt).toContain('## Stale repository knowledge');
+        expect(prompt).toContain('7 commits behind HEAD');
+        expect(prompt).toContain('refresh_knowledge');
+        const beyond = buildAgentPrompt({ ...base, knowledgeFreshness: { status: 'stale', commitsBehind: null } });
+        expect(beyond).toContain('older than the recent history');
+    });
 });

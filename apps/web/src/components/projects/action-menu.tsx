@@ -15,6 +15,7 @@ interface Started {
     jobIds: string[];
     created: boolean | null;
     schedule?: { id: string; name: string; created: boolean };
+    plan?: string[];
 }
 
 /** The registry of contextual actions for one project: one click runs one, and unavailable ones say why on hover. */
@@ -33,7 +34,13 @@ export function ProjectActions({ project, repository, label }: { project: string
         actionsApi.run.mutationOptions({
             onSuccess: (result) => {
                 const found = actions.data?.actions.find((action) => action.id === result.action);
-                done({ title: found?.label ?? result.action, jobIds: result.jobIds, created: result.created });
+                done({
+                    title: found?.label ?? result.action,
+                    jobIds: result.jobIds,
+                    created: result.created,
+                    ...(result.plan?.length ? { plan: result.plan } : {}),
+                    ...(result.schedule ? { schedule: { id: result.schedule.id, name: result.schedule.name, created: Boolean(result.created) } } : {}),
+                });
             },
             onError: (error) => toast.error(error.message),
         }),
@@ -127,6 +134,11 @@ export function ProjectActions({ project, repository, label }: { project: string
                                 Job {jobId.slice(0, 8)}
                             </Link>
                         ))}
+                        {started?.plan?.length ? (
+                            <ol className="ml-4 list-decimal text-muted-foreground">
+                                {started.plan.map((step) => <li key={step}>{step}</li>)}
+                            </ol>
+                        ) : null}
                         {started && !started.jobIds.length && !started.schedule ? <span className="text-muted-foreground">Nothing was started.</span> : null}
                     </div>
                     <DialogFooter>

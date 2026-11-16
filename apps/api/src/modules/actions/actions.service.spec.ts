@@ -69,9 +69,13 @@ function build() {
     };
     const capabilities = { pendingJobIds: vi.fn(async () => new Set(['job-1'])) };
     const jobActions = { investigateFailure: vi.fn(async () => ({ jobId: 'job-inv', created: true })) };
+    const freshness = {
+        freshness: vi.fn(async (): Promise<any> => ({ project: 'github:acme/app', repository: 'acme/app', status: 'fresh', learnedSha: 'head', learnedAt: '2026-01-01T00:00:00.000Z', headSha: 'head', commitsBehind: 0, checkedAt: '2026-01-02T00:00:00.000Z' })),
+        recordLearned: vi.fn(async () => undefined),
+    };
     const moduleRef = { get: vi.fn((token: unknown) => (token === BindingService ? binding : schedules)) };
-    const service = new ActionsService(jobs as any, knowledge as any, playbooks as any, reviews as any, memories as any, capabilities as any, jobActions as any, moduleRef as any);
-    return { service, binding, schedules, jobs, knowledge, playbooks, reviews, memories, capabilities, jobActions };
+    const service = new ActionsService(jobs as any, knowledge as any, playbooks as any, reviews as any, memories as any, capabilities as any, jobActions as any, moduleRef as any, freshness as any);
+    return { service, binding, schedules, jobs, knowledge, playbooks, reviews, memories, capabilities, jobActions, freshness };
 }
 
 describe('action availability and scope', () => {
@@ -80,6 +84,7 @@ describe('action availability and scope', () => {
         const result = await service.list({ project: 'github:acme/app' });
         expect(result.repository).toBe('acme/app');
         expect(result.actions.find((action) => action.id === 'learn_repository')).toMatchObject({ availability: 'available', why: null, requiresApproval: true });
+        expect(result.actions.find((action) => action.id === 'onboard_project')).toMatchObject({ availability: 'available', why: null, requiresApproval: true });
         expect(result.actions.find((action) => action.id === 'review_pull_request')).toMatchObject({ availability: 'unavailable', why: expect.stringContaining('pull request') });
         expect(result.actions.find((action) => action.id === 'investigate_failure')?.why).toContain('failed job');
     });
@@ -100,6 +105,36 @@ describe('action availability and scope', () => {
         const result = await service.run({ action: 'learn_repository', project: 'github:acme/app' }, 'ana');
         expect(playbooks.run).toHaveBeenCalledWith({ playbookId: 'pb-onboard', variables: { repository: 'acme/app' }, actor: 'ana' });
         expect(result).toMatchObject({ action: 'learn_repository', jobId: 'job-learn', created: true });
+    });
+});
+
+describe('project onboarding', () => {
+    it('starts learning, records the learned revision and creates one paused monthly schedule', async () => {
+        const { service, playbooks, schedules, freshness } = build();
+        const first = await service.run({ action: 'onboard_project', project: 'github:acme/app' }, 'ana');
+        expect(playbooks.run).toHaveBeenCalledWith({ playbookId: 'pb-onboard', variables: { repository: 'acme/app' }, actor: 'ana' });
+        expect(freshness.recordLearned).toHaveBeenCalledWith({ project: 'github:acme/app', repository: 'acme/app', codePlugin: 'github' });
+        expect(schedules.create).toHaveBeenCalledTimes(1);
+        expect(first).toMatchObject({ action: 'onboard_project', jobId: 'job-learn', created: true, links: { job: '/jobs/job-learn', schedule: '/schedules' } });
+        expect(first.plan?.length).toBeGreaterThan(0);
+    });
+
+    it('is idempotent: a second run reuses the running job and the existing schedule', async () => {
+        const { service, playbooks, schedules } = build();
+        schedules.list.mockResolvedValue([scheduleView()]);
+        playbooks.run.mockResolvedValue({ jobId: 'job-learn', created: false });
+        const again = await service.run({ action: 'onboard_project', project: 'github:acme/app' }, 'ana');
+        expect(schedules.create).not.toHaveBeenCalled();
+        expect(again).toMatchObject({ action: 'onboard_project', created: false, schedule: { id: 'sch-1' } });
+    });
+
+    it('offers knowledge_freshness only while the profile is stale', async () => {
+        const { service, freshness } = build();
+        expect((await service.list({ project: 'github:acme/app' })).actions.find((action) => action.id === 'knowledge_freshness')).toBeUndefined();
+        freshness.freshness.mockResolvedValue({ project: 'github:acme/app', repository: 'acme/app', status: 'stale', learnedSha: 'old', learnedAt: '2026-01-01T00:00:00.000Z', headSha: 'head', commitsBehind: 3, checkedAt: '2026-01-02T00:00:00.000Z' });
+        const listed = await service.list({ project: 'github:acme/app' });
+        expect(listed.knowledgeFreshness?.status).toBe('stale');
+        expect(listed.actions.find((action) => action.id === 'knowledge_freshness')).toMatchObject({ availability: 'available', requiresApproval: true });
     });
 });
 
