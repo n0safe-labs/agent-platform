@@ -13,6 +13,7 @@ import { orpc, invalidateRouters } from '@/lib/api';
 import { artifactsFromMessage } from '@/lib/artifacts';
 import { useAuth } from '@/lib/auth';
 import type { Phase } from '@/lib/job-view';
+import { usePersistentOpen } from '@/lib/expand-state';
 import { stripSpawnBlocks, type TranscriptItem } from '@/lib/session';
 import { explainNoticePrompt } from '@/lib/hitl';
 import { cn } from '@/lib/utils';
@@ -30,7 +31,7 @@ const LONG = 1600;
 /** The agent's words. Streaming and searched text stay plain (re-parsing markdown on every delta would flicker, and a highlight needs the raw text). */
 export const Assistant = memo(function Assistant({ text, at, streaming, query, focused, domId, collapsible }: { text: string; at: string; streaming: boolean; query: string; focused: boolean; domId: string; collapsible: boolean }) {
     const clean = stripSpawnBlocks(text);
-    const [expanded, setExpanded] = useState(false);
+    const [expanded, setExpanded] = usePersistentOpen(`message:${domId}:expanded`, false);
     const artifacts = useMemo(() => (clean ? artifactsFromMessage(domId, clean) : []), [clean, domId]);
     if (!clean) return null;
     const clamp = collapsible && clean.length > LONG && !expanded && !query.trim() && !focused;
@@ -42,7 +43,7 @@ export const Assistant = memo(function Assistant({ text, at, streaming, query, f
                     {streaming || query.trim() ? <p className="whitespace-pre-wrap break-words text-sm"><Highlight text={clean} query={query} /></p> : <RichText markdown={clean} />}
                     {clamp ? <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-muted to-transparent" aria-hidden="true" /> : null}
                 </div>
-                {collapsible && clean.length > LONG && !query.trim() ? <Button type="button" variant="link" size="xs" className="h-auto p-0" onClick={() => setExpanded((value) => !value)}>{expanded ? 'Show less' : 'Show more'}</Button> : null}
+                {collapsible && clean.length > LONG && !query.trim() ? <Button type="button" variant="link" size="xs" className="h-auto p-0" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'Show more'}</Button> : null}
                 {artifacts.length ? <div className="mt-1.5"><ArtifactButton artifacts={artifacts} compact label={`${artifacts.length} artifact${artifacts.length === 1 ? '' : 's'}`} /></div> : null}
                 <div className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
                     <RelTime iso={at} />
@@ -55,7 +56,7 @@ export const Assistant = memo(function Assistant({ text, at, streaming, query, f
 
 /** Thinking stays folded until asked for. */
 export const Reasoning = memo(function Reasoning({ text, live, query, focused, domId }: { text: string; live: boolean; query: string; focused: boolean; domId: string }) {
-    const [open, setOpen] = useState(false);
+    const [open, setOpen] = usePersistentOpen(`reasoning:${domId}`, false);
     return (
         <Collapsible open={open || focused} onOpenChange={setOpen} id={domId} className={cn('ml-10 scroll-mt-16 rounded-md', focused && 'ring-2 ring-primary')}>
             <CollapsibleTrigger className="flex items-center gap-1.5 rounded-md text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
@@ -71,7 +72,7 @@ export const Reasoning = memo(function Reasoning({ text, live, query, focused, d
 });
 
 export function TaskPrompt({ prompt, title }: { prompt: string | null; title: string }) {
-    const [open, setOpen] = useState(false);
+    const [open, setOpen] = usePersistentOpen('task:prompt:expanded', false);
     const long = (prompt?.length ?? 0) > 400;
     return (
         <div className="ml-auto max-w-[92%] rounded-lg border bg-secondary/60 px-3 py-2 text-sm">
