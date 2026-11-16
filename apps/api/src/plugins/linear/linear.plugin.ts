@@ -12,6 +12,7 @@ import {
     type PlatformPlugin,
     type PlatformPermissionRequest,
     type PluginContext,
+    type PluginHttpRequest,
     type PluginHttpResponse,
     type WebhookDelivery,
     type WorkGateway,
@@ -254,8 +255,49 @@ export class LinearPlatformPlugin implements PlatformPlugin, OnModuleInit {
         },
     };
 
-    async handleHttp(): Promise<PluginHttpResponse> {
-        return { type: 'json', status: 404, body: { message: 'Not found' } };
+    async handleHttp(ctx: PluginContext, request: PluginHttpRequest): Promise<PluginHttpResponse> {
+        // Plugin routes are public at the HTTP layer; these read the private Linear workspace.
+        if (!request.principal) return { type: 'json', status: 401, body: { ok: false, message: 'Sign in to read Linear projects and cycles' } };
+        const team = (request.query.team ?? '').trim();
+        try {
+            if (request.method !== 'GET') return { type: 'json', status: 404, body: { ok: false, message: 'Not found' } };
+            if (request.path === 'projects') {
+                const { client } = await this.client(ctx);
+                return { type: 'json', body: { ok: true, projects: await client.projects() } };
+            }
+            if (request.path === 'cycles') {
+                if (!team) return { type: 'json', status: 400, body: { ok: false, message: 'A team key is required' } };
+                const { client } = await this.client(ctx);
+                return { type: 'json', body: { ok: true, team, cycles: await client.cycles(team) } };
+            }
+            if (request.path === 'issues') {
+                const limit = Math.min(Math.max(1, Number(request.query.limit) || 25), 100);
+                const { client } = await this.client(ctx);
+                const issues = await client.issues(team || undefined, limit, {
+                    ...(request.query.cycle ? { cycleId: request.query.cycle } : {}),
+                    ...(request.query.project ? { projectId: request.query.project } : {}),
+                });
+                return {
+                    type: 'json',
+                    body: {
+                        ok: true,
+                        issues: issues.map((issue) => ({
+                            identifier: issue.identifier,
+                            title: issue.title,
+                            url: issue.url,
+                            state: issue.state?.name ?? null,
+                            assignee: issue.assignee?.name ?? null,
+                            updatedAt: issue.updatedAt,
+                        })),
+                    },
+                };
+            }
+            return { type: 'json', status: 404, body: { ok: false, message: 'Not found' } };
+        } catch (error) {
+            if (error instanceof LinearError) return { type: 'json', status: error.status >= 400 && error.status < 600 ? error.status : 400, body: { ok: false, message: error.message } };
+            ctx.logger.warn(`Linear route ${request.path} failed: ${error instanceof Error ? error.message : String(error)}`);
+            return { type: 'json', status: 500, body: { ok: false, message: error instanceof Error ? error.message : 'The Linear request failed' } };
+        }
     }
 
     private async handleWebhook(ctx: PluginContext, delivery: WebhookDelivery) {

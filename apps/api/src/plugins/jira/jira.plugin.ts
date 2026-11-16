@@ -15,6 +15,7 @@ import {
     type PlatformPermissionRequest,
     type PlatformOperations,
     type PluginContext,
+    type PluginHttpRequest,
     type PluginHttpResponse,
     type WebhookDelivery,
     type WorkGateway,
@@ -26,11 +27,15 @@ import { isPublicUrl } from '@/core/net/public-url';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { adfToText, markdownToAdf, markerParagraph, markerToken } from './adf';
 import { JiraClient, JiraError, normaliseSite, pickIssueType, type JiraCredentials } from './jira.client';
+import { jiraTicketAssets, syncMirroredTicketAssets, type TicketAssets } from './ticket-assets';
 import { parseJiraWebhook, splitKey } from './webhook-parser';
 
 const CREDENTIALS_KEY = 'credentials';
 const BOT_TTL_MS = 5 * 60 * 1000;
 const ISSUE_FIELDS = ['summary', 'description', 'labels', 'reporter', 'updated', 'project'];
+
+/** A route answer when the bot is not connected: the person is told what to do, not given a 500. */
+const notConfigured = (): PluginHttpResponse => ({ type: 'json', status: 400, body: { ok: false, message: 'Jira is not connected: add the site, e-mail and API token on the Platforms page' } });
 
 /** `Atlas Bot` -> `atlas-bot`: what people type after the `@` and the label that hands a ticket over. */
 export function slugOf(displayName: string): string {
@@ -103,6 +108,8 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
     readonly workSource: WorkSourceFacet;
     /** Ticket actions Jira can do by hand: transitions and comments. */
     readonly operations: PlatformOperations;
+    /** Attachments and external links, for the ticket-mirror sync. */
+    readonly ticketAssets: TicketAssets = jiraTicketAssets(async () => (await this.client()).client);
     private readonly bots = new Map<string, { at: number; bot: BotIdentity }>();
 
     constructor(private readonly registry: PluginRegistry) {
@@ -428,8 +435,51 @@ export class JiraPlatformPlugin implements PlatformPlugin, OnModuleInit {
         },
     };
 
-    async handleHttp(): Promise<PluginHttpResponse> {
-        return { type: 'json', status: 404, body: { message: 'Not found' } };
+    async handleHttp(ctx: PluginContext, request: PluginHttpRequest): Promise<PluginHttpResponse> {
+        // Plugin routes are public at the HTTP layer; everything below reads or writes the private Jira site.
+        if (!request.principal) return { type: 'json', status: 401, body: { ok: false, message: 'Sign in to use Jira boards and sprints' } };
+        const scope = (request.query.scope ?? '').trim();
+        const number = Number(request.query.number);
+        const board = Number(request.query.board);
+        const sprint = Number(request.query.sprint);
+        try {
+            if (request.method === 'GET' && request.path === 'boards') {
+                const creds = await this.credentials(ctx);
+                if (!creds) return notConfigured();
+                const { client } = await this.client(ctx);
+                return { type: 'json', body: { ok: true, boards: await client.allBoards(scope || undefined) } };
+            }
+            if (request.method === 'GET' && request.path === 'sprints') {
+                if (!Number.isInteger(board) || board <= 0) return { type: 'json', status: 400, body: { ok: false, message: 'A board id is required' } };
+                const creds = await this.credentials(ctx);
+                if (!creds) return notConfigured();
+                const { client } = await this.client(ctx);
+                return { type: 'json', body: { ok: true, board, sprints: await client.boardSprints(board) } };
+            }
+            if (request.method === 'POST' && request.path === 'sprints/move') {
+                if (request.principal.role !== 'admin') return { type: 'json', status: 403, body: { ok: false, message: 'Only an administrator can move a ticket' } };
+                if (!scope || !Number.isInteger(number) || number <= 0 || !Number.isInteger(sprint) || sprint <= 0) {
+                    return { type: 'json', status: 400, body: { ok: false, message: 'scope, number and sprint are required' } };
+                }
+                const creds = await this.credentials(ctx);
+                if (!creds) return notConfigured();
+                const { client, creds: stored } = await this.client(ctx);
+                await client.moveIssueToSprint(sprint, `${scope}-${number}`);
+                return { type: 'json', body: { ok: true, scope, number, sprint, url: `${stored.siteUrl}/browse/${scope}-${number}` } };
+            }
+            if (request.path === 'ticket-sync' && (request.method === 'GET' || request.method === 'POST')) {
+                if (!scope || !Number.isInteger(number) || number <= 0) return { type: 'json', status: 400, body: { ok: false, message: 'scope and number are required' } };
+                const applying = request.method === 'POST';
+                if (applying && request.principal.role !== 'admin') return { type: 'json', status: 403, body: { ok: false, message: 'Only an administrator can sync attachments' } };
+                const report = await syncMirroredTicketAssets(this.registry, { platform: this.manifest.id, scope, number, dryRun: !applying });
+                return { type: 'json', body: report };
+            }
+            return { type: 'json', status: 404, body: { ok: false, message: 'Not found' } };
+        } catch (error) {
+            if (error instanceof JiraError) return { type: 'json', status: error.status >= 400 && error.status < 600 ? error.status : 400, body: { ok: false, message: error.message } };
+            ctx.logger.warn(`Jira route ${request.path} failed: ${error instanceof Error ? error.message : String(error)}`);
+            return { type: 'json', status: 500, body: { ok: false, message: error instanceof Error ? error.message : 'The Jira request failed' } };
+        }
     }
 
     // -------------------------------------------------------------------------------------------- webhooks

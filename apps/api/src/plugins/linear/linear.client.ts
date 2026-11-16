@@ -85,14 +85,51 @@ export class LinearClient {
         return data.users.nodes;
     }
 
-    async issues(teamKey: string, limit = PAGE): Promise<LinearIssue[]> {
+    /** Projects the key can see, for the project picker. */
+    async projects(limit = PAGE): Promise<Array<{ id: string; name: string; url: string; state?: string; progress?: number | null }>> {
+        const data = await this.query<{ projects: { nodes: Array<{ id: string; name: string; url: string; state?: string; progress?: number | null }> } }>(
+            `query($first: Int!) { projects(first: $first) { nodes { id name url state progress } } }`,
+            { first: Math.min(limit, 100) },
+        );
+        return data.projects.nodes;
+    }
+
+    /** Cycles of one team, newest first. */
+    async cycles(teamKey: string): Promise<Array<{ id: string; name?: string | null; number: number; startsAt: string; endsAt: string; completedAt?: string | null; progress?: number | null }>> {
+        const data = await this.query<{ teams: { nodes: Array<{ cycles: { nodes: Array<{ id: string; name?: string | null; number: number; startsAt: string; endsAt: string; completedAt?: string | null; progress?: number | null }> } }> } }>(
+            `query($team: String!) { teams(first: 1, filter: { key: { eq: $team } }) { nodes { cycles(first: 25) { nodes { id name number startsAt endsAt completedAt progress } } } } }`,
+            { team: teamKey },
+        );
+        return data.teams.nodes[0]?.cycles.nodes ?? [];
+    }
+
+    /** Issues of a team, a cycle or a project (any combination), newest first. */
+    async issues(teamKey?: string, limit = PAGE, filter: { cycleId?: string; projectId?: string } = {}): Promise<LinearIssue[]> {
+        const conditions: string[] = [];
+        const variables: Record<string, unknown> = { first: Math.min(limit, 100) };
+        let definitions = '$first: Int!';
+        if (teamKey) {
+            definitions += ', $team: String!';
+            conditions.push('team: { key: { eq: $team } }');
+            variables.team = teamKey;
+        }
+        if (filter.cycleId) {
+            definitions += ', $cycle: String!';
+            conditions.push('cycle: { id: { eq: $cycle } }');
+            variables.cycle = filter.cycleId;
+        }
+        if (filter.projectId) {
+            definitions += ', $project: String!';
+            conditions.push('project: { id: { eq: $project } }');
+            variables.project = filter.projectId;
+        }
         const data = await this.query<{ issues: { nodes: LinearIssue[] } }>(
-            `query($team: String!, $first: Int!) {
-                issues(first: $first, filter: { team: { key: { eq: $team } } }, orderBy: updatedAt) {
+            `query(${definitions}) {
+                issues(first: $first${conditions.length ? `, filter: { ${conditions.join(', ')} }` : ''}, orderBy: updatedAt) {
                     nodes { id identifier title description url updatedAt createdAt team { key name } state { name } labels { nodes { name } } assignee { id name } creator { id name } }
                 }
             }`,
-            { team: teamKey, first: Math.min(limit, 100) },
+            variables,
         );
         return data.issues.nodes;
     }

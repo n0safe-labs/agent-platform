@@ -17,6 +17,7 @@ import {
     type PlatformPullRequestReview,
     type PlatformOperations,
     type PluginContext,
+    type PluginHttpRequest,
     type PluginHttpResponse,
     type ReviewFinding,
     type ReviewPublisher,
@@ -31,6 +32,7 @@ import { safeEqual } from '@/core/auth/token';
 import { isPublicUrl } from '@/core/net/public-url';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
 import { GitlabInsight } from './gitlab-insight';
+import { gitlabTicketAssets } from './gitlab.ticket-assets';
 import { GitlabClient, GitlabError, normaliseBase, type GitlabCredentials, type GitlabUser, type ItemPath } from './gitlab.client';
 import { associationOf, parseGitlabWebhook } from './webhook-parser';
 
@@ -98,6 +100,8 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
     readonly codeHost: CodeHostFacet;
     /** Merge-request review actions and tickets comments, done by hand from the platform page. */
     readonly operations: PlatformOperations;
+    /** Attachments and external links, for the ticket-mirror sync. */
+    readonly ticketAssets = gitlabTicketAssets(async () => (await this.client()).client);
     private readonly bots = new Map<string, { at: number; bot: BotIdentity }>();
 
     constructor(private readonly registry: PluginRegistry) {
@@ -448,8 +452,68 @@ export class GitlabPlatformPlugin implements PlatformPlugin, OnModuleInit {
         },
     };
 
-    async handleHttp(): Promise<PluginHttpResponse> {
-        return { type: 'json', status: 404, body: { message: 'Not found' } };
+    async handleHttp(ctx: PluginContext, request: PluginHttpRequest): Promise<PluginHttpResponse> {
+        // Plugin routes are public at the HTTP layer; these read a private GitLab through the bot's token.
+        if (!request.principal) return { type: 'json', status: 401, body: { ok: false, message: 'Sign in to read GitLab pipelines' } };
+        const scope = (request.query.scope ?? '').trim();
+        try {
+            if (request.method === 'GET' && request.path === 'pipelines') {
+                if (!scope) return { type: 'json', status: 400, body: { ok: false, message: 'A project is required (group/project)' } };
+                const limit = Math.min(Math.max(1, Number(request.query.limit) || 10), 50);
+                const { client, creds } = await this.client(ctx);
+                const pipelines = (await client.recentPipelines(scope, limit)) ?? [];
+                return {
+                    type: 'json',
+                    body: {
+                        ok: true,
+                        scope,
+                        pipelines: pipelines.map((pipeline) => ({
+                            id: pipeline.id,
+                            status: pipeline.status,
+                            ref: pipeline.ref ?? null,
+                            sha: pipeline.sha ?? null,
+                            url: pipeline.web_url ?? `${creds.baseUrl}/${scope}/-/pipelines/${pipeline.id}`,
+                            createdAt: pipeline.created_at ?? null,
+                            updatedAt: pipeline.updated_at ?? null,
+                            duration: pipeline.duration ?? null,
+                            author: pipeline.user?.username ?? null,
+                        })),
+                    },
+                };
+            }
+            const jobsPath = /^pipelines\/(\d+)\/jobs$/.exec(request.path);
+            if (request.method === 'GET' && jobsPath) {
+                if (!scope) return { type: 'json', status: 400, body: { ok: false, message: 'A project is required (group/project)' } };
+                const pipelineId = Number(jobsPath[1]);
+                const { client, creds } = await this.client(ctx);
+                const jobs = (await client.pipelineJobs(scope, pipelineId)) ?? [];
+                return {
+                    type: 'json',
+                    body: {
+                        ok: true,
+                        pipelineId,
+                        jobs: jobs.map((job) => ({
+                            id: job.id ?? null,
+                            name: job.name,
+                            stage: job.stage ?? null,
+                            status: job.status,
+                            duration: job.duration ?? null,
+                            startedAt: job.started_at ?? null,
+                            finishedAt: job.finished_at ?? null,
+                            url: job.web_url ?? null,
+                            // The raw trace is the log; the job page is where the rest is.
+                            logUrl: job.id ? `${creds.baseUrl}/${scope}/-/jobs/${job.id}/raw` : null,
+                            failureReason: job.failure_reason ?? null,
+                        })),
+                    },
+                };
+            }
+            return { type: 'json', status: 404, body: { ok: false, message: 'Not found' } };
+        } catch (error) {
+            if (error instanceof GitlabError) return { type: 'json', status: error.status >= 400 && error.status < 600 ? error.status : 400, body: { ok: false, message: error.message } };
+            ctx.logger.warn(`GitLab route ${request.path} failed: ${error instanceof Error ? error.message : String(error)}`);
+            return { type: 'json', status: 500, body: { ok: false, message: 'The GitLab request failed' } };
+        }
     }
 
     // ------------------------------------------------------------------------------------- sign in (optional)

@@ -100,14 +100,24 @@ export interface GitlabRelease {
 export interface GitlabPipeline {
     id: number;
     status: string;
+    ref?: string;
+    sha?: string;
+    created_at?: string;
+    updated_at?: string;
+    duration?: number | null;
+    user?: { username?: string } | null;
     web_url?: string;
 }
 
 export interface GitlabJob {
+    id?: number;
     name: string;
     stage?: string;
     status: string;
     allow_failure?: boolean;
+    duration?: number | null;
+    started_at?: string | null;
+    finished_at?: string | null;
     web_url?: string;
     failure_reason?: string | null;
 }
@@ -126,7 +136,7 @@ export class GitlabClient {
         return this.credentials.baseUrl;
     }
 
-    private async send(path: string, init: { method?: string; body?: unknown; allow404?: boolean } = {}): Promise<Response | null> {
+    private async send(path: string, init: { method?: string; body?: unknown; form?: FormData; allow404?: boolean } = {}): Promise<Response | null> {
         let response: Response;
         try {
             response = await this.fetchImpl(`${this.credentials.baseUrl}/api/v4${path}`, {
@@ -136,7 +146,7 @@ export class GitlabClient {
                     'private-token': this.credentials.token,
                     ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}),
                 },
-                ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+                ...(init.form ? { body: init.form } : init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
                 // The token must never follow a redirect to another host.
                 redirect: 'error',
                 signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -155,7 +165,7 @@ export class GitlabClient {
         return response;
     }
 
-    private async request<T>(path: string, init: { method?: string; body?: unknown; allow404?: boolean } = {}): Promise<T> {
+    private async request<T>(path: string, init: { method?: string; body?: unknown; form?: FormData; allow404?: boolean } = {}): Promise<T> {
         const response = await this.send(path, init);
         if (!response || response.status === 204) return null as T;
         return (await response.json()) as T;
@@ -311,6 +321,11 @@ export class GitlabClient {
         return this.request(`/projects/${GitlabClient.id(path)}/repository/branches${this.query({ search, per_page: perPage })}`, { allow404: true });
     }
 
+    /** Recent pipelines of a project, newest first (whatever the ref). */
+    recentPipelines(path: string, perPage = 10): Promise<GitlabPipeline[] | null> {
+        return this.request(`/projects/${GitlabClient.id(path)}/pipelines${this.query({ per_page: perPage, order_by: 'id', sort: 'desc' })}`, { allow404: true });
+    }
+
     /** Pipelines of a ref (or of a commit when `ref` is a full sha), newest first. */
     listPipelines(path: string, ref: string, perPage = 1): Promise<GitlabPipeline[] | null> {
         const key = /^[0-9a-f]{40}$/i.test(ref) ? 'sha' : 'ref';
@@ -319,5 +334,26 @@ export class GitlabClient {
 
     pipelineJobs(path: string, pipelineId: number): Promise<GitlabJob[] | null> {
         return this.request(`/projects/${GitlabClient.id(path)}/pipelines/${pipelineId}/jobs?per_page=100`, { allow404: true });
+    }
+
+    /** Upload a file to the project's uploads; `url` is relative to the instance (`/uploads/<hash>/<name>`). */
+    async uploadFile(path: string, file: { name: string; contentType: string; bytes: Uint8Array }): Promise<{ url: string; markdown?: string }> {
+        const form = new FormData();
+        form.append('file', new Blob([file.bytes], { type: file.contentType }), file.name);
+        return (await this.request(`/projects/${GitlabClient.id(path)}/uploads`, { method: 'POST', form })) as { url: string; markdown?: string };
+    }
+
+    /** Read the bytes of a private upload or attachment. Only the GitLab host itself is contacted. */
+    async download(url: string): Promise<{ bytes: Uint8Array; contentType: string }> {
+        const target = new URL(url, `${this.credentials.baseUrl}/`);
+        if (target.host !== new URL(this.credentials.baseUrl).host) throw new GitlabError('Refusing to download an attachment from another host', 400);
+        let response: Response;
+        try {
+            response = await this.fetchImpl(target.toString(), { headers: { 'private-token': this.credentials.token }, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
+        } catch {
+            throw new GitlabError('Could not download that attachment from GitLab', 502);
+        }
+        if (!response.ok) throw new GitlabError(`GitLab answered ${response.status} for that attachment`, 502);
+        return { bytes: new Uint8Array(await response.arrayBuffer()), contentType: response.headers.get('content-type')?.split(';')[0] ?? 'application/octet-stream' };
     }
 }

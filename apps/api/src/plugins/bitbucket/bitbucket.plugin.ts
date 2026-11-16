@@ -12,6 +12,7 @@ import {
     type HostStatus,
     type PlatformPlugin,
     type PluginContext,
+    type PluginHttpRequest,
     type PluginHttpResponse,
     type ReviewFinding,
     type ReviewPublisher,
@@ -230,8 +231,66 @@ export class BitbucketPlatformPlugin implements PlatformPlugin, OnModuleInit {
         },
     };
 
-    async handleHttp(): Promise<PluginHttpResponse> {
-        return { type: 'json', status: 404, body: { message: 'Not found' } };
+    async handleHttp(ctx: PluginContext, request: PluginHttpRequest): Promise<PluginHttpResponse> {
+        // Plugin routes are public at the HTTP layer; these read the private Bitbucket workspace.
+        if (!request.principal) return { type: 'json', status: 401, body: { ok: false, message: 'Sign in to read Bitbucket pipelines' } };
+        const scope = (request.query.scope ?? '').trim();
+        try {
+            if (request.method !== 'GET') return { type: 'json', status: 404, body: { ok: false, message: 'Not found' } };
+            if (request.path === 'pipelines') {
+                if (!scope) return { type: 'json', status: 400, body: { ok: false, message: 'A repository is required (workspace/name)' } };
+                const limit = Math.min(Math.max(1, Number(request.query.limit) || 10), 50);
+                const { client } = await this.client(ctx);
+                const pipelines = await client.pipelines(scope, limit);
+                return {
+                    type: 'json',
+                    body: {
+                        ok: true,
+                        scope,
+                        pipelines: pipelines.map((pipeline) => ({
+                            uuid: pipeline.uuid,
+                            buildNumber: pipeline.build_number,
+                            status: pipeline.state?.name ?? null,
+                            result: pipeline.state?.result?.name ?? null,
+                            ref: pipeline.target?.ref_name ?? null,
+                            sha: pipeline.target?.commit?.hash ?? null,
+                            createdAt: pipeline.created_on ?? null,
+                            completedAt: pipeline.completed_on ?? null,
+                            duration: pipeline.duration_in_seconds ?? null,
+                            url: `https://bitbucket.org/${scope}/pipelines/results/${pipeline.build_number}`,
+                        })),
+                    },
+                };
+            }
+            const stepsPath = /^pipelines\/([^/]+)\/steps$/.exec(request.path);
+            if (stepsPath) {
+                if (!scope) return { type: 'json', status: 400, body: { ok: false, message: 'A repository is required (workspace/name)' } };
+                const { client } = await this.client(ctx);
+                const steps = await client.pipelineSteps(scope, decodeURIComponent(stepsPath[1]));
+                return {
+                    type: 'json',
+                    body: {
+                        ok: true,
+                        scope,
+                        uuid: decodeURIComponent(stepsPath[1]),
+                        steps: steps.map((step) => ({
+                            uuid: step.uuid,
+                            name: step.name ?? null,
+                            status: step.state?.name ?? null,
+                            result: step.state?.result?.name ?? null,
+                            startedAt: step.started_on ?? null,
+                            completedAt: step.completed_on ?? null,
+                            duration: step.duration_in_seconds ?? null,
+                        })),
+                    },
+                };
+            }
+            return { type: 'json', status: 404, body: { ok: false, message: 'Not found' } };
+        } catch (error) {
+            if (error instanceof BitbucketError) return { type: 'json', status: error.status >= 400 && error.status < 600 ? error.status : 400, body: { ok: false, message: error.message } };
+            ctx.logger.warn(`Bitbucket route ${request.path} failed: ${error instanceof Error ? error.message : String(error)}`);
+            return { type: 'json', status: 500, body: { ok: false, message: error instanceof Error ? error.message : 'The Bitbucket request failed' } };
+        }
     }
 
     private async handleWebhook(ctx: PluginContext, delivery: WebhookDelivery) {

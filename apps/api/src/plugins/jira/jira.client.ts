@@ -116,6 +116,20 @@ export class JiraClient {
         return [data?.fields?.sprint?.name, ...(data?.fields?.closedSprints ?? []).map((sprint) => sprint.name)].filter((name): name is string => typeof name === 'string' && name.length > 0);
     }
 
+    /** Sprints of a board (active, future and closed), for the board/sprint picker. */
+    async boardSprints(boardId: number): Promise<Array<{ id: number; name: string; state?: string; startDate?: string | null; endDate?: string | null }>> {
+        const data = await this.request<{ values?: Array<{ id: number; name: string; state?: string; startDate?: string | null; endDate?: string | null }> } | null>(
+            `/rest/agile/1.0/board/${boardId}/sprint?maxResults=50&state=active,future,closed`,
+            { allow404: true },
+        );
+        return data?.values ?? [];
+    }
+
+    /** Move a ticket into a sprint (Jira Software). */
+    async moveIssueToSprint(sprintId: number, key: string): Promise<void> {
+        await this.request(`/rest/agile/1.0/sprint/${sprintId}/issue`, { method: 'POST', body: { issues: [key] } });
+    }
+
     /** Every board the bot can see (Jira Software), optionally for one project. */
     async allBoards(projectKey?: string): Promise<Array<{ id: number; name: string }>> {
         const data = await this.request<{ values?: Array<{ id: number; name: string }> } | null>(`/rest/agile/1.0/board?maxResults=50${projectKey ? `&projectKeyOrId=${encodeURIComponent(projectKey)}` : ''}`, { allow404: true });
@@ -199,6 +213,63 @@ export class JiraClient {
 
     async users(): Promise<Array<{ accountId: string; displayName: string; accountType?: string; active?: boolean; avatarUrls?: Record<string, string> }>> {
         return await this.request('/rest/api/3/users/search?maxResults=200');
+    }
+
+    /** Files attached to a ticket; `content` is the authenticated download address. */
+    async attachments(key: string): Promise<Array<{ id: string; filename: string; mimeType?: string; size?: number; content: string }>> {
+        const issue = await this.request<{ fields?: { attachment?: Array<{ id: string; filename: string; mimeType?: string; size?: number; content: string }> } } | null>(
+            `/rest/api/3/issue/${encodeURIComponent(key)}?fields=attachment`,
+            { allow404: true },
+        );
+        return issue?.fields?.attachment ?? [];
+    }
+
+    /** The web links people added to a ticket (Confluence pages, specs...). */
+    async remoteLinks(key: string): Promise<Array<{ id?: number; globalId?: string; object?: { url?: string; title?: string } }>> {
+        return (await this.request<Array<{ id?: number; globalId?: string; object?: { url?: string; title?: string } }> | null>(`/rest/api/3/issue/${encodeURIComponent(key)}/remotelink`, { allow404: true })) ?? [];
+    }
+
+    async addRemoteLink(key: string, link: { url: string; title: string }): Promise<void> {
+        await this.request(`/rest/api/3/issue/${encodeURIComponent(key)}/remotelink`, { method: 'POST', body: { object: { url: link.url, title: link.title } } });
+    }
+
+    /** Attach a file (multipart). Jira needs `X-Atlassian-Token: no-check` on this endpoint. */
+    async uploadAttachment(key: string, file: { name: string; contentType: string; bytes: Uint8Array }): Promise<{ id: string; filename: string; content?: string } | null> {
+        const form = new FormData();
+        form.append('file', new Blob([file.bytes], { type: file.contentType }), file.name);
+        let response: Response;
+        try {
+            response = await this.fetchImpl(`${this.credentials.siteUrl}/rest/api/3/issue/${encodeURIComponent(key)}/attachments`, {
+                method: 'POST',
+                headers: { accept: 'application/json', 'X-Atlassian-Token': 'no-check', authorization: this.authHeader() },
+                body: form,
+                redirect: 'error',
+                signal: AbortSignal.timeout(TIMEOUT_MS),
+            });
+        } catch {
+            throw new JiraError('Could not reach Jira to upload the attachment', 0);
+        }
+        if (!response.ok) throw new JiraError(`Jira answered ${response.status} for the attachment upload`, response.status);
+        const created = (await response.json().catch(() => [])) as Array<{ id: string; filename: string; content?: string }>;
+        return created[0] ?? null;
+    }
+
+    /** Read an attachment's bytes through the bot's token. */
+    async download(url: string): Promise<{ bytes: Uint8Array; contentType: string }> {
+        // The address Jira returns is on the site itself (media API); never follow one to another host.
+        if (new URL(url).host !== new URL(this.credentials.siteUrl).host) throw new JiraError('Refusing to download an attachment from another host', 400);
+        let response: Response;
+        try {
+            response = await this.fetchImpl(url, { headers: { authorization: this.authHeader() }, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
+        } catch {
+            throw new JiraError('Could not download that attachment from Jira', 0);
+        }
+        if (!response.ok) throw new JiraError(`Jira answered ${response.status} for that attachment`, response.status);
+        return { bytes: new Uint8Array(await response.arrayBuffer()), contentType: response.headers.get('content-type')?.split(';')[0] ?? 'application/octet-stream' };
+    }
+
+    private authHeader(): string {
+        return `Basic ${Buffer.from(`${this.credentials.email}:${this.credentials.apiToken}`).toString('base64')}`;
     }
 }
 

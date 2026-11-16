@@ -9,6 +9,19 @@ import {
     type PluginContext,
 } from '@agent-platform/plugin-sdk';
 import { PluginRegistry } from '@/core/plugins/plugin-registry.service';
+import { SlackClient } from './slack.client';
+
+/** Where the last channel notices are kept, so the dashboard can open their threads. */
+export const SLACK_MESSAGES_KEY = 'recent-messages';
+export const SLACK_MESSAGES_KEPT = 20;
+
+export interface SlackNoticeRecord {
+    channel: string;
+    ts: string;
+    title: string;
+    jobId?: string;
+    at: string;
+}
 
 /**
  * The Slack app's own settings, and the channel side of job notices. Slack is neither a source of work nor a code host:
@@ -56,13 +69,14 @@ export class SlackPlugin implements NotifierPlugin, OnModuleInit {
         if (notice.jobId) lines.push(`Job ${notice.jobId}${notice.role ? ` · ${notice.role.replace('_', ' ')}` : ''}`);
         if (notice.url) lines.push(notice.url);
         try {
-            const response = await ctx.fetch('https://slack.com/api/chat.postMessage', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json; charset=utf-8', authorization: `Bearer ${token}` },
-                body: JSON.stringify({ channel, text: lines.join('\n') }),
-                signal: AbortSignal.timeout(5_000),
-            });
-            if (!response.ok) ctx.logger.warn(`Slack notice answered ${response.status}`);
+            const message = await new SlackClient(ctx.fetch).postMessage(token, channel, lines.join('\n'));
+            // Remember the parent message so its thread can be read and answered from the dashboard.
+            const recent = (await ctx.store.get<SlackNoticeRecord[]>(SLACK_MESSAGES_KEY)) ?? [];
+            const kept = [
+                { channel, ts: message.ts, title: notice.title, ...(notice.jobId ? { jobId: notice.jobId } : {}), at: new Date().toISOString() },
+                ...recent.filter((entry) => !(entry.channel === channel && entry.ts === message.ts)),
+            ];
+            await ctx.store.set(SLACK_MESSAGES_KEY, kept.slice(0, SLACK_MESSAGES_KEPT));
         } catch (error) {
             ctx.logger.warn(`Slack notice failed: ${error instanceof Error ? error.message : String(error)}`);
         }

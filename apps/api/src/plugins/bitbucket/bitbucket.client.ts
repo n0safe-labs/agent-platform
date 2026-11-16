@@ -40,6 +40,25 @@ export interface BitbucketPullRequest {
     destination?: { branch?: { name?: string } };
 }
 
+export interface BitbucketPipeline {
+    uuid: string;
+    build_number: number;
+    state?: { name?: string; result?: { name?: string } | null };
+    target?: { ref_name?: string; commit?: { hash?: string } };
+    created_on?: string;
+    completed_on?: string | null;
+    duration_in_seconds?: number | null;
+}
+
+export interface BitbucketPipelineStep {
+    uuid: string;
+    name?: string;
+    state?: { name?: string; result?: { name?: string } | null };
+    started_on?: string | null;
+    completed_on?: string | null;
+    duration_in_seconds?: number | null;
+}
+
 export interface BitbucketIssue {
     id: number;
     title: string;
@@ -155,6 +174,18 @@ export class BitbucketClient {
 
     async createIssue(fullName: string, title: string, body: string): Promise<BitbucketIssue> {
         return await this.request(`/repositories/${fullName}/issues`, { method: 'POST', body: { title, content: { raw: body }, kind: 'task' } });
+    }
+
+    /** Recent pipeline runs of a repository, newest first. */
+    async pipelines(fullName: string, limit = 10): Promise<BitbucketPipeline[]> {
+        const data = await this.request<Page<BitbucketPipeline>>(`/repositories/${fullName}/pipelines/?sort=-created_on&pagelen=${Math.min(Math.max(1, limit), 50)}`);
+        return data.values ?? [];
+    }
+
+    /** Steps of one pipeline run (build, test, deploy...). */
+    async pipelineSteps(fullName: string, uuid: string): Promise<BitbucketPipelineStep[]> {
+        const data = await this.request<Page<BitbucketPipelineStep>>(`/repositories/${fullName}/pipelines/${encodeURIComponent(uuid)}/steps/?pagelen=50`);
+        return data.values ?? [];
     }
 
     async comments(fullName: string, kind: 'issues' | 'pullrequests', number: number): Promise<Array<{ id: number; content?: { raw?: string } }>> {
