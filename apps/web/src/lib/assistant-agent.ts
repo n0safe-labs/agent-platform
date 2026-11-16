@@ -21,6 +21,8 @@ export interface SubAgent {
     lastActivity: { type: string; message: string | null; at: string } | null;
     question: string | null;
     summary: string | null;
+    /** Tokens the job reported; null means the host did not report usage. */
+    usage: { inputTokens: number; outputTokens: number; calls: number } | null;
 }
 
 export type AgentGroup = 'waiting' | 'active' | 'done';
@@ -149,6 +151,76 @@ export function agentTiming(agent: Pick<SubAgent, 'createdAt' | 'updatedAt' | 's
 export function agentSummaryExcerpt(agent: Pick<SubAgent, 'summary'>, max = 220): string | null {
     const summary = agent.summary?.trim();
     return summary ? oneLine(summary, max) : null;
+}
+
+/** A compact card in the thread: only the live work and what just finished, never the whole history. */
+export interface InlineAgentCard {
+    jobId: string;
+    title: string;
+    group: AgentGroup;
+    stateLabel: string;
+    activity: string;
+    place: string;
+    tone: AgentTone;
+    pulse: boolean;
+    href: string;
+    question: string | null;
+    /** The first lines of the answer, once it finished. */
+    summary: string | null;
+    updatedAt: string;
+}
+
+export const INLINE_AGENT_LIMIT = 4;
+/** A finished agent stays in the thread for this long, so its result is not lost the moment it ends. */
+export const INLINE_AGENT_FINISHED_MS = 15 * 60_000;
+
+/**
+ * What the conversation shows inline: blocked and running agents first, plus agents that finished recently.
+ * Finished cards fall off after a while; the limit is a ceiling, not a promise to show every live agent.
+ */
+export function inlineAgentCards(
+    agents: ReadonlyArray<SubAgent>,
+    options: { now?: number; limit?: number; finishedWithinMs?: number } = {},
+): InlineAgentCard[] {
+    const now = options.now ?? Date.now();
+    const limit = Math.max(1, options.limit ?? INLINE_AGENT_LIMIT);
+    const finishedWithin = options.finishedWithinMs ?? INLINE_AGENT_FINISHED_MS;
+    return sortAgents(agents)
+        .filter((agent) => agentGroup(agent) !== 'done' || Math.max(0, now - time(agent.updatedAt)) <= finishedWithin)
+        .slice(0, limit)
+        .map((agent) => ({
+            jobId: agent.jobId,
+            title: agent.title,
+            group: agentGroup(agent),
+            stateLabel: agentStateLabel(agent),
+            activity: agentActivity(agent),
+            place: agentPlace(agent),
+            tone: agentTone(agent),
+            pulse: agentPulse(agent),
+            href: agent.href,
+            question: agent.question?.trim() || null,
+            summary: agentSummaryExcerpt(agent),
+            updatedAt: agent.updatedAt,
+        }));
+}
+
+/** One Kanban column: the same groups the rail uses, with a hint for the empty state. */
+export interface AgentBoardColumn<T> {
+    key: AgentGroup;
+    label: string;
+    hint: string;
+    agents: T[];
+}
+
+const BOARD_HINTS: Record<AgentGroup, string> = {
+    waiting: 'Needs an answer from you.',
+    active: 'Running now.',
+    done: 'Finished; kept for reference.',
+};
+
+export function agentBoardColumns<T extends Pick<SubAgent, 'state' | 'question' | 'updatedAt'>>(agents: ReadonlyArray<T>): Array<AgentBoardColumn<T>> {
+    const groups = groupAgents(agents);
+    return AGENT_GROUPS.map((entry) => ({ key: entry.key, label: entry.label, hint: BOARD_HINTS[entry.key], agents: groups[entry.key] }));
 }
 
 export type AgentTextKind = 'message' | 'answer';

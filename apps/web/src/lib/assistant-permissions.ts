@@ -2,6 +2,22 @@
 
 export type ToolAccess = 'read' | 'write' | 'admin';
 
+export interface AccessMeta {
+    label: string;
+    /** One line under the badge in the dashboard. */
+    hint: string;
+    tone: 'plain' | 'warn' | 'err';
+}
+
+export const ACCESS_META: Record<ToolAccess, AccessMeta> = {
+    read: { label: 'Read-only', hint: 'Looks things up with the rights you already have.', tone: 'plain' },
+    write: { label: 'Starts work', hint: 'Spends an agent run; asks first when it had to infer something.', tone: 'warn' },
+    admin: { label: 'Administrators only', hint: 'Changes shared infrastructure or running work.', tone: 'err' },
+};
+
+export const permissionLabel = (access: ToolAccess): string => ACCESS_META[access].label;
+export const permissionTone = (access: ToolAccess): AccessMeta['tone'] => ACCESS_META[access].tone;
+
 export interface ToolPermission {
     access: ToolAccess;
     /** One line under the step: what kind of access this was. */
@@ -181,3 +197,92 @@ export function toolPermission(toolName: string | null | undefined, args?: Recor
             };
     }
 }
+
+/** The assistant's tools, as the permission dashboard lists them before any call has run. */
+const ACCESS_ORDER: Record<ToolAccess, number> = { read: 0, write: 1, admin: 2 };
+
+export function assistantToolNames(): Array<{ name: string; access: ToolAccess }> {
+    const rows = [
+        ...[...READ_TOOLS].map((name) => ({ name, access: 'read' as const })),
+        ...[...START_TOOLS].map((name) => ({ name, access: 'write' as const })),
+        ...[...ADMIN_TOOLS].map((name) => ({ name, access: 'admin' as const })),
+    ];
+    return rows.sort((a, b) => ACCESS_ORDER[a.access] - ACCESS_ORDER[b.access] || a.name.localeCompare(b.name));
+}
+
+/** One call seen in the thread, enough to explain it without the whole card. */
+export interface ObservedToolCall {
+    name: string;
+    status: 'running' | 'ok' | 'error';
+    args: Record<string, unknown>;
+    error: string | null;
+    card: { type: string; reason?: string } | null;
+}
+
+export interface ToolPermissionRow {
+    name: string;
+    access: ToolAccess;
+    label: string;
+    /** No run happened, but the role cannot use it. */
+    blocked: boolean;
+    /** Why, in words a person can act on. */
+    reason: string | null;
+    requestHref: string | null;
+    requestLabel: string | null;
+    why: string;
+}
+
+/**
+ * The tools this conversation actually called, deduped, with the reason each is blocked (if it is).
+ * An administrator tool is blocked up-front for a member even before anything ran; a refused card or a failed
+ * call explains its own block.
+ */
+export function permissionRows(calls: ReadonlyArray<ObservedToolCall>, options: { isAdmin: boolean }): ToolPermissionRow[] {
+    const byName = new Map<string, ObservedToolCall>();
+    for (const call of calls) if (!byName.has(call.name)) byName.set(call.name, call);
+    return [...byName.values()]
+        .map((call) => {
+            const permission = toolPermission(call.name, call.args);
+            const reserved = permission.access === 'admin' && !options.isAdmin;
+            const refused = call.card?.type === 'refused' ? call.card.reason?.trim() || 'Refused for this role.' : null;
+            const failed = call.status === 'error' ? call.error?.trim() || 'The call failed.' : null;
+            const reason = refused ?? failed ?? (reserved ? `Only administrators can use ${call.name}. ${permission.why}` : null);
+            const accessShaped = Boolean(reason && /permission|denied|forbidden|administrator|access|refus/i.test(reason));
+            const needsRequest = reserved || accessShaped;
+            return {
+                name: call.name,
+                access: permission.access,
+                label: permission.title,
+                blocked: Boolean(reason),
+                reason,
+                requestHref: needsRequest ? (permission.requestHref ?? '/requests') : null,
+                requestLabel: needsRequest ? (permission.requestLabel ?? 'Request access') : null,
+                why: permission.why,
+            };
+        })
+        .sort((a, b) => Number(b.blocked) - Number(a.blocked) || ACCESS_ORDER[a.access] - ACCESS_ORDER[b.access] || a.name.localeCompare(b.name));
+}
+
+export interface PermissionCounts {
+    read: number;
+    write: number;
+    admin: number;
+    blocked: number;
+}
+
+export function permissionCounts(rows: ReadonlyArray<{ access: ToolAccess; blocked?: boolean }>): PermissionCounts {
+    const counts: PermissionCounts = { read: 0, write: 0, admin: 0, blocked: 0 };
+    for (const row of rows) {
+        counts[row.access] += 1;
+        if (row.blocked) counts.blocked += 1;
+    }
+    return counts;
+}
+
+/** What a sub-agent may do here; the same for every one, because the job, not the chat, grants its tools. */
+export const SUB_AGENT_PERMISSION = {
+    title: 'Sub-agents read; they do not start more work',
+    body: 'A sub-agent explores the repository or project of this conversation with your rights and answers here. It cannot start reviews, tests or other jobs, change settings, or read another conversation.',
+    requestHref: '/requests',
+    requestLabel: 'Request repository access',
+} as const;

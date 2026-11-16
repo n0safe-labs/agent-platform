@@ -141,6 +141,10 @@ export interface SystemPromptInput {
     /** A harness the person picked for this conversation's jobs. */
     harness?: string | null;
     canWrite?: boolean;
+    /** The person lets the assistant decide when to start sub-agents. */
+    autoAgents?: boolean;
+    /** Answer with a plan to approve; do not act yet. */
+    planMode?: boolean;
 }
 
 export function buildSystemPrompt(input: SystemPromptInput): string {
@@ -161,6 +165,7 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
         `Today is ${input.today}.`,
         ...(input.scope ? [`This conversation is about the project ${input.scope}.`] : []),
         ...(input.harness ? [`The person picked the harness ${input.harness} for jobs started here; say so if a job ends up on another one.`] : []),
+        ...(input.planMode ? ['PLAN MODE is on. Do not call any tool and do not start anything. Reply with ONE fenced ```plan block holding JSON: {"title": "short plan title", "steps": [{"title": "concrete step", "detail": "what it does", "subAgent": true}]} and at most 12 steps. Mark subAgent true only for steps a sub-agent will do. After the block add one short sentence telling the person to approve or edit it.'] : []),
         '',
         'Tools:',
         '- Projects and repositories: find_projects. Pull requests and code: list_pull_requests, get_pull_request, list_commits, list_releases, list_branches, get_checks (they take a repository as `owner/name`, `owner/name#103`, a pull request link or a loose name, and resolve it like find_projects).',
@@ -174,6 +179,9 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
         'Rules:',
         '- ALWAYS look things up instead of asking the person for what a tool can find: pull request numbers (list_pull_requests), branches, releases, commits, environments, jobs, repositories. Never ask a question whose answer is in a tool result.',
         '- Answer with your own knowledge and your lookup tools whenever you can. Start a sub-agent (start_agent) only when the request needs several exploration steps, a broad reading of the code, or a back-and-forth the person will watch; never start one when you can answer directly.',
+        ...(input.autoAgents === false
+            ? ['- Auto sub-agents are OFF: start one only when the person explicitly asks for a sub-agent; never on your own.']
+            : ['- Auto sub-agents are ON: you decide when a sub-agent is worth it, report its progress in one short sentence, and summarize its result when it finishes.']),
         '- start_investigation is a background job: it keeps running after the chat and the person does not wait for it. Use it for work that outlives the conversation, not for a question you are answering now.',
         '- Report a sub-agent\'s progress in one short sentence when it matters, and relay its question to the person: when list_agents shows a question, ask it here and pass their answer to answer_agent. Use message_agent to add instructions to a running agent and stop_agent to end one.',
         '- Never invent repositories, environments, pull request numbers or ids: look them up first.',

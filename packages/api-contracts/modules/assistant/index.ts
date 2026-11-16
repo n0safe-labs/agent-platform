@@ -217,6 +217,8 @@ export const assistantAgentSchema = z.object({
     question: z.string().nullable(),
     /** The first lines of its answer once it is done. */
     summary: z.string().nullable(),
+    /** Tokens the job reported, when its host did; null means "not reported", not zero. */
+    usage: z.object({ inputTokens: z.number(), outputTokens: z.number(), calls: z.number() }).nullable(),
 });
 
 export const assistantContract = oc.tag('Assistant').prefix('/assistant').router({
@@ -249,6 +251,10 @@ export const assistantContract = oc.tag('Assistant').prefix('/assistant').router
                 provider: z.string().trim().max(120).optional(),
                 model: z.string().trim().max(200).optional(),
                 harness: z.string().trim().max(200).optional(),
+                /** Let the assistant decide when to start sub-agents for this message; absent keeps the existing behaviour. */
+                autoAgents: z.boolean().optional(),
+                /** Answer with a plan to approve instead of acting. */
+                planMode: z.boolean().optional(),
             }),
         )
         .output(z.object({ conversation: assistantConversationSchema, messages: z.array(assistantMessageSchema) })),

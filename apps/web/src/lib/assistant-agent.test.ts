@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_AGENT_INSTRUCTION, MAX_AGENT_TEXT, agentActivity, agentCounts, agentGroup, agentPlace, agentStateLabel, agentSummaryExcerpt, agentTiming, agentTone, groupAgents, hasLiveAgents, sortAgents, validateAgentStart, validateAgentText, type SubAgent } from './assistant-agent';
+import { MAX_AGENT_INSTRUCTION, MAX_AGENT_TEXT, INLINE_AGENT_FINISHED_MS, agentActivity, agentBoardColumns, agentCounts, agentGroup, agentPlace, agentStateLabel, agentSummaryExcerpt, agentTiming, agentTone, groupAgents, hasLiveAgents, inlineAgentCards, sortAgents, validateAgentStart, validateAgentText, type SubAgent } from './assistant-agent';
 
 const now = new Date(2026, 0, 10, 12, 0, 0).getTime();
 const at = (minute: number) => new Date(now - minute * 60_000).toISOString();
@@ -15,6 +15,7 @@ const agent = (overrides: Partial<SubAgent> & Pick<SubAgent, 'jobId' | 'state'>)
     lastActivity: null,
     question: null,
     summary: null,
+    usage: null,
     ...overrides,
 });
 
@@ -88,6 +89,37 @@ describe('agent card labels', () => {
     it('reports age and elapsed time, freezing elapsed for terminal agents', () => {
         expect(agentTiming(agent({ jobId: 'a', state: 'RUNNING', createdAt: at(10), updatedAt: at(1) }), now)).toEqual({ age: '10m ago', elapsed: '10m 0s' });
         expect(agentTiming(agent({ jobId: 'b', state: 'SUCCEEDED', createdAt: at(10), updatedAt: at(6) }), now)).toEqual({ age: '10m ago', elapsed: '4m 0s' });
+    });
+});
+
+describe('inline progress and the task board', () => {
+    const running = agent({ jobId: 'running', state: 'RUNNING', updatedAt: at(2), lastActivity: { type: 'agent.tool.call', message: 'Reading the checkout flow', at: at(2) } });
+    const blocked = agent({ jobId: 'blocked', state: 'WAITING_FOR_INPUT', question: 'Which branch?', updatedAt: at(9) });
+    const freshDone = agent({ jobId: 'fresh-done', state: 'SUCCEEDED', updatedAt: at(1), summary: 'Fixed the flaky checkout test.' });
+    const staleDone = agent({ jobId: 'stale-done', state: 'SUCCEEDED', updatedAt: at(60) });
+
+    it('shows waiting and working agents, and only recently finished ones', () => {
+        const cards = inlineAgentCards([staleDone, freshDone, running, blocked], { now, limit: 10 });
+        expect(cards.map((card) => card.jobId)).toEqual(['blocked', 'running', 'fresh-done']);
+        expect(cards[0]).toMatchObject({ group: 'waiting', tone: 'warn', question: 'Which branch?', stateLabel: 'Waiting for your answer' });
+        expect(cards[1]).toMatchObject({ group: 'active', pulse: true, activity: 'Reading the checkout flow' });
+        expect(cards[2]?.group).toBe('done');
+        expect(cards[2]?.summary).toBe('Fixed the flaky checkout test.');
+    });
+
+    it('keeps the limit but never hides blocked or running work behind finished cards', () => {
+        const cards = inlineAgentCards([staleDone, freshDone, running, blocked], { now, limit: 2 });
+        expect(cards.map((card) => card.jobId)).toEqual(['blocked', 'running']);
+        expect(INLINE_AGENT_FINISHED_MS).toBe(15 * 60_000);
+        expect(inlineAgentCards([], { now })).toEqual([]);
+    });
+
+    it('lays the board out as three stable columns with the same order as the rail', () => {
+        const columns = agentBoardColumns([staleDone, freshDone, running, blocked]);
+        expect(columns.map((column) => column.key)).toEqual(['waiting', 'active', 'done']);
+        expect(columns.map((column) => column.agents.map((entry) => entry.jobId))).toEqual([['blocked'], ['running'], ['fresh-done', 'stale-done']]);
+        expect(columns[0]?.hint).toContain('answer');
+        expect(columns[2]?.hint).toContain('Finished');
     });
 });
 

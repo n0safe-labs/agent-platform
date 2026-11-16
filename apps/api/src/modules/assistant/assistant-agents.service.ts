@@ -8,6 +8,7 @@ import { AgentJobsRepository, type AgentJob } from '@/modules/agent-jobs/reposit
 import { isTerminal } from '@/modules/agent-jobs/interfaces/agent-job-state';
 import { AssistantRepository } from './assistant.repository';
 import { mergeCandidates, resolveProject, splitScopeRef, type ProjectCandidate } from './assistant-helpers';
+import { usageFromEvents } from '@/modules/costs/costs.logic';
 
 /** A job the assistant started for one conversation: shown, messageable and answerable from the chat. */
 export interface AssistantAgentView {
@@ -23,6 +24,7 @@ export interface AssistantAgentView {
     lastActivity: { type: string; message: string | null; at: string } | null;
     question: string | null;
     summary: string | null;
+    usage: { inputTokens: number; outputTokens: number; calls: number } | null;
 }
 
 /** Stored on the job's `target` column: what marks a job as a sub-agent of a conversation. */
@@ -224,6 +226,7 @@ export class AssistantAgentsService {
             lastActivity: last ? { type: last.type, message: last.message?.slice(0, 500) ?? null, at: last.createdAt } : null,
             question: job.state === 'WAITING_FOR_INPUT' ? pendingQuestion(events) : null,
             summary: summaryOf(job),
+            usage: usageFromEvents(events),
         };
     }
 }

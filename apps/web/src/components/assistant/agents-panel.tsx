@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRightIcon, GitForkIcon, PlusIcon, RotateCwIcon, UsersIcon } from 'lucide-react';
+import { ChevronRightIcon, GitForkIcon, LayoutGridIcon, PlusIcon, RotateCwIcon, UsersIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@n0safe-labs/ui/components/shadcn/sheet';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
@@ -8,6 +8,7 @@ import { EmptyState, Notice } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
 import { AGENT_GROUPS, MAX_AGENT_INSTRUCTION, agentCounts, groupAgents, validateAgentStart, type AgentCounts, type AgentGroup, type AgentStartErrors, type SubAgent } from '@/lib/assistant-agent';
 import { cn } from '@/lib/utils';
+import { SubAgentsBoard } from './agent-board';
 import { AgentCard } from './agent-card';
 
 export interface SubAgentsView {
@@ -18,6 +19,8 @@ export interface SubAgentsView {
     error: string | null;
     refreshing: boolean;
     onRefresh: () => void;
+    /** Open the Kanban board; the chat page owns the sheet so the inline progress can open it too. */
+    onOpenBoard?: (() => void) | undefined;
 }
 
 /** The count and state of a conversation's sub-agents, for the button in the chat header. */
@@ -182,9 +185,14 @@ function AgentGroupSection({ group, agents, conversationId }: { group: AgentGrou
 /** Header, empty state, new-agent form and grouped cards. Shared by the desktop rail and the mobile sheet. */
 function SubAgentsPanel({ view, onCollapse }: { view: SubAgentsView; onCollapse?: (() => void) | undefined }) {
     const [formOpen, setFormOpen] = useState(false);
+    const [boardOpen, setBoardOpen] = useState(false);
     const groups = groupAgents(view.agents);
     const { counts } = view;
     const closeForm = () => setFormOpen(false);
+    const openBoard = () => {
+        if (view.onOpenBoard) view.onOpenBoard();
+        else setBoardOpen(true);
+    };
 
     return (
         <div className="flex h-full min-h-0 flex-col">
@@ -197,6 +205,9 @@ function SubAgentsPanel({ view, onCollapse }: { view: SubAgentsView; onCollapse?
                 </span>
                 <Button type="button" size="icon-xs" variant="ghost" aria-label="Refresh the sub-agents" title="Refresh" onClick={view.onRefresh} disabled={view.loading || view.refreshing}>
                     <RotateCwIcon className={cn(view.refreshing && 'animate-spin')} />
+                </Button>
+                <Button type="button" size="icon-xs" variant="ghost" aria-label="Open the task board" title="Task board" onClick={openBoard}>
+                    <LayoutGridIcon />
                 </Button>
                 <Button type="button" size="xs" variant={formOpen ? 'secondary' : 'outline'} aria-label={formOpen ? 'Close the new sub-agent form' : 'New sub-agent'} aria-expanded={formOpen} title="New sub-agent" onClick={() => setFormOpen((open) => !open)}>
                     <PlusIcon />New
@@ -230,6 +241,7 @@ function SubAgentsPanel({ view, onCollapse }: { view: SubAgentsView; onCollapse?
                     {AGENT_GROUPS.map((entry) => <AgentGroupSection key={entry.key} group={entry.key} agents={groups[entry.key]} conversationId={view.conversationId} />)}
                 </div>
             </div>
+            {!view.onOpenBoard ? <SubAgentsBoard conversationId={view.conversationId} agents={view.agents} open={boardOpen} onOpenChange={setBoardOpen} /> : null}
         </div>
     );
 }

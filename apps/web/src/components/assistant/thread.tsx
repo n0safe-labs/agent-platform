@@ -8,6 +8,9 @@ import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Notice } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { MAX_MESSAGE, actionTargets, dayKey, dayLabel, feedbackSubmission, findMessageIds, groupTurns, isRepositoryName, jobFollowUpQuestion, lastUserText, mergeMessages, messageUrl, nextFeedback, pinnedJobLabel, pollInterval, readPinnedJob, relatedJobs, rememberConversation, scopeName, visibleSuggestions, withContext, withFeedback, withPinnedJob, writePinnedJob, type Feedback, type PinnedJob, type StepView } from '@/lib/assistant';
+import { readModes, writeModes, type AgentModes as AgentModeState } from '@/lib/assistant-modes';
+import { planApprovalMessage, planFromContent, readApprovedPlans, stripPlan, writeApprovedPlan, type AgentPlan } from '@/lib/assistant-plan';
+import type { SubAgent } from '@/lib/assistant-agent';
 import { useAuth } from '@/lib/auth';
 import { backgroundPrompt, collectBackgroundEvents, type BackgroundEvent } from '@/lib/background-events';
 import { stateMeta } from '@/lib/format';
@@ -25,6 +28,11 @@ import { ReplyActions, SuggestionChips } from './message-actions';
 import { RegenerateWithModelDialog } from './regenerate-dialog';
 import { AssistantTurn, UserMessage } from './messages';
 import { StepsGroup, Typing } from './steps';
+import { AgentModes } from './agent-modes';
+import { InlineAgentProgress } from './inline-agents';
+import { PermissionDashboard } from './permission-dashboard';
+import { PlanCard } from './plan-card';
+import { UsageMeter } from './usage-meter';
 import { useStickToBottom } from './use-stick-bottom';
 import { useApplyResult, type ThreadResult } from './use-thread-cache';
 import { selectNextActions } from '@/lib/assistant-suggestions';
@@ -51,6 +59,10 @@ export interface AssistantThreadProps {
     /** Messages pinned in this conversation; the chat page owns the storage. */
     pins?: PinnedMessage[] | undefined;
     onTogglePin?: ((message: AssistantMessage) => void) | undefined;
+    /** The conversation's sub-agents, shown inline and summarized in the usage and permission panels. */
+    agents?: SubAgent[] | undefined;
+    /** Open the full task board; the chat page owns the sheet. */
+    onOpenBoard?: (() => void) | undefined;
 }
 
 /** A step that never finished (the assistant was stopped or the server restarted) is shown as interrupted, not spinning. */
@@ -98,11 +110,23 @@ function BackgroundFeed({ events, onAsk, onDismiss }: { events: BackgroundEvent[
 }
 
 /** One conversation: the messages, the live work timeline, the composer. Used by the chat page and the side panel. */
-export function AssistantThread({ conversationId, onConversationId, compact = false, context, autoSend, onAutoSent, focusMessageId, focusTick = 0, pins, onTogglePin }: AssistantThreadProps) {
+export function AssistantThread({ conversationId, onConversationId, compact = false, context, autoSend, onAutoSent, focusMessageId, focusTick = 0, pins, onTogglePin, agents = [], onOpenBoard }: AssistantThreadProps) {
     const queryClient = useQueryClient();
-    const { isMember } = useAuth();
+    const { isMember, isAdmin } = useAuth();
     const { draft, setDraft, input, fill } = useDraft(conversationId ?? 'new');
     const [scope, setScope] = useState('');
+    const [modes, setModes] = useState<AgentModeState>(() => readModes(conversationId ?? 'new'));
+    useEffect(() => {
+        setModes(readModes(conversationId ?? 'new'));
+    }, [conversationId]);
+    const [approvedPlans, setApprovedPlans] = useState<string[]>(() => readApprovedPlans(conversationId ?? 'new'));
+    useEffect(() => {
+        setApprovedPlans(readApprovedPlans(conversationId ?? 'new'));
+    }, [conversationId]);
+    const changeModes = (next: AgentModeState) => {
+        setModes(next);
+        writeModes(conversationId ?? 'new', next);
+    };
     const [choice, setChoice] = useState<ModelChoice>(() => readChoice(conversationId ?? 'new'));
     useEffect(() => {
         setChoice(readChoice(conversationId ?? 'new'));
@@ -176,6 +200,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                 rememberConversation(data.conversation.id);
                 // A choice made before the first message sticks to the conversation the message created.
                 if (!conversationId && (choice.provider || choice.model || choice.harness)) writeChoice(data.conversation.id, choice);
+                if (!conversationId) writeModes(data.conversation.id, modes);
                 setPending(null);
                 if (!conversationId) onConversationId(data.conversation.id);
             },
@@ -245,7 +270,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
         fill(jobFollowUpQuestion(next));
     };
 
-    const submit = (raw: string, attachmentText?: string) => {
+    const submit = (raw: string, attachmentText?: string, overrides?: { planMode?: boolean }) => {
         const text = raw.trim();
         if (!text || send.isPending || busy) return;
         const withFiles = `${text}${attachmentText ?? ''}`.slice(0, MAX_MESSAGE);
@@ -258,7 +283,16 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
             ...(choice.provider ? { provider: choice.provider } : {}),
             ...(choice.model ? { model: choice.model } : {}),
             ...(choice.harness ? { harness: choice.harness } : {}),
+            autoAgents: modes.autoAgents,
+            planMode: overrides?.planMode ?? modes.planMode,
         });
+    };
+
+    /** Approve a plan: it stays visible, and the conversation continues with the plan as the instruction. */
+    const approvePlan = (messageId: string, plan: AgentPlan) => {
+        writeApprovedPlan(conversationId ?? 'new', messageId, true);
+        setApprovedPlans((ids) => (ids.includes(messageId) ? ids : [...ids, messageId]));
+        submit(planApprovalMessage(plan), undefined, { planMode: false });
     };
 
     // The `?ask=` link: send once, as soon as the session is known.
@@ -453,6 +487,8 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                             }
                             const reply = turn.message;
                             const isLastReply = reply.id === lastReplyId;
+                            const parsedPlan = planFromContent(reply.content);
+                            const replyContent = parsedPlan.plan ? stripPlan(reply.content) || 'The plan is ready for your approval above.' : reply.content;
                             const chips = visibleSuggestions(reply.suggestions, { busy: !idle || Boolean(pending), latest: trailing });
                             const nextActions = selectNextActions({ content: reply.content, repository: conversationScope, jobs: relatedJobs(turn.steps.map((step) => step.message)) });
                             return (
@@ -461,7 +497,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                                     <div id={`msg-${reply.id}`} className={cn('scroll-mt-24 rounded-xl', matchClass(reply.id), focusClass(reply.id))}>
                                         <AssistantTurn
                                             compact={compact}
-                                            content={reply.content}
+                                            content={replyContent}
                                             messageId={reply.id}
                                             createdAt={reply.createdAt}
                                             actions={
@@ -490,13 +526,20 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                                                     {trailing && idle && !pending ? <NextActions actions={nextActions} onPrompt={submit} /> : null}
                                                 </>
                                             }
-                                            before={turn.steps.length ? <StepsGroup steps={settle(turn.steps)} live={false} onUseProject={useProject} compact={compact} /> : null}
+                                            before={
+                                                <>
+                                                    {parsedPlan.plan ? <PlanCard plan={parsedPlan.plan} approved={approvedPlans.includes(reply.id)} busy={send.isPending} onApprove={(plan) => approvePlan(reply.id, plan)} /> : null}
+                                                    {parsedPlan.error ? <Notice tone="warn" title="The plan could not be read">{parsedPlan.error}</Notice> : null}
+                                                    {turn.steps.length ? <StepsGroup steps={settle(turn.steps)} live={false} onUseProject={useProject} compact={compact} /> : null}
+                                                </>
+                                            }
                                         />
                                     </div>
                                 </Fragment>
                             );
                         })}
                         <BackgroundFeed events={background} onAsk={(event) => fill(backgroundPrompt(event))} onDismiss={() => setBackground([])} />
+                        <InlineAgentProgress agents={agents} onOpenBoard={onOpenBoard} />
                         {pending ? <UserMessage content={pending} createdAt="" pending /> : null}
                         {waitingForFirstStep ? <AssistantTurn before={<Typing />} /> : null}
                     </div>
@@ -526,6 +569,19 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                         </div>
                     ) : null}
                     <ModelSelector storageKey={conversationId ?? 'new'} choice={choice} onChange={pickModel} effective={status.data ? { provider: status.data.provider, model: status.data.model } : null} />
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <AgentModes
+                            autoAgents={modes.autoAgents}
+                            planMode={modes.planMode}
+                            onAutoAgents={(value) => changeModes({ ...modes, autoAgents: value })}
+                            onPlanMode={(value) => changeModes({ ...modes, planMode: value })}
+                            disabled={busy || send.isPending}
+                        />
+                        <span className="ml-auto flex items-center gap-0.5">
+                            <UsageMeter conversationId={conversationId} messages={messages} agents={agents} model={status.data?.model ?? null} />
+                            <PermissionDashboard messages={messages} isAdmin={isAdmin} subAgents={agents.length} />
+                        </span>
+                    </div>
                     <Composer
                         draft={draft}
                         setDraft={setDraft}

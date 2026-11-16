@@ -288,13 +288,13 @@ export class AssistantService implements OnModuleInit {
      * Stores the person's message and returns at once; the assistant works in the background (see `run`). The work starts from
      * inside this call so the request's principal stays available to the tools; the actor label is also passed explicitly.
      */
-    async send(input: { conversationId?: string; text: string; scope?: string; provider?: string; model?: string; harness?: string }): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
+    async send(input: { conversationId?: string; text: string; scope?: string; provider?: string; model?: string; harness?: string; autoAgents?: boolean; planMode?: boolean }): Promise<{ conversation: ConversationView; messages: MessageView[] }> {
         const { actor, role, status } = await this.begin({ provider: input.provider, model: input.model });
         const existing = input.conversationId ? await this.owned(input.conversationId) : null;
         if (existing) this.assertIdle(existing.id);
         const conversation = existing ?? (await this.repository.createConversation({ owner: actor, title: placeholderTitle(input.text), scope: input.scope?.trim() || null }));
         const [userRow] = await this.repository.addMessages(conversation.id, [{ role: 'user', content: input.text }]);
-        this.launch(conversation, actor, role, status, input.harness);
+        this.launch(conversation, actor, role, status, { harness: input.harness, autoAgents: input.autoAgents, planMode: input.planMode });
         const fresh = (await this.repository.findOwned(conversation.id, actor)) ?? conversation;
         return { conversation: conversationView(fresh, await this.repository.countVisible(conversation.id), true), messages: [messageView(userRow!)] };
     }
@@ -313,9 +313,9 @@ export class AssistantService implements OnModuleInit {
         if (this.runs.has(conversationId)) throw new ConflictException('The assistant is still working on the previous message of this conversation. Wait for it to finish, or stop it.');
     }
 
-    private launch(conversation: AgentAssistantConversationRow, actor: string, role: 'admin' | 'viewer', status: AssistantStatus & { provider: string }, harness?: string): void {
+    private launch(conversation: AgentAssistantConversationRow, actor: string, role: 'admin' | 'viewer', status: AssistantStatus & { provider: string }, options: { harness?: string | undefined; autoAgents?: boolean | undefined; planMode?: boolean | undefined } = {}): void {
         const controller = new AbortController();
-        const done = this.run({ conversation, actor, role, provider: status.provider, model: status.model, harness: harness?.trim() || null, controller });
+        const done = this.run({ conversation, actor, role, provider: status.provider, model: status.model, harness: options.harness?.trim() || null, autoAgents: options.autoAgents !== false, planMode: options.planMode === true, controller });
         this.runs.set(conversation.id, { controller, done });
         void done.finally(() => this.runs.delete(conversation.id));
     }
@@ -527,7 +527,7 @@ export class AssistantService implements OnModuleInit {
     }
 
     /** The background work of one message. It never throws: whatever goes wrong becomes an assistant message. */
-    private async run(input: { conversation: AgentAssistantConversationRow; actor: string; role: 'admin' | 'viewer'; provider: string; model: string | null; harness: string | null; controller: AbortController }): Promise<void> {
+    private async run(input: { conversation: AgentAssistantConversationRow; actor: string; role: 'admin' | 'viewer'; provider: string; model: string | null; harness: string | null; autoAgents: boolean; planMode: boolean; controller: AbortController }): Promise<void> {
         const { conversation, actor, role, controller } = input;
         const started = Date.now();
         const sink = {
@@ -546,7 +546,7 @@ export class AssistantService implements OnModuleInit {
             const result = await runAssistantLoop({
                 model,
                 tools: this.tools.forSend({ actor, role, scope: conversation.scope, conversationId: conversation.id }),
-                system: buildSystemPrompt({ role, today: new Date().toISOString().slice(0, 10), scope: conversation.scope, harness: input.harness }),
+                system: buildSystemPrompt({ role, today: new Date().toISOString().slice(0, 10), scope: conversation.scope, harness: input.harness, autoAgents: input.autoAgents, planMode: input.planMode }),
                 history,
                 describeError: toolError,
                 signal: controller.signal,

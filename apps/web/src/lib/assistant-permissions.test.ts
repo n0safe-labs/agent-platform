@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toolAccess, toolPermission } from './assistant-permissions';
+import { ACCESS_META, assistantToolNames, permissionCounts, permissionLabel, permissionRows, permissionTone, toolAccess, toolPermission, type ObservedToolCall } from './assistant-permissions';
 
 describe('tool permission explanation', () => {
     it('says a lookup needs nothing and touches nothing', () => {
@@ -31,5 +31,42 @@ describe('tool permission explanation', () => {
         expect(toolAccess('get_checks')).toBe('read');
         expect(toolAccess('something_new')).toBe('read');
         expect(toolPermission('something_new').access).toBe('read');
+    });
+});
+
+describe('permission dashboard rows', () => {
+    const call = (name: string, overrides: Partial<ObservedToolCall> = {}): ObservedToolCall => ({ name, status: 'ok', args: {}, error: null, card: null, ...overrides });
+
+    it('labels the three access levels consistently', () => {
+        expect(permissionLabel('read')).toBe(ACCESS_META.read.label);
+        expect(permissionLabel('write')).toBe('Starts work');
+        expect(permissionLabel('admin')).toBe('Administrators only');
+        expect(permissionTone('admin')).toBe('err');
+        expect(permissionTone('write')).toBe('warn');
+    });
+
+    it('lists the assistant tools by access, read first and admin last', () => {
+        const names = assistantToolNames();
+        const firstAdmin = names.findIndex((entry) => entry.access === 'admin');
+        expect(names.slice(0, firstAdmin).every((entry) => entry.access !== 'admin')).toBe(true);
+        expect(names.some((entry) => entry.name === 'start_review' && entry.access === 'write')).toBe(true);
+    });
+
+    it('dedupes calls, surfaces a refusal and blocks an administrator tool for a member', () => {
+        const rows = permissionRows(
+            [call('find_projects'), call('find_projects', { status: 'error', error: 'lookup failed' }), call('cancel_job', { card: { type: 'refused', reason: 'Only administrators can cancel jobs.' } }), call('remember')],
+            { isAdmin: false },
+        );
+        expect(rows.map((row) => row.name)).toContain('find_projects');
+        expect(rows.filter((row) => row.name === 'find_projects')).toHaveLength(1);
+        expect(rows.find((row) => row.name === 'cancel_job')).toMatchObject({ access: 'admin', blocked: true, reason: 'Only administrators can cancel jobs.', requestHref: '/requests' });
+        expect(rows.find((row) => row.name === 'remember')).toMatchObject({ blocked: true, reason: expect.stringContaining('administrators'), requestLabel: expect.stringContaining('Request') });
+        expect(permissionCounts(rows)).toEqual({ read: 1, write: 0, admin: 2, blocked: 2 });
+    });
+
+    it('lets an administrator see the same tools as allowed, and keeps failed read calls honest', () => {
+        const rows = permissionRows([call('cancel_job'), call('get_checks', { status: 'error', error: 'GitHub said 403' })], { isAdmin: true });
+        expect(rows.find((row) => row.name === 'cancel_job')).toMatchObject({ blocked: false, reason: null, requestHref: null });
+        expect(rows.find((row) => row.name === 'get_checks')).toMatchObject({ blocked: true, reason: 'GitHub said 403' });
     });
 });

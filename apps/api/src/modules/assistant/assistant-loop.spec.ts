@@ -267,6 +267,17 @@ describe('small helpers', () => {
         expect(buildSystemPrompt({ role: 'viewer', today: 'x' })).toContain('member (cannot');
     });
 
+    it('carries the two conversation modes into the prompt', () => {
+        const manual = buildSystemPrompt({ role: 'admin', today: 'x', autoAgents: false });
+        expect(manual).toContain('Auto sub-agents are OFF');
+        expect(manual).toContain('only when the person explicitly asks');
+        expect(buildSystemPrompt({ role: 'admin', today: 'x', autoAgents: true })).toContain('Auto sub-agents are ON');
+        const planned = buildSystemPrompt({ role: 'admin', today: 'x', planMode: true });
+        expect(planned).toContain('PLAN MODE is on');
+        expect(planned).toContain('Do not call any tool');
+        expect(planned).toContain('```plan');
+    });
+
     it('parses the suggestions block of the final answer into the message and strips it', async () => {
         const { model } = scripted([answer('It is #12.\n\n```suggestions\n["Review it", "Show checks", "a", "four"]\n```')]);
         const out = await runAssistantLoop({ model, tools: tools(), system: 's', history: [user('x')] });
