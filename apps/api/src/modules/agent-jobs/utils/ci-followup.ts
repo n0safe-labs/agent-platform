@@ -220,3 +220,240 @@ export function decideAutoTriage(input: AutoTriageGateInput): AutoTriageDecision
     return { action: 'start', revision: input.revision };
 }
 
+// ---------------------------------------------------------------- conflict resolution
+
+/** One conflict-resolution run per repository, pull request and head commit. */
+export function conflictJobKey(platform: string, repositoryFullName: string, number: number, headSha: string): string {
+    return `conflict:${platform}:${repositoryFullName}:${number}:${headSha}`;
+}
+
+export type ConflictSkipCode = 'not_conflicted' | 'no_head_sha';
+
+export type ConflictDecision = { action: 'start'; headSha: string } | { action: 'skip'; code: ConflictSkipCode; reason: string };
+
+/** GitHub reports `mergeable: false` once it has computed the merge; null means "not computed yet", which is not a conflict. */
+export function decideConflictResolution(input: { mergeable: boolean | null; headSha: string | null }): ConflictDecision {
+    if (input.mergeable !== false) return { action: 'skip', code: 'not_conflicted', reason: input.mergeable === null ? 'the host has not decided yet whether it can merge' : 'the pull request does not conflict' };
+    if (!input.headSha) return { action: 'skip', code: 'no_head_sha', reason: 'the head commit of the pull request could not be read' };
+    return { action: 'start', headSha: input.headSha };
+}
+
+/** What the solver is told about a conflicting pull request. */
+export function renderConflictPrompt(input: { repositoryFullName: string; number: number; title?: string | null; url?: string | null; baseRef?: string | null; headSha?: string | null }): string {
+    return [
+        `Resolve the merge conflicts on pull request #${input.number}${input.title ? ` "${input.title}"` : ''} in ${input.repositoryFullName}${input.url ? ` (${input.url})` : ''}.`,
+        input.baseRef ? `It conflicts with the base branch ${input.baseRef}.` : 'It conflicts with its base branch.',
+        input.headSha ? `Its head commit is ${input.headSha.slice(0, 12)}.` : '',
+        'Fetch the base branch, merge it into the pull request branch and resolve every conflict with the smallest correct change. Keep the pull request intent and do not drop either side without a reason. Run the checks you can run here, then push to the same branch.',
+    ]
+        .filter(Boolean)
+        .join('\n\n');
+}
+
+// ---------------------------------------------------------------- auto-assign on label
+
+/** One automatic solve per repository, issue and revision (the issue's `updatedAt`). */
+export function autoAssignJobKey(platform: string, repositoryFullName: string, number: number, revision: string): string {
+    return `auto-assign:${platform}:${repositoryFullName}:${number}:${revision}`;
+}
+
+export type AutoAssignSkipCode = 'disabled' | 'not_labeled' | 'wrong_label' | 'not_issue' | 'bot_author' | 'no_assignee' | 'no_revision' | 'already_started' | 'daily_cap';
+
+export type AutoAssignDecision = { action: 'assign'; revision: string; assignee: string } | { action: 'skip'; code: AutoAssignSkipCode; reason: string };
+
+export interface AutoAssignGateInput {
+    /** The project setting `github.autoAssignLabel`; empty means off. */
+    label: string;
+    action: string;
+    /** The label the host says was applied. */
+    appliedLabel: string | null;
+    isPullRequest: boolean;
+    /** The issue author is the bot itself. */
+    botAuthor: boolean;
+    /** The login to assign (the bot's assignable account). */
+    assignee: string | null;
+    /** The issue's current revision, read from the host. Null when it could not be read. */
+    revision: string | null;
+    /** A solve job already exists for this exact revision. */
+    alreadyStarted: boolean;
+    /** Automatic assignment jobs this repository started in the rolling day. */
+    today: number;
+    maxPerDay: number;
+}
+
+/** Applying the configured label hands the issue to the bot once, bounded per repository per day. */
+export function decideAutoAssign(input: AutoAssignGateInput): AutoAssignDecision {
+    const skip = (code: AutoAssignSkipCode, reason: string): AutoAssignDecision => ({ action: 'skip', code, reason });
+    if (!input.label.trim()) return skip('disabled', 'automatic assignment is off for this project');
+    if (input.action !== 'labeled') return skip('not_labeled', `it was ${input.action || 'changed'}, not labeled`);
+    if (input.appliedLabel !== input.label) return skip('wrong_label', `the applied label is ${input.appliedLabel ?? 'none'}, not ${input.label}`);
+    if (input.isPullRequest) return skip('not_issue', 'it is a pull request, not an issue');
+    if (input.botAuthor) return skip('bot_author', 'the issue was authored by the bot');
+    if (!input.assignee) return skip('no_assignee', 'the bot has no assignable account');
+    if (!input.revision) return skip('no_revision', 'its current revision could not be read');
+    if (input.alreadyStarted) return skip('already_started', `revision ${input.revision} already has a solve job`);
+    if (input.today >= input.maxPerDay) return skip('daily_cap', `already started ${input.today} of ${input.maxPerDay} automatic assignments today`);
+    return { action: 'assign', revision: input.revision, assignee: input.assignee };
+}
+
+/** What the solver is told when a label handed it an issue. */
+export function renderAutoAssignPrompt(input: { repositoryFullName: string; number: number; title: string; url?: string | null }): string {
+    return [
+        `Solve issue #${input.number} "${input.title}" in ${input.repositoryFullName}${input.url ? ` (${input.url})` : ''}.`,
+        'It was handed to you by its label. Read the issue and its comments, make the smallest correct change, run the relevant checks, and open a pull request that explains the fix.',
+    ].join('\n');
+}
+
+// ---------------------------------------------------------------- merge queue
+
+/** A queue is small on purpose: each entry is one open pull request waiting for its turn. */
+export const MERGE_QUEUE_MAX = 20;
+
+/** PR numbers in order: positive integers, deduplicated (first wins) and bounded. */
+export function normalizeMergeQueue(raw: readonly unknown[]): number[] {
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (const entry of raw) {
+        const number = typeof entry === 'number' ? entry : Number(String(entry).trim());
+        if (!Number.isInteger(number) || number <= 0 || seen.has(number)) continue;
+        seen.add(number);
+        out.push(number);
+        if (out.length >= MERGE_QUEUE_MAX) break;
+    }
+    return out;
+}
+
+export const addToMergeQueue = (queue: readonly number[], number: number): number[] => normalizeMergeQueue([...normalizeMergeQueue(queue), number]);
+
+export const removeFromMergeQueue = (queue: readonly number[], number: number): number[] => normalizeMergeQueue(queue).filter((entry) => entry !== number);
+
+/** Move one PR to `toIndex` (0 = head). A number not in the queue is left alone. */
+export function moveInMergeQueue(queue: readonly number[], number: number, toIndex: number): number[] {
+    const current = normalizeMergeQueue(queue);
+    if (!current.includes(number)) return current;
+    const rest = current.filter((entry) => entry !== number);
+    const index = Math.min(rest.length, Math.max(0, Number.isFinite(toIndex) ? Math.trunc(toIndex) : rest.length));
+    rest.splice(index, 0, number);
+    return rest;
+}
+
+export type MergeQueueChecks = 'success' | 'failure' | 'pending' | 'none' | null;
+
+export type MergeQueueHeadDecision =
+    | { action: 'empty' }
+    | { action: 'wait'; reason: string }
+    | { action: 'stop'; reason: string }
+    | { action: 'drop'; reason: string }
+    | { action: 'merge'; number: number };
+
+/** The head of the queue decides the whole queue: merge only when GitHub says it can and its checks are green. */
+export function decideQueueHead(input: { queue: readonly number[]; mergeable: boolean | null; checks: MergeQueueChecks; state?: 'open' | 'closed' | 'merged' | null }): MergeQueueHeadDecision {
+    const head = input.queue[0];
+    if (!head) return { action: 'empty' };
+    if (input.state === 'merged') return { action: 'drop', reason: `#${head} is already merged` };
+    if (input.state === 'closed') return { action: 'stop', reason: `#${head} is closed` };
+    if (input.mergeable === false) return { action: 'stop', reason: `#${head} conflicts with its base branch` };
+    if (input.mergeable === null) return { action: 'wait', reason: `#${head} has no mergeability answer yet` };
+    if (input.checks === 'failure') return { action: 'stop', reason: `checks failed on #${head}` };
+    if (input.checks === 'pending' || input.checks === null) return { action: 'wait', reason: `checks are still running on #${head}` };
+    return { action: 'merge', number: head };
+}
+
+/** The queue entry's state for the dashboard (read from the host's pull request detail). */
+export type MergeQueueEntryStatus = 'ready' | 'waiting' | 'conflict' | 'checks_failing' | 'closed' | 'merged' | 'unknown';
+
+export function mergeQueueEntryStatus(input: { state?: 'open' | 'closed' | 'merged' | null; mergeable: boolean | null; checks: MergeQueueChecks }): MergeQueueEntryStatus {
+    if (input.state === 'merged') return 'merged';
+    if (input.state === 'closed') return 'closed';
+    if (input.mergeable === false) return 'conflict';
+    if (input.checks === 'failure') return 'checks_failing';
+    if (input.mergeable === null || input.checks === 'pending' || input.checks === null) return 'waiting';
+    return 'ready';
+}
+
+// ---------------------------------------------------------------- review SLA
+
+export interface ReviewSlaJob {
+    number: number;
+    title?: string | null;
+    jobId: string;
+    createdAt: Date;
+}
+
+export interface ReviewSlaRow {
+    number: number;
+    title: string;
+    jobId: string;
+    createdAt: string;
+    ageHours: number;
+    overdue: boolean;
+}
+
+/** The newest review job per pull request, with its age; overdue means strictly older than the threshold. */
+export function reviewSlaRows(jobs: readonly ReviewSlaJob[], thresholdHours: number, now: number = Date.now()): ReviewSlaRow[] {
+    const latest = new Map<number, ReviewSlaJob>();
+    for (const job of jobs) {
+        const current = latest.get(job.number);
+        if (!current || job.createdAt.getTime() > current.createdAt.getTime()) latest.set(job.number, job);
+    }
+    return [...latest.values()]
+        .map((job) => {
+            const ageHours = Math.max(0, Math.round(((now - job.createdAt.getTime()) / 3_600_000) * 10) / 10);
+            return { number: job.number, title: job.title?.trim() || `pull request #${job.number}`, jobId: job.jobId, createdAt: job.createdAt.toISOString(), ageHours, overdue: ageHours > thresholdHours };
+        })
+        .sort((a, b) => b.ageHours - a.ageHours);
+}
+
+// ---------------------------------------------------------------- issue lifecycle
+
+export type LifecycleStageId = 'triage' | 'assigned' | 'job' | 'pull_request' | 'merged';
+export type LifecycleStageState = 'done' | 'active' | 'pending';
+
+export interface LifecycleStage {
+    id: LifecycleStageId;
+    label: string;
+    state: LifecycleStageState;
+}
+
+export interface LifecycleJob {
+    role: string;
+    state: string;
+    pullRequestUrl?: string | null;
+}
+
+const STAGE_LABELS: Record<LifecycleStageId, string> = {
+    triage: 'Triage',
+    assigned: 'Assigned',
+    job: 'Job',
+    pull_request: 'Pull request',
+    merged: 'Merged',
+};
+
+const isActiveState = (state: string): boolean => state === 'QUEUED' || (ACTIVE_STATES as readonly string[]).includes(state);
+
+/** The furthest state of a set of jobs: done when one succeeded, active while one is unfinished. */
+const stageOf = (jobs: readonly LifecycleJob[]): LifecycleStageState => {
+    if (jobs.some((job) => job.state === 'SUCCEEDED')) return 'done';
+    if (jobs.some((job) => isActiveState(job.state))) return 'active';
+    return 'pending';
+};
+
+/** Read-only strip for the work-items UI: triage -> assigned -> job -> PR -> merged, derived from jobs and host state. */
+export function deriveLifecycle(input: {
+    jobs: readonly LifecycleJob[];
+    assigned: boolean;
+    /** The pull request the item produced, when one is known. */
+    pullRequestState?: 'open' | 'closed' | 'merged' | null;
+}): LifecycleStage[] {
+    const triage = input.jobs.filter((job) => job.role === 'issue_triage');
+    const work = input.jobs.filter((job) => job.role !== 'issue_triage');
+    const hasPullRequest = Boolean(input.pullRequestState) || input.jobs.some((job) => Boolean(job.pullRequestUrl));
+    return [
+        { id: 'triage', label: STAGE_LABELS.triage, state: stageOf(triage) },
+        { id: 'assigned', label: STAGE_LABELS.assigned, state: input.assigned ? 'done' : 'pending' },
+        { id: 'job', label: STAGE_LABELS.job, state: stageOf(work) },
+        { id: 'pull_request', label: STAGE_LABELS.pull_request, state: hasPullRequest ? 'done' : 'pending' },
+        { id: 'merged', label: STAGE_LABELS.merged, state: input.pullRequestState === 'merged' ? 'done' : 'pending' },
+    ];
+}
+

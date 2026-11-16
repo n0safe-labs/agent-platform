@@ -88,6 +88,15 @@ export const SAMPLES: Record<string, SampleRule> = {
         },
     },
     'codeHost.codeOwners': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
+    'codeHost.mergeQueue': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
+    'codeHost.reviewSla': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
+    'codeHost.lifecycle': {
+        from: ['codeHost.repositories'],
+        build: (b) => {
+            const repositoryFullName = firstRepository(b);
+            return repositoryFullName ? { platform: 'github', repositoryFullName, limit: 10 } : undefined;
+        },
+    },
     'codeHost.discussionTriage': { from: ['codeHost.repositories'], build: (b) => all({ platform: 'github', repositoryFullName: firstRepository(b) }) },
     'skills.get': { from: ['skills.list'], build: (b) => { const skill = first(b['skills.list'], 'skills'); return skill ? all({ scope: str(skill.scope) ?? 'global', key: str(skill.key) }) : undefined; } },
     'skills.versions': { from: ['skills.list'], build: (b) => { const skill = first(b['skills.list'], 'skills'); return skill ? all({ scope: str(skill.scope) ?? 'global', key: str(skill.key) }) : undefined; } },

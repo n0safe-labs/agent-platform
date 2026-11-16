@@ -692,6 +692,65 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
                 ),
             }),
         ),
+    resolveConflicts: oc
+        .route({ method: 'POST', path: '/pull-requests/resolve-conflicts', summary: 'Start one issue_solver job to resolve a pull request conflict (deduplicated per head commit)' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.number().int().positive(), title: z.string().max(300).optional(), url: z.string().url().optional() }))
+        .output(z.object({ jobId: z.string().nullable(), created: z.boolean(), message: z.string().nullable() })),
+    mergeQueue: oc
+        .route({ method: 'GET', path: '/merge-queue', summary: 'The repository merge queue with each pull request state' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
+        .output(
+            z.object({
+                repository: z.string(),
+                entries: z.array(
+                    z.object({
+                        number: z.number(),
+                        position: z.number(),
+                        title: z.string().nullable(),
+                        url: z.string().nullable(),
+                        mergeable: z.boolean().nullable(),
+                        checks: z.enum(['success', 'failure', 'pending', 'none']).nullable(),
+                        status: z.enum(['ready', 'waiting', 'conflict', 'checks_failing', 'closed', 'merged', 'unknown']),
+                    }),
+                ),
+            }),
+        ),
+    updateMergeQueue: oc
+        .route({ method: 'POST', path: '/merge-queue', summary: 'Add, remove or move one pull request in the merge queue' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                action: z.enum(['add', 'remove', 'move']),
+                number: z.number().int().positive(),
+                toIndex: z.number().int().min(0).max(19).optional(),
+            }),
+        )
+        .output(z.object({ entries: z.array(z.number()) })),
+    reviewSla: oc
+        .route({ method: 'GET', path: '/review-sla', summary: 'Open pull requests whose newest review job is older than the threshold' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), thresholdHours: z.coerce.number().int().min(1).max(720).optional() }))
+        .output(
+            z.object({
+                thresholdHours: z.number(),
+                reviews: z.array(z.object({ number: z.number(), title: z.string(), jobId: z.string(), createdAt: z.string(), ageHours: z.number(), overdue: z.boolean(), url: z.string().nullable() })),
+            }),
+        ),
+    lifecycle: oc
+        .route({ method: 'GET', path: '/work-items/lifecycle', summary: 'Read-only triage -> assigned -> job -> pull request -> merged strip for open work items' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), limit: z.coerce.number().int().min(1).max(50).default(20) }))
+        .output(
+            z.object({
+                items: z.array(
+                    z.object({
+                        number: z.number(),
+                        kind: z.enum(['issue', 'pull_request']),
+                        title: z.string(),
+                        url: z.string(),
+                        stages: z.array(z.object({ id: z.enum(['triage', 'assigned', 'job', 'pull_request', 'merged']), label: z.string(), state: z.enum(['done', 'active', 'pending']) })),
+                    }),
+                ),
+            }),
+        ),
     replayDelivery: oc
         .route({ method: 'POST', path: '/deliveries/replay', summary: 'Re-parse one webhook delivery through the plugin (no job is started)' })
         .input(platformInput.extend({ deliveryId: z.string().trim().min(1).max(300) }))

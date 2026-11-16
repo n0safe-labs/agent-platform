@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Interval } from '@nestjs/schedule';
 import type { BotIdentity, HostEvent } from '@agent-platform/plugin-sdk';
 import { sanitizeError } from '@/core/agent-runtime/utils/redaction';
 import { PlatformEventsService } from '@/core/events/platform-events.service';
@@ -20,7 +21,20 @@ import { CapabilitiesService } from './capabilities.service';
 import { parseReviewCommand } from '../utils/review-command';
 import { CiFollowUpService } from './ci-followup.service';
 import { CiInvestigationService } from './ci-investigation.service';
-import { decideAutoTriage, renderTriagePrompt, triageRevisionKey } from '../utils/ci-followup';
+import {
+    autoAssignJobKey,
+    conflictJobKey,
+    decideAutoAssign,
+    decideAutoTriage,
+    decideConflictResolution,
+    decideQueueHead,
+    normalizeMergeQueue,
+    renderAutoAssignPrompt,
+    renderConflictPrompt,
+    renderTriagePrompt,
+    triageRevisionKey,
+    type MergeQueueChecks,
+} from '../utils/ci-followup';
 import { isAgentBranch } from '../utils/ci-followup';
 import { SettingsService } from '@/modules/settings/settings.service';
 
@@ -73,6 +87,8 @@ export function commandText(text: string | undefined, command: string): string |
 @Injectable()
 export class AgentTriggerService {
     private readonly logger = new Logger(AgentTriggerService.name);
+    /** The merge worker is slow by nature; never let two ticks merge the same queue. */
+    private advancingQueues = false;
 
     constructor(
         private readonly configsRepository: AgentRepositoryConfigsRepository,
@@ -278,6 +294,173 @@ export class AgentTriggerService {
         return jobs.filter((job) => job.sourcePlugin === source && job.role === 'issue_triage' && job.triggerActor === 'auto-triage' && job.createdAt.getTime() >= since).length;
     }
 
+    /**
+     * A pull request the host says conflicts gets one solver job per head commit. GitHub computes `mergeable`
+     * asynchronously, so `null` is "ask again later", never a conflict.
+     */
+    private async autoResolveConflicts(event: Extract<HostEvent, { type: 'work' }>, source: string): Promise<{ jobId: string; created: boolean } | { reason: string } | null> {
+        const { work, trigger } = event;
+        if (work.targetType !== 'pull_request') return null;
+        if (!['opened', 'reopened', 'synchronize', 'ready_for_review', 'edited'].includes(trigger.action)) return null;
+        try {
+            const { plugin } = await this.registry.platform(source);
+            const insight = plugin.codeHost?.gateway.insight;
+            if (!insight) return null;
+            const detail = await insight.getPullRequest({ repository: work.scope, number: work.number }).catch(() => null);
+            const decision = decideConflictResolution({ mergeable: detail?.mergeable ?? null, headSha: detail?.headSha ?? null });
+            if (decision.action === 'skip') return { reason: `conflict resolution skipped: ${decision.reason}` };
+            const title = work.title?.trim() || detail?.title || `pull request #${work.number}`;
+            const { job, created } = await this.jobs.createJob({
+                repositoryFullName: work.scope,
+                sourcePlugin: source,
+                sourceScope: work.scope,
+                codePlugin: source,
+                issueNumber: work.number,
+                issueTitle: `Resolve conflicts on pull request #${work.number}: ${title}`,
+                issueUrl: work.url ?? detail?.url ?? null,
+                prompt: renderConflictPrompt({ repositoryFullName: work.scope, number: work.number, title, url: work.url ?? detail?.url ?? null, baseRef: detail?.baseRef, headSha: decision.headSha }),
+                trigger: 'pull_request',
+                // Marks the job as automatic: the daily counts of manual work never include it.
+                triggerActor: 'auto-conflict',
+                role: 'issue_solver',
+                targetType: 'pull_request',
+                target: { type: 'pull_request', number: work.number },
+                idempotencyKey: conflictJobKey(source, work.scope, work.number, decision.headSha),
+            });
+            return { jobId: job.id, created };
+        } catch (error) {
+            this.logger.warn(`Conflict resolution for ${source}:${work.scope}#${work.number} failed: ${sanitizeError(error)}`);
+            return { reason: `conflict resolution failed: ${sanitizeError(error)}` };
+        }
+    }
+
+    /**
+     * Applying the project's hand-off label assigns the bot and starts one solve job per issue revision, bounded per
+     * repository per rolling day. Never throws: a webhook must not fail because of it.
+     */
+    private async autoAssignLabel(event: Extract<HostEvent, { type: 'work' }>, source: string, bot: BotIdentity | null): Promise<{ jobId: string; created: boolean } | { reason: string } | null> {
+        const { work, trigger } = event;
+        if (trigger.action !== 'labeled') return null;
+        if (!this.settings) return null;
+        const projectKey = `${source}:${work.scope}`;
+        try {
+            const configuredLabel = await this.settings.getValue<string>('github.autoAssignLabel', projectKey).catch(() => '');
+            const label = typeof configuredLabel === 'string' ? configuredLabel : '';
+            if (!label.trim()) return null;
+            const configured = Number(await this.settings.getValue<number>('github.autoAssignMaxPerDay', projectKey).catch(() => 5));
+            const maxPerDay = Math.min(20, Math.max(1, Number.isFinite(configured) ? Math.trunc(configured) : 5));
+            const revision = await this.registry
+                .platform(source)
+                .then(({ plugin, ctx }) => plugin.operations?.issueRevision?.(ctx, work.scope, work.number) ?? null)
+                .catch(() => null);
+            const logins = new Set(
+                [bot?.botLogin, bot?.speakerLogin, ...(bot?.mentionHandles ?? [])]
+                    .filter((login): login is string => typeof login === 'string' && login.length > 0)
+                    .map((login) => login.toLowerCase()),
+            );
+            const author = revision?.author ?? null;
+            const botAuthor = Boolean(author && (author.endsWith('[bot]') || logins.has(author.toLowerCase())));
+            const key = revision ? autoAssignJobKey(source, work.scope, work.number, revision.updatedAt) : null;
+            const alreadyStarted = key ? Boolean(await this.jobsRepository.findByIdempotencyKey(key)) : false;
+            const decision = decideAutoAssign({
+                label,
+                action: trigger.action,
+                appliedLabel: trigger.label ?? null,
+                isPullRequest: revision?.isPullRequest ?? work.targetType === 'pull_request',
+                botAuthor,
+                assignee: bot?.assignee?.login ?? null,
+                revision: revision?.updatedAt ?? null,
+                alreadyStarted,
+                today: await this.countAutoAssigns(source, work.scope),
+                maxPerDay,
+            });
+            if (decision.action === 'skip') return { reason: `automatic assignment skipped: ${decision.reason}` };
+
+            const { plugin, ctx } = await this.registry.platform(source);
+            // The assignment is idempotent on the host; doing it before the job means a failed job still leaves the issue owned.
+            if (plugin.operations?.setItemAssignee) await plugin.operations.setItemAssignee(ctx, work.scope, work.number, decision.assignee, 'add');
+
+            const title = work.title?.trim() || `issue #${work.number}`;
+            const { job, created } = await this.jobs.createJob({
+                repositoryFullName: work.scope,
+                sourcePlugin: source,
+                sourceScope: work.scope,
+                codePlugin: source,
+                issueNumber: work.number,
+                issueTitle: title,
+                issueUrl: work.url ?? null,
+                prompt: renderAutoAssignPrompt({ repositoryFullName: work.scope, number: work.number, title, url: work.url ?? null }),
+                trigger: 'issue_label',
+                triggerActor: 'auto-assign',
+                role: 'issue_solver',
+                targetType: 'issue',
+                idempotencyKey: autoAssignJobKey(source, work.scope, work.number, decision.revision),
+            });
+            return { jobId: job.id, created };
+        } catch (error) {
+            this.logger.warn(`Automatic assignment for ${source}:${work.scope}#${work.number} failed: ${sanitizeError(error)}`);
+            return { reason: `automatic assignment failed: ${sanitizeError(error)}` };
+        }
+    }
+
+    /** Automatic label hand-offs this repository started in the rolling day. */
+    private async countAutoAssigns(source: string, scope: string, now: number = Date.now()): Promise<number> {
+        const { jobs } = await this.jobsRepository.list({ repositoryFullName: scope, limit: 200 });
+        const since = now - 24 * 3600 * 1000;
+        return jobs.filter((job) => job.sourcePlugin === source && job.triggerActor === 'auto-assign' && job.createdAt.getTime() >= since).length;
+    }
+
+    /**
+     * Background merge worker: for every repository with a queue, look at the head pull request only. It merges when the
+     * host says it can and its checks are green; a conflict or a failed check stops that queue where it is. One head per
+     * queue per tick keeps the work bounded.
+     */
+    // ponytail: the queue is a project setting (and a global index of repositories), so it needs no migration and is audited
+    // by settings; move it to a table when queues need per-entry history or more than a few hundred entries.
+    @Interval(60_000)
+    async advanceMergeQueues(): Promise<void> {
+        if (!this.settings || this.advancingQueues) return;
+        this.advancingQueues = true;
+        try {
+            const raw = await this.settings.getValue<string[]>('github.mergeQueueRepositories', 'global').catch(() => []);
+            for (const entry of (Array.isArray(raw) ? raw : []).slice(0, 10)) {
+                const separator = entry.indexOf(':');
+                if (separator <= 0) continue;
+                const source = entry.slice(0, separator);
+                const repository = entry.slice(separator + 1);
+                try {
+                    await this.advanceMergeQueue(source, repository);
+                } catch (error) {
+                    this.logger.warn(`Merge queue for ${entry} failed: ${sanitizeError(error)}`);
+                }
+            }
+        } finally {
+            this.advancingQueues = false;
+        }
+    }
+
+    private async advanceMergeQueue(source: string, repository: string): Promise<void> {
+        if (!this.settings) return;
+        const scope = `${source}:${repository}`;
+        const queue = normalizeMergeQueue(await this.settings.getValue<string[]>('github.mergeQueue', scope).catch(() => []));
+        if (!queue.length) return;
+        const head = queue[0];
+        const { plugin, ctx } = await this.registry.platform(source);
+        const insight = plugin.codeHost?.gateway.insight;
+        if (!insight || !plugin.operations?.mergePullRequest) return;
+        const detail = await insight.getPullRequest({ repository, number: head }).catch(() => null);
+        const decision = decideQueueHead({ queue, mergeable: detail?.mergeable ?? null, checks: (detail?.checks ?? null) as MergeQueueChecks, state: detail?.state ?? null });
+        if (decision.action === 'merge') {
+            await plugin.operations.mergePullRequest(ctx, repository, head, { method: 'merge' });
+            await this.settings.set('github.mergeQueue', scope, queue.slice(1).map(String), 'merge-queue');
+            this.logger.log(`Merge queue ${scope}: merged #${head}`);
+        } else if (decision.action === 'drop') {
+            await this.settings.set('github.mergeQueue', scope, queue.slice(1).map(String), 'merge-queue');
+        } else if (decision.action === 'stop') {
+            this.logger.warn(`Merge queue ${scope}: stopped, ${decision.reason}`);
+        }
+    }
+
     /** The rest of the pipeline, kept apart so a throw can be written to the ledger before it reaches the caller. */
     private async process(
         event: HostEvent,
@@ -346,6 +529,17 @@ export class AgentTriggerService {
                 return await settle({ status: 'created', jobId: auto.jobId, duplicate: !auto.created, role: 'issue_triage' });
             }
             autoReason = auto && 'reason' in auto ? auto.reason : null;
+
+            // A conflicting pull request gets one solver per head commit; a handed-off label one solver per revision.
+            const conflict = await this.autoResolveConflicts(event, source);
+            if (conflict && 'jobId' in conflict) {
+                return await settle({ status: 'created', jobId: conflict.jobId, duplicate: !conflict.created, role: 'issue_solver' });
+            }
+            const handoff = await this.autoAssignLabel(event, source, bot);
+            if (handoff && 'jobId' in handoff) {
+                return await settle({ status: 'created', jobId: handoff.jobId, duplicate: !handoff.created, role: 'issue_solver' });
+            }
+            autoReason = autoReason ?? (conflict && 'reason' in conflict ? conflict.reason : null) ?? (handoff && 'reason' in handoff ? handoff.reason : null);
         }
 
         if (decision.decision !== 'create') {

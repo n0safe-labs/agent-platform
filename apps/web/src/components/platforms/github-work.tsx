@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { CopyIcon, GitPullRequestIcon, ListTodoIcon, PlayIcon, PlusIcon, SparklesIcon, TagIcon, UserPlusIcon } from 'lucide-react';
+import { ArrowDownIcon, ArrowUpIcon, ClockIcon, CopyIcon, GitMergeIcon, GitPullRequestIcon, ListTodoIcon, PlayIcon, PlusIcon, SparklesIcon, TagIcon, UserPlusIcon, XIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
@@ -17,6 +17,28 @@ const PLATFORM = 'github';
 /** What a succeeded triage job suggested, parsed from its strict block. */
 type TriageSuggestion = { number: number; jobId: string; priority: 'P0' | 'P1' | 'P2' | 'P3'; labels: string[]; assignee: string | null; rationale: string; resultAt: string };
 type BulkTriageResult = { number: number; jobId: string | null; created: boolean; skipped: boolean; reason: string | null };
+type LifecycleStage = { id: 'triage' | 'assigned' | 'job' | 'pull_request' | 'merged'; label: string; state: 'done' | 'active' | 'pending' };
+
+/** The read-only triage -> merged strip: filled stages are done, the pulsing one is running. */
+function LifecycleStrip({ stages }: { stages?: LifecycleStage[] }) {
+    if (!stages?.length) return null;
+    return (
+        <div className="flex flex-wrap items-center gap-1" aria-label="Issue lifecycle">
+            {stages.map((stage, index) => (
+                <Fragment key={stage.id}>
+                    <Badge
+                        variant={stage.state === 'done' ? 'secondary' : stage.state === 'active' ? 'default' : 'outline'}
+                        className={`font-normal ${stage.state === 'pending' ? 'text-muted-foreground' : ''}`}
+                        title={stage.state}
+                    >
+                        {stage.label}
+                    </Badge>
+                    {index < stages.length - 1 ? <span className="text-[10px] text-muted-foreground">→</span> : null}
+                </Fragment>
+            ))}
+        </div>
+    );
+}
 
 /** An item's quick actions: one label, one assignee, or the whole triage decision (with a confirmation). */
 function TriageRow({
@@ -27,6 +49,7 @@ function TriageRow({
     suggestion,
     selected,
     onToggle,
+    stages,
 }: {
     item: { number: number; title: string; url: string; author: string | null; labels: string[]; assignees: string[]; createdAt: string };
     repository: string;
@@ -35,6 +58,7 @@ function TriageRow({
     suggestion?: TriageSuggestion;
     selected: boolean;
     onToggle: (number: number, checked: boolean) => void;
+    stages?: LifecycleStage[];
 }) {
     const [label, setLabel] = useState('');
     const [assignee, setAssignee] = useState('');
@@ -110,6 +134,7 @@ function TriageRow({
                 {item.labels.map((entry) => <Badge key={entry} variant="secondary" className="font-normal">{entry}</Badge>)}
                 {item.assignees.length ? <span className="text-xs text-muted-foreground">assigned to {item.assignees.join(', ')}</span> : <span className="text-xs text-muted-foreground">unassigned</span>}
             </div>
+            <LifecycleStrip stages={stages} />
             <div className="flex flex-wrap items-end gap-2">
                 <select aria-label={`Assignee for #${item.number}`} className="h-8 min-w-36 rounded-md border bg-background px-2 text-xs" value={assignee} onChange={(event) => setAssignee(event.target.value)}>
                     <option value="">Person…</option>
@@ -297,6 +322,12 @@ export function GithubTriageWork({ repository }: { repository: string }) {
         staleTime: 60_000,
         retry: false,
     });
+    const lifecycle = useQuery({
+        ...orpc.codeHost.lifecycle.queryOptions({ input: { platform: PLATFORM, repositoryFullName: repository, limit: 50 } }),
+        enabled: Boolean(repository),
+        staleTime: 30_000,
+        retry: false,
+    });
     const createIssue = useMutation(
         orpc.codeHost.createIssue.mutationOptions({
             onSuccess: (result) => {
@@ -318,6 +349,7 @@ export function GithubTriageWork({ repository }: { repository: string }) {
     const labelOptions = labels.data?.labels ?? [];
     const people = (assignable.data?.users ?? []).map((user) => user.login);
     const suggestionByIssue = new Map((suggestions.data?.suggestions ?? []).map((entry) => [entry.number, entry]));
+    const lifecycleByIssue = new Map((lifecycle.data?.items ?? []).filter((entry) => entry.kind === 'issue').map((entry) => [entry.number, entry.stages]));
     const toggleSelected = (number: number, checked: boolean) => setSelected((current) => (checked ? [...current, number] : current.filter((value) => value !== number)));
     const selectedItems = (items.data?.items ?? []).filter((item) => selected.includes(item.number));
     const bulkTriage = useMutation(
@@ -365,6 +397,7 @@ export function GithubTriageWork({ repository }: { repository: string }) {
                             suggestion={suggestionByIssue.get(item.number)}
                             selected={selected.includes(item.number)}
                             onToggle={toggleSelected}
+                            stages={lifecycleByIssue.get(item.number)}
                         />
                     ))}
                 </ul>
@@ -474,11 +507,120 @@ export function GithubTriageWork({ repository }: { repository: string }) {
     );
 }
 
+/** Merge queue: one head per tick, merged only when the host says it can and the checks are green. */
+function MergeQueuePanel({ repository }: { repository: string }) {
+    const [candidate, setCandidate] = useState('');
+    const queryClient = useQueryClient();
+    const queue = useQuery({
+        ...orpc.codeHost.mergeQueue.queryOptions({ input: { platform: PLATFORM, repositoryFullName: repository } }),
+        enabled: Boolean(repository),
+        staleTime: 15_000,
+        retry: false,
+    });
+    const refresh = () => void queryClient.invalidateQueries({ queryKey: orpc.codeHost.mergeQueue.queryKey({ input: { platform: PLATFORM, repositoryFullName: repository } }) });
+    const update = useMutation(
+        orpc.codeHost.updateMergeQueue.mutationOptions({
+            onSuccess: () => refresh(),
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const entries = queue.data?.entries ?? [];
+    const number = Number(candidate);
+    const statusVariant = (status: string) => (status === 'ready' ? 'secondary' : status === 'conflict' || status === 'checks_failing' ? 'destructive' : 'outline');
+    return (
+        <section className="grid gap-2">
+            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitMergeIcon className="size-3.5" />Merge queue</h3>
+            <div className="flex flex-wrap items-end gap-2">
+                <Input aria-label="Pull request number to queue" className="h-8 w-32" inputMode="numeric" placeholder="PR number" value={candidate} onChange={(event) => setCandidate(event.target.value.replace(/\D/g, ''))} />
+                <Button size="xs" variant="outline" disabled={!Number.isInteger(number) || number <= 0 || update.isPending} onClick={() => update.mutate({ platform: PLATFORM, repositoryFullName: repository, action: 'add', number })}>
+                    <PlusIcon />Add
+                </Button>
+            </div>
+            {queue.isLoading ? <Skeleton className="h-16" /> : queue.isError ? <Notice tone="warn" title="Could not read the merge queue">{queue.error.message}</Notice> : entries.length ? (
+                <ol className="grid gap-1.5">
+                    {entries.map((entry) => (
+                        <li key={entry.number} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+                            <Badge variant="outline" className="font-normal tabular-nums">{entry.position + 1}</Badge>
+                            <span className="min-w-0 flex-1 truncate">
+                                {entry.url ? <a href={entry.url} target="_blank" rel="noreferrer" className="font-medium underline-offset-4 hover:underline">#{entry.number} {entry.title ?? ''}</a> : <span className="font-medium">#{entry.number}</span>}
+                            </span>
+                            <Badge variant={statusVariant(entry.status)} className="font-normal">{entry.status}</Badge>
+                            <Button size="xs" variant="ghost" aria-label={`Move #${entry.number} up`} disabled={entry.position === 0 || update.isPending} onClick={() => update.mutate({ platform: PLATFORM, repositoryFullName: repository, action: 'move', number: entry.number, toIndex: entry.position - 1 })}>
+                                <ArrowUpIcon />
+                            </Button>
+                            <Button size="xs" variant="ghost" aria-label={`Move #${entry.number} down`} disabled={entry.position === entries.length - 1 || update.isPending} onClick={() => update.mutate({ platform: PLATFORM, repositoryFullName: repository, action: 'move', number: entry.number, toIndex: entry.position + 1 })}>
+                                <ArrowDownIcon />
+                            </Button>
+                            <Button size="xs" variant="ghost" aria-label={`Remove #${entry.number} from the queue`} disabled={update.isPending} onClick={() => update.mutate({ platform: PLATFORM, repositoryFullName: repository, action: 'remove', number: entry.number })}>
+                                <XIcon />
+                            </Button>
+                        </li>
+                    ))}
+                </ol>
+            ) : <p className="text-sm text-muted-foreground">The queue is empty. Add the pull request numbers you want merged in order.</p>}
+            <p className="text-xs text-muted-foreground">Only the head pull request is considered; it merges when it can and its checks are green. A conflict or a failed check stops the queue there. At most 20 entries; changes are audited and need an administrator.</p>
+        </section>
+    );
+}
+
+/** Pull requests whose newest review is older than the SLA. */
+function ReviewSlaPanel({ repository }: { repository: string }) {
+    const navigate = useNavigate();
+    const queryClient = useQueryClient();
+    const sla = useQuery({
+        ...orpc.codeHost.reviewSla.queryOptions({ input: { platform: PLATFORM, repositoryFullName: repository } }),
+        enabled: Boolean(repository),
+        staleTime: 30_000,
+        retry: false,
+    });
+    const reviewNow = useMutation(
+        orpc.codeHost.reviewPullRequestNow.mutationOptions({
+            onSuccess: (result) => {
+                toast.success(result.created ? 'Review job started' : 'This head commit already has a review job');
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.reviewSla.queryKey({ input: { platform: PLATFORM, repositoryFullName: repository } }) });
+                void navigate({ to: '/jobs/$jobId', params: { jobId: result.jobId } });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const overdue = (sla.data?.reviews ?? []).filter((row) => row.overdue);
+    return (
+        <section className="grid gap-2">
+            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ClockIcon className="size-3.5" />Review SLA</h3>
+            {sla.isLoading ? <Skeleton className="h-12" /> : sla.isError ? <Notice tone="warn" title="Could not read the review SLA">{sla.error.message}</Notice> : overdue.length ? (
+                <ul className="grid gap-1.5">
+                    {overdue.map((row) => (
+                        <li key={row.number} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
+                            <Badge variant="outline" className="font-normal tabular-nums">#{row.number}</Badge>
+                            <span className="min-w-0 flex-1 truncate">{row.url ? <a href={row.url} target="_blank" rel="noreferrer" className="underline-offset-4 hover:underline">{row.title}</a> : row.title}</span>
+                            <span className="text-xs text-muted-foreground">{row.ageHours}h old · threshold {sla.data?.thresholdHours ?? 24}h</span>
+                            <Button
+                                size="xs"
+                                disabled={reviewNow.isPending}
+                                onClick={() => reviewNow.mutate({ platform: PLATFORM, repositoryFullName: repository, number: row.number })}
+                            >
+                                <PlayIcon />Re-review now
+                            </Button>
+                        </li>
+                    ))}
+                </ul>
+            ) : <p className="text-sm text-muted-foreground">No open pull request is past its review SLA.</p>}
+            <p className="text-xs text-muted-foreground">Age is the newest code_reviewer job per pull request. Re-review starts one job per head commit; the threshold is the project&apos;s review SLA setting.</p>
+        </section>
+    );
+}
+
 /** Open pull requests, each with one click to start a code_reviewer job for its current head commit. */
 export function GithubPullRequests({ repository }: { repository: string }) {
     const navigate = useNavigate();
     const pulls = useQuery({
         ...orpc.codeHost.workItems.queryOptions({ input: { platform: PLATFORM, repositoryFullName: repository, kind: 'pull_request' } }),
+        enabled: Boolean(repository),
+        staleTime: 30_000,
+        retry: false,
+    });
+    const lifecycle = useQuery({
+        ...orpc.codeHost.lifecycle.queryOptions({ input: { platform: PLATFORM, repositoryFullName: repository, limit: 50 } }),
         enabled: Boolean(repository),
         staleTime: 30_000,
         retry: false,
@@ -492,28 +634,56 @@ export function GithubPullRequests({ repository }: { repository: string }) {
             onError: (error) => toast.error(error.message),
         }),
     );
+    const resolveConflicts = useMutation(
+        orpc.codeHost.resolveConflicts.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.jobId) toast.info(result.message ?? 'This pull request has no conflict');
+                else {
+                    toast.success(result.created ? 'Conflict resolution job started' : 'This head commit already has a conflict job');
+                    void navigate({ to: '/jobs/$jobId', params: { jobId: result.jobId } });
+                }
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const lifecycleByPull = new Map((lifecycle.data?.items ?? []).filter((entry) => entry.kind === 'pull_request').map((entry) => [entry.number, entry.stages]));
     return (
         <section className="grid gap-2 lg:col-span-2">
             <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitPullRequestIcon className="size-3.5" />Pull requests</h3>
             {pulls.isLoading ? <Skeleton className="h-16" /> : pulls.isError ? <Notice tone="warn" title="Could not read the open pull requests">{pulls.error.message}</Notice> : !pulls.data ? <p className="text-sm text-muted-foreground">This platform does not expose a pull request list.</p> : pulls.data.items.length ? (
                 <ul className="grid gap-1.5">
                     {pulls.data.items.map((pull) => (
-                        <li key={pull.number} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 text-sm">
-                            <Badge variant="outline" className="font-normal tabular-nums">#{pull.number}</Badge>
-                            <a href={pull.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-medium underline-offset-4 hover:underline">{pull.title}</a>
-                            <span className="text-xs text-muted-foreground">{pull.author ?? 'ghost'} · {relativeTime(pull.updatedAt)}</span>
-                            <Button
-                                size="xs"
-                                disabled={startReview.isPending}
-                                onClick={() => startReview.mutate({ platform: PLATFORM, repositoryFullName: repository, number: pull.number, title: pull.title, ...(pull.url ? { url: pull.url } : {}) })}
-                            >
-                                <PlayIcon />Review now
-                            </Button>
+                        <li key={pull.number} className="grid gap-2 rounded-md border px-2.5 py-2 text-sm">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Badge variant="outline" className="font-normal tabular-nums">#{pull.number}</Badge>
+                                <a href={pull.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate font-medium underline-offset-4 hover:underline">{pull.title}</a>
+                                <span className="text-xs text-muted-foreground">{pull.author ?? 'ghost'} · {relativeTime(pull.updatedAt)}</span>
+                                <Button
+                                    size="xs"
+                                    disabled={startReview.isPending}
+                                    onClick={() => startReview.mutate({ platform: PLATFORM, repositoryFullName: repository, number: pull.number, title: pull.title, ...(pull.url ? { url: pull.url } : {}) })}
+                                >
+                                    <PlayIcon />Review now
+                                </Button>
+                                <Button
+                                    size="xs"
+                                    variant="outline"
+                                    disabled={resolveConflicts.isPending}
+                                    onClick={() => resolveConflicts.mutate({ platform: PLATFORM, repositoryFullName: repository, number: pull.number, title: pull.title, ...(pull.url ? { url: pull.url } : {}) })}
+                                >
+                                    <GitMergeIcon />Resolve conflicts
+                                </Button>
+                            </div>
+                            <LifecycleStrip stages={lifecycleByPull.get(pull.number)} />
                         </li>
                     ))}
                 </ul>
             ) : <p className="text-sm text-muted-foreground">No open pull request.</p>}
-            <p className="text-xs text-muted-foreground">Review now starts a read-only code_reviewer job, deduplicated per repository, pull request and head commit: a new push starts one new review.</p>
+            <p className="text-xs text-muted-foreground">Review now starts a read-only code_reviewer job, deduplicated per repository, pull request and head commit: a new push starts one new review. Resolve conflicts does the same for the head commit while GitHub reports a conflict.</p>
+            <div className="grid gap-4 lg:grid-cols-2">
+                <MergeQueuePanel repository={repository} />
+                <ReviewSlaPanel repository={repository} />
+            </div>
         </section>
     );
 }

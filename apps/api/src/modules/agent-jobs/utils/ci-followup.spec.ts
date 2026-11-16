@@ -1,5 +1,40 @@
 import { describe, expect, it } from 'vitest';
-import { CI_DEBOUNCE_MS, branchOwner, bulkTriageOrder, decideAutoTriage, decideFollowUp, decideInvestigation, hasActiveJob, isAgentBranch, prNumberFromUrl, renderFollowUpPrompt, renderGaveUpComment, renderInvestigationPrompt, renderTriagePrompt, roundsUsed, triageRevisionKey, type AutoTriageGateInput, type ChainJob, type GateInput, type InvestigationGateInput } from './ci-followup';
+import {
+    CI_DEBOUNCE_MS,
+    addToMergeQueue,
+    autoAssignJobKey,
+    branchOwner,
+    bulkTriageOrder,
+    conflictJobKey,
+    decideAutoAssign,
+    decideAutoTriage,
+    decideConflictResolution,
+    decideFollowUp,
+    decideInvestigation,
+    decideQueueHead,
+    deriveLifecycle,
+    hasActiveJob,
+    isAgentBranch,
+    mergeQueueEntryStatus,
+    moveInMergeQueue,
+    normalizeMergeQueue,
+    prNumberFromUrl,
+    removeFromMergeQueue,
+    renderAutoAssignPrompt,
+    renderConflictPrompt,
+    renderFollowUpPrompt,
+    renderGaveUpComment,
+    renderInvestigationPrompt,
+    renderTriagePrompt,
+    reviewSlaRows,
+    roundsUsed,
+    triageRevisionKey,
+    type AutoAssignGateInput,
+    type AutoTriageGateInput,
+    type ChainJob,
+    type GateInput,
+    type InvestigationGateInput,
+} from './ci-followup';
 
 const job = (over: Partial<ChainJob> = {}): ChainJob => ({ id: 'j', trigger: 'mention', state: 'SUCCEEDED', ...over });
 const NOW = 1_000_000_000;
@@ -195,5 +230,155 @@ describe('renderTriagePrompt', () => {
         expect(text).toContain('<triage>');
         expect(text).toContain('priority: P0 | P1 | P2 | P3');
         expect(text).toContain('Do not modify the repository.');
+    });
+});
+
+describe('conflict resolution', () => {
+    it('starts only on a real conflict with a head commit', () => {
+        expect(decideConflictResolution({ mergeable: false, headSha: 'abc123' })).toEqual({ action: 'start', headSha: 'abc123' });
+        expect(decideConflictResolution({ mergeable: true, headSha: 'abc123' })).toMatchObject({ action: 'skip', code: 'not_conflicted' });
+        expect(decideConflictResolution({ mergeable: null, headSha: 'abc123' })).toMatchObject({ action: 'skip', code: 'not_conflicted' });
+        expect(decideConflictResolution({ mergeable: false, headSha: null })).toMatchObject({ action: 'skip', code: 'no_head_sha' });
+    });
+
+    it('deduplicates one job per repository, pull request and head commit', () => {
+        expect(conflictJobKey('github', 'acme/app', 12, 'abc')).toBe('conflict:github:acme/app:12:abc');
+        expect(conflictJobKey('github', 'acme/app', 12, 'abc')).toBe(conflictJobKey('github', 'acme/app', 12, 'abc'));
+        expect(conflictJobKey('github', 'acme/app', 12, 'abc')).not.toBe(conflictJobKey('github', 'acme/app', 12, 'def'));
+    });
+
+    it('tells the solver what to resolve', () => {
+        const text = renderConflictPrompt({ repositoryFullName: 'acme/app', number: 12, title: 'Feature', baseRef: 'main', headSha: 'abcdef1234567890' });
+        expect(text).toContain('Resolve the merge conflicts on pull request #12 "Feature" in acme/app');
+        expect(text).toContain('base branch main');
+        expect(text).toContain('abcdef123456');
+        expect(text).toContain('push to the same branch');
+    });
+});
+
+describe('decideAutoAssign', () => {
+    const base: AutoAssignGateInput = { label: 'hand-to-agent', action: 'labeled', appliedLabel: 'hand-to-agent', isPullRequest: false, botAuthor: false, assignee: 'atlas-bot', revision: '2026-01-01T00:00:00Z', alreadyStarted: false, today: 0, maxPerDay: 5 };
+
+    it.each<[string, Partial<AutoAssignGateInput>, string]>([
+        ['no label configured', { label: '' }, 'disabled'],
+        ['a non-label action', { action: 'opened' }, 'not_labeled'],
+        ['another label', { appliedLabel: 'bug' }, 'wrong_label'],
+        ['a pull request', { isPullRequest: true }, 'not_issue'],
+        ['a bot-authored issue', { botAuthor: true }, 'bot_author'],
+        ['no assignable account', { assignee: null }, 'no_assignee'],
+        ['no revision', { revision: null }, 'no_revision'],
+        ['a revision already handed off', { alreadyStarted: true }, 'already_started'],
+        ['the daily cap', { today: 5 }, 'daily_cap'],
+    ])('skips for %s', (_name, over, code) => {
+        expect(decideAutoAssign({ ...base, ...over })).toMatchObject({ action: 'skip', code });
+    });
+
+    it('assigns the bot and lets the last allowed job start', () => {
+        expect(decideAutoAssign(base)).toEqual({ action: 'assign', revision: '2026-01-01T00:00:00Z', assignee: 'atlas-bot' });
+        expect(decideAutoAssign({ ...base, today: 4 })).toMatchObject({ action: 'assign' });
+    });
+
+    it('keys one solve job per revision', () => {
+        expect(autoAssignJobKey('github', 'acme/app', 7, '2026-01-01T00:00:00Z')).toBe('auto-assign:github:acme/app:7:2026-01-01T00:00:00Z');
+        expect(autoAssignJobKey('github', 'acme/app', 7, '2026-01-02T00:00:00Z')).not.toBe(autoAssignJobKey('github', 'acme/app', 7, '2026-01-01T00:00:00Z'));
+    });
+
+    it('tells the solver the label handed it the issue', () => {
+        expect(renderAutoAssignPrompt({ repositoryFullName: 'acme/app', number: 7, title: 'Crash' })).toContain('handed to you by its label');
+    });
+});
+
+describe('merge queue', () => {
+    it('normalizes, deduplicates and bounds the queue', () => {
+        expect(normalizeMergeQueue(['3', 1, 3, 0, -2, 'x', 2])).toEqual([3, 1, 2]);
+        expect(normalizeMergeQueue(Array.from({ length: 30 }, (_, index) => index + 1))).toHaveLength(20);
+    });
+
+    it('adds at the tail, removes by number and moves to an index', () => {
+        expect(addToMergeQueue([3, 1], 2)).toEqual([3, 1, 2]);
+        expect(removeFromMergeQueue([3, 1, 2], 1)).toEqual([3, 2]);
+        expect(moveInMergeQueue([3, 1, 2], 2, 0)).toEqual([2, 3, 1]);
+        expect(moveInMergeQueue([3, 1, 2], 3, 99)).toEqual([1, 2, 3]);
+        expect(moveInMergeQueue([3, 1, 2], 9, 0)).toEqual([3, 1, 2]);
+    });
+
+    it('merges the head only when it can merge and its checks are green', () => {
+        expect(decideQueueHead({ queue: [], mergeable: true, checks: 'success' })).toEqual({ action: 'empty' });
+        expect(decideQueueHead({ queue: [4], mergeable: true, checks: 'success' })).toEqual({ action: 'merge', number: 4 });
+        expect(decideQueueHead({ queue: [4], mergeable: true, checks: 'none' })).toEqual({ action: 'merge', number: 4 });
+        expect(decideQueueHead({ queue: [4], mergeable: true, checks: 'pending' })).toMatchObject({ action: 'wait' });
+        expect(decideQueueHead({ queue: [4], mergeable: null, checks: 'success' })).toMatchObject({ action: 'wait' });
+        expect(decideQueueHead({ queue: [4], mergeable: false, checks: 'success' })).toMatchObject({ action: 'stop', reason: expect.stringContaining('conflicts') });
+        expect(decideQueueHead({ queue: [4], mergeable: true, checks: 'failure' })).toMatchObject({ action: 'stop', reason: expect.stringContaining('checks failed') });
+    });
+
+    it('drops an already merged head and stops on a closed one', () => {
+        expect(decideQueueHead({ queue: [4], mergeable: true, checks: 'success', state: 'merged' })).toMatchObject({ action: 'drop' });
+        expect(decideQueueHead({ queue: [4], mergeable: true, checks: 'success', state: 'closed' })).toMatchObject({ action: 'stop' });
+    });
+
+    it('describes an entry for the dashboard', () => {
+        expect(mergeQueueEntryStatus({ state: 'open', mergeable: true, checks: 'success' })).toBe('ready');
+        expect(mergeQueueEntryStatus({ state: 'open', mergeable: false, checks: 'success' })).toBe('conflict');
+        expect(mergeQueueEntryStatus({ state: 'open', mergeable: true, checks: 'failure' })).toBe('checks_failing');
+        expect(mergeQueueEntryStatus({ state: 'open', mergeable: null, checks: 'pending' })).toBe('waiting');
+        expect(mergeQueueEntryStatus({ state: 'merged', mergeable: null, checks: null })).toBe('merged');
+    });
+});
+
+describe('review SLA', () => {
+    const now = Date.UTC(2026, 0, 10, 12);
+    const at = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000);
+
+    it('keeps the newest review job per pull request and computes its age', () => {
+        const rows = reviewSlaRows(
+            [
+                { number: 3, title: 'Old', jobId: 'old', createdAt: at(30) },
+                { number: 3, title: 'New', jobId: 'new', createdAt: at(2) },
+                { number: 4, title: null, jobId: 'only', createdAt: at(26) },
+            ],
+            24,
+            now,
+        );
+        expect(rows.map((row) => [row.number, row.jobId, row.ageHours, row.overdue])).toEqual([
+            [4, 'only', 26, true],
+            [3, 'new', 2, false],
+        ]);
+    });
+
+    it('is overdue strictly after the threshold and never negative', () => {
+        expect(reviewSlaRows([{ number: 1, jobId: 'a', createdAt: at(24) }], 24, now)[0]).toMatchObject({ ageHours: 24, overdue: false });
+        expect(reviewSlaRows([{ number: 1, jobId: 'a', createdAt: at(24.1) }], 24, now)[0]).toMatchObject({ overdue: true });
+        expect(reviewSlaRows([{ number: 1, jobId: 'a', createdAt: new Date(now + 3_600_000) }], 24, now)[0]).toMatchObject({ ageHours: 0, overdue: false });
+    });
+});
+
+describe('deriveLifecycle', () => {
+    it('walks triage -> assigned -> job -> pull request -> merged', () => {
+        const stages = deriveLifecycle({
+            jobs: [
+                { role: 'issue_triage', state: 'SUCCEEDED' },
+                { role: 'issue_solver', state: 'SUCCEEDED', pullRequestUrl: 'https://github.com/acme/app/pull/12' },
+            ],
+            assigned: true,
+            pullRequestState: 'merged',
+        });
+        expect(stages.map((stage) => [stage.id, stage.state])).toEqual([
+            ['triage', 'done'],
+            ['assigned', 'done'],
+            ['job', 'done'],
+            ['pull_request', 'done'],
+            ['merged', 'done'],
+        ]);
+    });
+
+    it('shows an unfinished job as active and no pull request as pending', () => {
+        const stages = deriveLifecycle({ jobs: [{ role: 'issue_solver', state: 'RUNNING' }], assigned: false });
+        expect(stages.map((stage) => stage.state)).toEqual(['pending', 'pending', 'active', 'pending', 'pending']);
+    });
+
+    it('treats a failed job as pending, not done', () => {
+        const stages = deriveLifecycle({ jobs: [{ role: 'issue_solver', state: 'FAILED' }], assigned: true });
+        expect(stages.find((stage) => stage.id === 'job')?.state).toBe('pending');
     });
 });

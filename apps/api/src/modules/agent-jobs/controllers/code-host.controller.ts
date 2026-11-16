@@ -11,8 +11,25 @@ import { AuthService } from '@/core/auth/auth.service';
 import { PlatformEventsService } from '@/core/events/platform-events.service';
 import { AgentWebhookDeliveriesRepository } from '../repositories/agent-webhook-deliveries.repository';
 import { AgentJobsService } from '../services/agent-jobs.service';
-import { bulkTriageOrder, renderTriagePrompt, triageRevisionKey } from '../utils/ci-followup';
+import {
+    addToMergeQueue,
+    bulkTriageOrder,
+    conflictJobKey,
+    decideConflictResolution,
+    deriveLifecycle,
+    mergeQueueEntryStatus,
+    moveInMergeQueue,
+    normalizeMergeQueue,
+    prNumberFromUrl,
+    removeFromMergeQueue,
+    renderConflictPrompt,
+    renderTriagePrompt,
+    reviewSlaRows,
+    triageRevisionKey,
+    type MergeQueueChecks,
+} from '../utils/ci-followup';
 import { parseTriageBlock } from '@/plugins/github/triage-result';
+import { SettingsService } from '@/modules/settings/settings.service';
 
 /**
  * Platforms (GitHub, Jira...) as the dashboard sees them. Every call names a platform plugin (`platform`), or means the
@@ -27,6 +44,7 @@ export class CodeHostController {
         private readonly auth: AuthService,
         private readonly deliveries: AgentWebhookDeliveriesRepository,
         private readonly jobs: AgentJobsService,
+        private readonly settings: SettingsService,
     ) {}
 
     /** Where the platform must send its webhooks: null when GitHub/Jira could never reach this server. */
@@ -492,6 +510,187 @@ export class CodeHostController {
             return diff?.headSha ?? null;
         }
         return null;
+    }
+
+    private async pullRequestDetail(platformId: string, repositoryFullName: string, number: number) {
+        const { plugin } = await this.platform(platformId);
+        return (await plugin.codeHost?.gateway.insight?.getPullRequest({ repository: repositoryFullName, number }).catch(() => null)) ?? null;
+    }
+
+    private settingScope(platformId: string, repositoryFullName: string): string {
+        return `${platformId}:${repositoryFullName}`;
+    }
+
+    private async mergeQueue(platformId: string, repositoryFullName: string): Promise<number[]> {
+        const raw = await this.settings.getValue<string[]>('github.mergeQueue', this.settingScope(platformId, repositoryFullName)).catch(() => []);
+        return normalizeMergeQueue(Array.isArray(raw) ? raw : []);
+    }
+
+    /** Persists the queue and keeps the background worker's repository index in step. Both writes are audited by settings. */
+    private async saveMergeQueue(platformId: string, repositoryFullName: string, queue: readonly number[]): Promise<void> {
+        const scope = this.settingScope(platformId, repositoryFullName);
+        await this.settings.set('github.mergeQueue', scope, [...queue].map(String), actorLabel());
+        const raw = await this.settings.getValue<string[]>('github.mergeQueueRepositories', 'global').catch(() => []);
+        const known = Array.isArray(raw) ? raw : [];
+        const next = (queue.length ? [...new Set([...known, scope])] : known.filter((entry) => entry !== scope)).slice(0, 200);
+        if (next.length !== known.length || next.some((entry, index) => entry !== known[index])) {
+            await this.settings.set('github.mergeQueueRepositories', 'global', next, actorLabel());
+        }
+    }
+
+    /** One click resolution: one issue_solver job per repository, PR and head commit while the host says it conflicts. */
+    @Implement(codeHostContract.resolveConflicts)
+    resolveConflicts() {
+        return implement(codeHostContract.resolveConflicts).handler(async ({ input }) => {
+            const platformId = input.platform ?? (await this.registry.defaultPlatformId());
+            const detail = await this.pullRequestDetail(platformId, input.repositoryFullName, input.number);
+            if (!detail) return { jobId: null, created: false, message: 'The pull request could not be read; check that the platform is connected and the pull request exists' };
+            const decision = decideConflictResolution({ mergeable: detail.mergeable ?? null, headSha: detail.headSha ?? null });
+            if (decision.action === 'skip') return { jobId: null, created: false, message: decision.reason };
+            const title = input.title?.trim() || detail.title || `pull request #${input.number}`;
+            const { job, created } = await this.jobs.createJob({
+                repositoryFullName: input.repositoryFullName,
+                sourcePlugin: platformId,
+                codePlugin: platformId,
+                issueNumber: input.number,
+                issueTitle: `Resolve conflicts on pull request #${input.number}: ${title}`,
+                issueUrl: input.url ?? detail.url ?? null,
+                prompt: renderConflictPrompt({ repositoryFullName: input.repositoryFullName, number: input.number, title, url: input.url ?? detail.url ?? null, baseRef: detail.baseRef, headSha: decision.headSha }),
+                trigger: 'manual',
+                triggerActor: actorLabel(),
+                role: 'issue_solver',
+                targetType: 'pull_request',
+                target: { type: 'pull_request', number: input.number },
+                idempotencyKey: conflictJobKey(platformId, input.repositoryFullName, input.number, decision.headSha),
+            });
+            return { jobId: job.id, created, message: created ? null : 'this head commit already has a conflict resolution job' };
+        });
+    }
+
+    @Implement(codeHostContract.mergeQueue)
+    mergeQueueList() {
+        return implement(codeHostContract.mergeQueue).handler(async ({ input }) => {
+            const platformId = input.platform ?? (await this.registry.defaultPlatformId());
+            const queue = await this.mergeQueue(platformId, input.repositoryFullName);
+            const entries = await Promise.all(
+                queue.map(async (number, position) => {
+                    const detail = await this.pullRequestDetail(platformId, input.repositoryFullName, number);
+                    const checks = (detail?.checks ?? null) as MergeQueueChecks;
+                    return {
+                        number,
+                        position,
+                        title: detail?.title ?? null,
+                        url: detail?.url ?? null,
+                        mergeable: detail?.mergeable ?? null,
+                        checks: checks === 'success' || checks === 'failure' || checks === 'pending' || checks === 'none' ? checks : null,
+                        status: detail ? mergeQueueEntryStatus({ state: detail.state, mergeable: detail.mergeable ?? null, checks }) : ('unknown' as const),
+                    };
+                }),
+            );
+            return { repository: input.repositoryFullName, entries };
+        });
+    }
+
+    /** Queue writes change what the platform merges without a person, so they are administrator-only like settings. */
+    @RequireRole('admin')
+    @Implement(codeHostContract.updateMergeQueue)
+    updateMergeQueue() {
+        return implement(codeHostContract.updateMergeQueue).handler(async ({ input }) => {
+            const platformId = input.platform ?? (await this.registry.defaultPlatformId());
+            const current = await this.mergeQueue(platformId, input.repositoryFullName);
+            const next =
+                input.action === 'add'
+                    ? addToMergeQueue(current, input.number)
+                    : input.action === 'remove'
+                      ? removeFromMergeQueue(current, input.number)
+                      : moveInMergeQueue(current, input.number, input.toIndex ?? current.length - 1);
+            await this.saveMergeQueue(platformId, input.repositoryFullName, next);
+            return { entries: next };
+        });
+    }
+
+    /** Open pull requests whose newest review job is older than the SLA; the action to re-review uses reviewPullRequestNow. */
+    @Implement(codeHostContract.reviewSla)
+    reviewSla() {
+        return implement(codeHostContract.reviewSla).handler(async ({ input }) => {
+            const platformId = input.platform ?? (await this.registry.defaultPlatformId());
+            const configured = input.thresholdHours ?? Number(await this.settings.getValue<number>('github.reviewSlaHours', this.settingScope(platformId, input.repositoryFullName)).catch(() => 24));
+            const thresholdHours = Math.min(720, Math.max(1, Number.isFinite(configured) ? Math.trunc(configured) : 24));
+            const { jobs } = await this.jobs.list({ repositoryFullName: input.repositoryFullName, limit: 500, sortBy: 'createdAt', sortOrder: 'desc' });
+            const reviewJobs = jobs
+                .filter((job) => job.role === 'code_reviewer' && job.targetType === 'pull_request')
+                .map((job) => ({ number: job.issueNumber, title: job.issueTitle, jobId: job.id, createdAt: job.createdAt }));
+            const rows = reviewSlaRows(reviewJobs, thresholdHours);
+            let openPulls: Array<{ number: number; url: string }> | null = null;
+            try {
+                const { facet, ctx } = await this.workSource(platformId);
+                openPulls = (await facet.listWorkItems(ctx, input.repositoryFullName, 'pull_request')).map((item) => ({ number: item.number, url: item.url }));
+            } catch {
+                // Without the open list the SLA still reports the newest review per PR.
+            }
+            const urls = new Map((openPulls ?? []).map((pull) => [pull.number, pull.url]));
+            const open = openPulls ? new Set(openPulls.map((pull) => pull.number)) : null;
+            return {
+                thresholdHours,
+                reviews: rows.filter((row) => !open || open.has(row.number)).map((row) => ({ ...row, url: urls.get(row.number) ?? null })),
+            };
+        });
+    }
+
+    /** Read-only: where each open item sits between triage and merge, derived from its jobs and the host's PR state. */
+    @Implement(codeHostContract.lifecycle)
+    lifecycle() {
+        return implement(codeHostContract.lifecycle).handler(async ({ input }) => {
+            const platformId = input.platform ?? (await this.registry.defaultPlatformId());
+            const { facet, ctx } = await this.workSource(platformId);
+            const [issues, pulls] = await Promise.all([
+                facet.listWorkItems(ctx, input.repositoryFullName, 'issue').catch(() => []),
+                facet.listWorkItems(ctx, input.repositoryFullName, 'pull_request').catch(() => []),
+            ]);
+            const items = [
+                ...issues.map(({ body: _body, ...item }) => ({ ...item, kind: 'issue' as const })),
+                ...pulls.map(({ body: _body, ...item }) => ({ ...item, kind: 'pull_request' as const })),
+            ].slice(0, input.limit);
+
+            const { jobs } = await this.jobs.list({ repositoryFullName: input.repositoryFullName, limit: 500, sortBy: 'createdAt', sortOrder: 'desc' });
+            let assigned = new Set<number>();
+            try {
+                const { plugin } = await this.platform(platformId);
+                assigned = new Set((await plugin.operations?.listTriageItems?.(ctx, input.repositoryFullName, 100))?.filter((item) => item.assignees.length > 0).map((item) => item.number) ?? []);
+            } catch {
+                // No triage list: assignment simply stays pending.
+            }
+
+            // The PR state of a merged or closed PR is only known by asking for the PRs the jobs opened (bounded).
+            const states = new Map<number, 'open' | 'closed' | 'merged'>();
+            const numbers = [...new Set(jobs.map((job) => prNumberFromUrl(job.pullRequestUrl)).filter((number): number is number => number !== null))].slice(0, 10);
+            await Promise.all(
+                numbers.map(async (number) => {
+                    const detail = await this.pullRequestDetail(platformId, input.repositoryFullName, number);
+                    if (detail) states.set(number, detail.state);
+                }),
+            );
+            return {
+                items: items.map((item) => {
+                    const itemJobs = jobs.filter((job) => job.issueNumber === item.number);
+                    const opened = [...new Set(itemJobs.map((job) => prNumberFromUrl(job.pullRequestUrl)).filter((number): number is number => number !== null))];
+                    const openedStates = opened.map((number) => states.get(number)).filter((state): state is 'open' | 'closed' | 'merged' => Boolean(state));
+                    const pullRequestState: 'open' | 'closed' | 'merged' | null =
+                        openedStates.includes('merged') ? 'merged' : openedStates.includes('open') ? 'open' : openedStates.includes('closed') ? 'closed' : item.kind === 'pull_request' ? 'open' : null;
+                    return {
+                        number: item.number,
+                        kind: item.kind,
+                        title: item.title,
+                        url: item.url,
+                        stages: deriveLifecycle({
+                            jobs: itemJobs.map((job) => ({ role: job.role, state: job.state, pullRequestUrl: job.pullRequestUrl })),
+                            assigned: assigned.has(item.number),
+                            pullRequestState,
+                        }),
+                    };
+                }),
+            };
+        });
     }
 
     @Implement(codeHostContract.applyIssueTriage)

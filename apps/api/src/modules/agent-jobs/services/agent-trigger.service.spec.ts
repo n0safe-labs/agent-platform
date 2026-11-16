@@ -16,7 +16,8 @@ function createService() {
     const jobsRepository = { countCreatedSince: vi.fn().mockResolvedValue(0), latestForItem: vi.fn().mockResolvedValue(null), findByIdempotencyKey: vi.fn().mockResolvedValue(null), list: vi.fn().mockResolvedValue({ jobs: [], total: 0 }) };
     const projectsOfItem = vi.fn().mockResolvedValue([]);
     const issueRevision = vi.fn().mockResolvedValue({ updatedAt: '2026-01-01T00:00:00Z', author: 'octocat', isPullRequest: false });
-    const plugin = { getBot: async () => { const app = await apps.findCurrent(); return app ? botIdentity(app) : null; }, operations: { issueRevision } };
+    const setItemAssignee = vi.fn().mockResolvedValue(undefined);
+    const plugin = { getBot: async () => { const app = await apps.findCurrent(); return app ? botIdentity(app) : null; }, operations: { issueRevision, setItemAssignee } };
     // Bots of platforms other than GitHub (a test registers one to simulate, say, Jira).
     const otherBots: Record<string, unknown> = {};
     const pluginFor = (id: string) => (id === 'github' ? plugin : { getBot: async () => otherBots[id] ?? null });
@@ -42,7 +43,7 @@ function createService() {
         },
         handleHostEvent: (event: Parameters<typeof raw.handleHostEvent>[0], source = 'github') => raw.handleHostEvent(event, source),
     };
-    return { service, access, configsRepository, deliveries, jobs, apps, platformEvents, projectPolicies, jobsRepository, projectsOfItem, followUp, bindings, rules, otherBots, registry, settings, issueRevision };
+    return { service, access, configsRepository, deliveries, jobs, apps, platformEvents, projectPolicies, jobsRepository, projectsOfItem, followUp, bindings, rules, otherBots, registry, settings, issueRevision, setItemAssignee };
 }
 
 const config = {
@@ -720,6 +721,96 @@ describe('automatic issue triage', () => {
         const outcome = await service.handleDelivery({ deliveryId: 'auto-5', event: 'issues', payload: opened() });
 
         expect(outcome).toMatchObject({ status: 'ignored', reason: expect.stringContaining('authored by the bot') });
+        expect(jobs.createJob).not.toHaveBeenCalled();
+    });
+});
+
+describe('automatic label hand-off', () => {
+    const labeled = (label = 'hand-to-agent', number = 7) => ({
+        action: 'labeled',
+        repository: { full_name: 'acme/app' },
+        issue: { number, title: 'Crash on retry', html_url: `https://github.com/acme/app/issues/${number}`, labels: [{ name: label }] },
+        label: { name: label },
+        sender: { login: 'octocat' },
+    });
+
+    function handoffContext(options: { label?: string; maxPerDay?: number; existing?: boolean; existingJobs?: unknown[]; author?: string; noAssignee?: boolean } = {}) {
+        const ctx = createService();
+        ctx.deliveries.record.mockResolvedValue(true);
+        ctx.configsRepository.findByScope.mockResolvedValue(config);
+        ctx.jobs.createJob.mockResolvedValue({ job: { id: 'solve-1' }, created: true });
+        ctx.settings.getValue.mockImplementation(async (key: string) =>
+            key === 'github.autoAssignLabel' ? (options.label ?? 'hand-to-agent') : key === 'github.autoAssignMaxPerDay' ? (options.maxPerDay ?? 5) : [],
+        );
+        ctx.jobsRepository.findByIdempotencyKey.mockResolvedValue(options.existing ? { id: 'old-solve' } : null);
+        ctx.jobsRepository.list.mockResolvedValue({ jobs: options.existingJobs ?? [], total: (options.existingJobs ?? []).length });
+        ctx.issueRevision.mockResolvedValue({ updatedAt: '2026-01-01T00:00:00Z', author: options.author ?? 'octocat', isPullRequest: false });
+        ctx.apps.findCurrent.mockResolvedValue({ slug: 'atlas', name: 'Atlas', appId: '1', ownerLogin: 'acme', assigneeLogin: options.noAssignee ? null : 'atlas-helper', assigneeGithubId: options.noAssignee ? null : 555 });
+        return ctx;
+    }
+
+    it('assigns the bot and starts one solve job keyed by the revision', async () => {
+        const { service, jobs, setItemAssignee } = handoffContext();
+
+        const outcome = await service.handleDelivery({ deliveryId: 'hand-1', event: 'issues', payload: labeled() });
+
+        expect(outcome).toMatchObject({ status: 'created', jobId: 'solve-1', role: 'issue_solver' });
+        expect(setItemAssignee).toHaveBeenCalledWith({}, 'acme/app', 7, 'atlas-helper', 'add');
+        expect(jobs.createJob).toHaveBeenCalledWith(
+            expect.objectContaining({
+                role: 'issue_solver',
+                trigger: 'issue_label',
+                triggerActor: 'auto-assign',
+                issueNumber: 7,
+                idempotencyKey: 'auto-assign:github:acme/app:7:2026-01-01T00:00:00Z',
+            }),
+        );
+    });
+
+    it('does nothing for another label', async () => {
+        const { service, jobs, setItemAssignee } = handoffContext();
+
+        const outcome = await service.handleDelivery({ deliveryId: 'hand-2', event: 'issues', payload: labeled('bug') });
+
+        expect(outcome).toMatchObject({ status: 'ignored' });
+        expect(setItemAssignee).not.toHaveBeenCalled();
+        expect(jobs.createJob).not.toHaveBeenCalled();
+    });
+
+    it('does nothing when the project has no hand-off label', async () => {
+        const { service, jobs } = handoffContext({ label: '' });
+
+        expect(await service.handleDelivery({ deliveryId: 'hand-3', event: 'issues', payload: labeled() })).toMatchObject({ status: 'ignored' });
+        expect(jobs.createJob).not.toHaveBeenCalled();
+    });
+
+    it('skips a revision that already has a solve job', async () => {
+        const { service, jobs, setItemAssignee } = handoffContext({ existing: true });
+
+        const outcome = await service.handleDelivery({ deliveryId: 'hand-4', event: 'issues', payload: labeled() });
+
+        expect(outcome).toMatchObject({ status: 'ignored', reason: expect.stringContaining('already has a solve job') });
+        expect(jobs.createJob).not.toHaveBeenCalled();
+        expect(setItemAssignee).not.toHaveBeenCalled();
+    });
+
+    it('stops at the daily cap', async () => {
+        const today = Array.from({ length: 5 }, () => ({ sourcePlugin: 'github', role: 'issue_solver', triggerActor: 'auto-assign', createdAt: new Date() }));
+        const { service, jobs } = handoffContext({ maxPerDay: 5, existingJobs: today });
+
+        const outcome = await service.handleDelivery({ deliveryId: 'hand-5', event: 'issues', payload: labeled() });
+
+        expect(outcome).toMatchObject({ status: 'ignored', reason: expect.stringContaining('5 of 5') });
+        expect(jobs.createJob).not.toHaveBeenCalled();
+    });
+
+    it('needs an assignable account before starting work', async () => {
+        const { service, jobs, setItemAssignee } = handoffContext({ noAssignee: true });
+
+        const outcome = await service.handleDelivery({ deliveryId: 'hand-6', event: 'issues', payload: labeled() });
+
+        expect(outcome).toMatchObject({ status: 'ignored', reason: expect.stringContaining('no assignable account') });
+        expect(setItemAssignee).not.toHaveBeenCalled();
         expect(jobs.createJob).not.toHaveBeenCalled();
     });
 });
