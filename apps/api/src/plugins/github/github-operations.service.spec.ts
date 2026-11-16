@@ -190,8 +190,7 @@ describe('GithubOperationsService.assignees', () => {
     });
 });
 
-describe('GithubOperationsService.milestones', () => {
-    it('lists open and closed milestones, null-safe on the due date', async () => {
+describe('GithubOperationsService.milestones', () => {    it('lists open and closed milestones, null-safe on the due date', async () => {
         const listMilestones = vi.fn().mockResolvedValue({
             data: [{ number: 3, title: 'v2.0', state: 'open', due_on: '2026-06-01T00:00:00Z' }, { number: 2, title: 'v1.0', state: 'closed', due_on: null }],
         });
@@ -215,5 +214,211 @@ describe('GithubOperationsService.milestones', () => {
 
         expect(update).toHaveBeenNthCalledWith(1, { owner: 'acme', repo: 'app', issue_number: 7, milestone: 3 });
         expect(update).toHaveBeenNthCalledWith(2, { owner: 'acme', repo: 'app', issue_number: 7, milestone: null });
+    });
+});
+
+describe('GithubOperationsService.createIssue', () => {
+    it('creates an issue with its labels, assignee and milestone', async () => {
+        const create = vi.fn().mockResolvedValue({ data: { number: 42, html_url: 'https://github.com/acme/app/issues/42' } });
+        const service = setupRest({ issues: { create } });
+
+        const created = await service.createIssue(undefined, 'acme/app', { title: 'Bug', body: 'It breaks', labels: ['bug', 'backend'], assignee: 'ana', milestone: 3 });
+
+        expect(create).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', title: 'Bug', body: 'It breaks', labels: ['bug', 'backend'], assignees: ['ana'], milestone: 3 });
+        expect(created).toEqual({ number: 42, url: 'https://github.com/acme/app/issues/42' });
+    });
+
+    it('omits empty labels, assignee and milestone', async () => {
+        const create = vi.fn().mockResolvedValue({ data: { number: 42, html_url: 'https://github.com/acme/app/issues/42' } });
+        const service = setupRest({ issues: { create } });
+
+        await service.createIssue(undefined, 'acme/app', { title: 'Bug', body: '', labels: [], milestone: null });
+
+        expect(create).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', title: 'Bug', body: '' });
+    });
+});
+
+describe('GithubOperationsService.listTriageItems', () => {
+    it('lists open issues only, oldest first, with labels, assignees and age', async () => {
+        const listForRepo = vi.fn().mockResolvedValue({
+            data: [
+                {
+                    number: 7,
+                    title: 'Crash on save',
+                    html_url: 'https://github.com/acme/app/issues/7',
+                    user: { login: 'ana' },
+                    labels: [{ name: 'bug' }, 'backend'],
+                    assignees: [{ login: 'bo' }],
+                    created_at: '2026-01-01T00:00:00Z',
+                    updated_at: '2026-01-02T00:00:00Z',
+                },
+                { number: 8, title: 'A pull request', pull_request: {}, created_at: '2026-01-03T00:00:00Z', updated_at: '2026-01-03T00:00:00Z' },
+            ],
+        });
+        const service = setupRest({ issues: { listForRepo } });
+
+        const items = await service.listTriageItems(undefined, 'acme/app', 10);
+
+        expect(listForRepo).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', state: 'open', sort: 'created', direction: 'asc', per_page: 10 });
+        expect(items).toEqual([
+            {
+                number: 7,
+                title: 'Crash on save',
+                url: 'https://github.com/acme/app/issues/7',
+                author: 'ana',
+                labels: ['bug', 'backend'],
+                assignees: ['bo'],
+                createdAt: '2026-01-01T00:00:00Z',
+                updatedAt: '2026-01-02T00:00:00Z',
+            },
+        ]);
+    });
+});
+
+describe('GithubOperationsService.applyIssueTriage', () => {
+    it('applies the priority, the labels and the assignee, each on its own', async () => {
+        const addLabels = vi.fn().mockResolvedValue({ data: [] });
+        const addAssignees = vi.fn().mockResolvedValue({ data: {} });
+        const service = setupRest({ issues: { addLabels, addAssignees } });
+
+        const results = await service.applyIssueTriage(undefined, 'acme/app', 7, { labels: ['bug', 'bug', 'backend'], assignee: 'ana', priorityLabel: 'priority: p1' });
+
+        expect(addLabels).toHaveBeenNthCalledWith(1, { owner: 'acme', repo: 'app', issue_number: 7, labels: ['priority: p1'] });
+        expect(addLabels).toHaveBeenNthCalledWith(2, { owner: 'acme', repo: 'app', issue_number: 7, labels: ['bug'] });
+        expect(addLabels).toHaveBeenNthCalledWith(3, { owner: 'acme', repo: 'app', issue_number: 7, labels: ['backend'] });
+        expect(addAssignees).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', issue_number: 7, assignees: ['ana'] });
+        expect(results).toEqual([
+            { action: 'priority', target: 'priority: p1', ok: true, message: null },
+            { action: 'label', target: 'bug', ok: true, message: null },
+            { action: 'label', target: 'backend', ok: true, message: null },
+            { action: 'assignee', target: 'ana', ok: true, message: null },
+        ]);
+    });
+
+    it('reports one refused action and keeps applying the next ones', async () => {
+        const addLabels = vi.fn().mockRejectedValueOnce(Object.assign(new Error('Label does not exist'), { status: 422 })).mockResolvedValue({ data: [] });
+        const addAssignees = vi.fn().mockResolvedValue({ data: {} });
+        const service = setupRest({ issues: { addLabels, addAssignees } });
+
+        const results = await service.applyIssueTriage(undefined, 'acme/app', 7, { labels: ['unknown', 'bug'], assignee: 'ana' });
+
+        expect(results).toEqual([
+            { action: 'label', target: 'unknown', ok: false, message: 'Label does not exist' },
+            { action: 'label', target: 'bug', ok: true, message: null },
+            { action: 'assignee', target: 'ana', ok: true, message: null },
+        ]);
+        expect(addAssignees).toHaveBeenCalled();
+    });
+});
+
+function setupGraphql(graphql: ReturnType<typeof vi.fn>, installations: Array<{ installationId: number; accountType: string }> = [{ installationId: 7, accountType: 'Organization' }]) {
+    const github = { installationClient: vi.fn().mockResolvedValue({ rest: {}, graphql }), listInstallations: vi.fn().mockResolvedValue(installations) };
+    const repositories = { findByFullName: vi.fn().mockResolvedValue({ fullName: 'acme/app', installationId: 7 }) };
+    return new GithubOperationsService(github as never, repositories as never);
+}
+
+describe('GithubOperationsService.listProjectFields', () => {
+    it('reads the owner board with its single-select fields and options', async () => {
+        const graphql = vi.fn().mockResolvedValue({
+            owner: {
+                projectsV2: {
+                    nodes: [
+                        {
+                            id: 'P_1',
+                            title: 'Roadmap',
+                            url: 'https://github.com/orgs/acme/projects/1',
+                            fields: {
+                                nodes: [
+                                    { __typename: 'ProjectV2SingleSelectField', id: 'F_status', name: 'Status', options: [{ id: 'O_todo', name: 'Todo' }, { id: 'O_done', name: 'Done' }] },
+                                    { __typename: 'ProjectV2Field', id: undefined, name: 'Notes' },
+                                ],
+                            },
+                        },
+                    ],
+                },
+            },
+        });
+        const service = setupGraphql(graphql);
+
+        const result = await service.listProjectFields(undefined, 'acme/app');
+
+        const [query, variables] = graphql.mock.calls[0]!;
+        expect(query).toContain('projectsV2(first: 20)');
+        expect(query).toContain('organization(login: $login)');
+        expect(variables).toEqual({ login: 'acme' });
+        expect(result).toEqual({
+            projects: [
+                {
+                    id: 'P_1',
+                    title: 'Roadmap',
+                    url: 'https://github.com/orgs/acme/projects/1',
+                    owner: 'acme',
+                    fields: [{ id: 'F_status', name: 'Status', options: [{ id: 'O_todo', name: 'Todo' }, { id: 'O_done', name: 'Done' }] }],
+                },
+            ],
+            notes: [],
+        });
+    });
+
+    it('reports the missing Projects permission instead of failing', async () => {
+        const graphql = vi.fn().mockRejectedValue(new Error('Resource not accessible by integration'));
+        const service = setupGraphql(graphql);
+
+        const result = await service.listProjectFields(undefined, 'acme/app');
+
+        expect(result.projects).toEqual([]);
+        expect(result.notes[0]).toContain('Projects permission');
+    });
+});
+
+describe('GithubOperationsService.moveProjectItem', () => {
+    it('resolves the item on the board and updates the single-select value', async () => {
+        const graphql = vi
+            .fn()
+            .mockResolvedValueOnce({ repository: { item: { projectItems: { nodes: [{ id: 'PVTI_1', project: { id: 'P_1' } }] } } } })
+            .mockResolvedValueOnce({ updateProjectV2ItemFieldValue: { projectV2Item: { id: 'PVTI_1' } } });
+        const service = setupGraphql(graphql);
+
+        await service.moveProjectItem(undefined, 'acme/app', { number: 7, kind: 'issue', projectId: 'P_1', fieldId: 'F_status', optionId: 'O_done' });
+
+        const [itemQuery, itemVariables] = graphql.mock.calls[0]!;
+        expect(itemQuery).toContain('issue(number: $number)');
+        expect(itemVariables).toEqual({ owner: 'acme', name: 'app', number: 7 });
+        const [mutation, mutationVariables] = graphql.mock.calls[1]!;
+        expect(mutation).toContain('updateProjectV2ItemFieldValue');
+        expect(mutation).toContain('singleSelectOptionId');
+        expect(mutationVariables).toEqual({ projectId: 'P_1', itemId: 'PVTI_1', fieldId: 'F_status', optionId: 'O_done' });
+    });
+
+    it('reads a pull request when the kind says so, and refuses an item that is not on the board', async () => {
+        const graphql = vi.fn().mockResolvedValue({ repository: { item: { projectItems: { nodes: [] } } } });
+        const service = setupGraphql(graphql);
+
+        await expect(service.moveProjectItem(undefined, 'acme/app', { number: 12, kind: 'pull_request', projectId: 'P_1', fieldId: 'F_status', optionId: 'O_done' })).rejects.toThrow(/not on that project board/);
+        expect(graphql.mock.calls[0]![0]).toContain('pullRequest(number: $number)');
+        expect(graphql).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('GithubOperationsService.submitPullRequestReview', () => {
+    it('submits the chosen review with its body and returns the state and url', async () => {
+        const createReview = vi.fn().mockResolvedValue({ data: { state: 'CHANGES_REQUESTED', html_url: 'https://github.com/acme/app/pull/12#pullrequestreview-2' } });
+        const service = setupRest({ pulls: { createReview } });
+
+        const review = await service.submitPullRequestReview(undefined, 'acme/app', 12, { event: 'REQUEST_CHANGES', body: '  Please add a test  ' });
+
+        expect(createReview).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', pull_number: 12, event: 'REQUEST_CHANGES', body: 'Please add a test' });
+        expect(review).toEqual({ state: 'CHANGES_REQUESTED', url: 'https://github.com/acme/app/pull/12#pullrequestreview-2' });
+    });
+
+    it('omits the body on an approval and requires one for a change request', async () => {
+        const createReview = vi.fn().mockResolvedValue({ data: { state: 'APPROVED', html_url: null } });
+        const service = setupRest({ pulls: { createReview } });
+
+        await service.submitPullRequestReview(undefined, 'acme/app', 12, { event: 'APPROVE' });
+        expect(createReview).toHaveBeenCalledWith({ owner: 'acme', repo: 'app', pull_number: 12, event: 'APPROVE' });
+
+        await expect(service.submitPullRequestReview(undefined, 'acme/app', 12, { event: 'COMMENT', body: '   ' })).rejects.toThrow(/needs a comment body/);
+        expect(createReview).toHaveBeenCalledTimes(1);
     });
 });

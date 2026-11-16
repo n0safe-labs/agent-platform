@@ -5,7 +5,10 @@ import type {
     PlatformMilestone,
     PlatformOperations,
     PlatformOperationsOverview,
+    PlatformProjectBoard,
     PlatformPullRequestReview,
+    PlatformTriageItem,
+    PlatformTriageResult,
     PlatformWorkflowJob,
 } from '@agent-platform/plugin-sdk';
 import { GitHubAppService } from './github-app.service';
@@ -150,6 +153,186 @@ export class GithubOperationsService implements PlatformOperations {
         const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
         const response = await octokit.rest.issues.listMilestones({ owner, repo, state: 'all', sort: 'due_on', direction: 'asc', per_page: 100 });
         return response.data.map((milestone) => ({ number: milestone.number, title: milestone.title, state: milestone.state, dueOn: milestone.due_on ?? null }));
+    }
+
+    async createIssue(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: { title: string; body: string; labels?: string[]; assignee?: string; milestone?: number | null },
+    ): Promise<{ number: number; url: string }> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.issues.create({
+            owner,
+            repo,
+            title: input.title,
+            body: input.body,
+            ...(input.labels?.length ? { labels: input.labels } : {}),
+            ...(input.assignee ? { assignees: [input.assignee] } : {}),
+            ...(input.milestone ? { milestone: input.milestone } : {}),
+        });
+        return { number: response.data.number, url: response.data.html_url };
+    }
+
+    async listTriageItems(_ctx: unknown, repositoryFullName: string, limit = 30): Promise<PlatformTriageItem[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.issues.listForRepo({
+            owner,
+            repo,
+            state: 'open',
+            sort: 'created',
+            direction: 'asc',
+            per_page: Math.min(Math.max(1, limit), 100),
+        });
+        return response.data
+            .filter((issue) => !issue.pull_request)
+            .map((issue) => ({
+                number: issue.number,
+                title: issue.title,
+                url: issue.html_url,
+                author: issue.user?.login ?? null,
+                labels: (issue.labels ?? []).map((label) => (typeof label === 'string' ? label : (label.name ?? ''))).filter(Boolean),
+                assignees: (issue.assignees ?? []).map((user) => user.login),
+                createdAt: issue.created_at,
+                updatedAt: issue.updated_at,
+            }));
+    }
+
+    /** Applies each part of the triage on its own: one refused label never hides the assignee's outcome. */
+    async applyIssueTriage(
+        _ctx: unknown,
+        repositoryFullName: string,
+        number: number,
+        input: { labels: string[]; assignee?: string | null; priorityLabel?: string | null },
+    ): Promise<PlatformTriageResult[]> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const results: PlatformTriageResult[] = [];
+        const attempt = async (action: PlatformTriageResult['action'], target: string, call: () => Promise<unknown>) => {
+            try {
+                await call();
+                results.push({ action, target, ok: true, message: null });
+            } catch (error) {
+                results.push({ action, target, ok: false, message: messageOf(error) });
+            }
+        };
+        if (input.priorityLabel) {
+            const label = input.priorityLabel;
+            await attempt('priority', label, () => octokit.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [label] }));
+        }
+        for (const label of [...new Set(input.labels)]) {
+            if (label === input.priorityLabel) continue;
+            await attempt('label', label, () => octokit.rest.issues.addLabels({ owner, repo, issue_number: number, labels: [label] }));
+        }
+        if (input.assignee && input.assignee !== '') {
+            const login = input.assignee;
+            await attempt('assignee', login, () => octokit.rest.issues.addAssignees({ owner, repo, issue_number: number, assignees: [login] }));
+        }
+        return results;
+    }
+
+    /** Projects (v2) of the repository owner, reduced to the single-select fields a board UI can move items between. */
+    async listProjectFields(_ctx: unknown, repositoryFullName: string): Promise<{ projects: PlatformProjectBoard[]; notes: string[] }> {
+        const { octokit, repository } = await this.clientFor(repositoryFullName);
+        const [owner] = repository.fullName.split('/');
+        const installation = (await this.github.listInstallations()).find((entry) => entry.installationId === repository.installationId);
+        const ownerKind = installation?.accountType === 'Organization' ? 'organization' : 'user';
+        const notes: string[] = [];
+        try {
+            const data = await octokit.graphql<{
+                owner: {
+                    projectsV2: {
+                        nodes: Array<{
+                            id: string;
+                            title: string;
+                            url: string;
+                            fields: { nodes: Array<{ __typename?: string; id?: string; name?: string; options?: Array<{ id: string; name: string }> }> };
+                        }>;
+                    };
+                } | null;
+            }>(
+                `query($login: String!) {
+                    owner: ${ownerKind}(login: $login) {
+                        projectsV2(first: 20) {
+                            nodes {
+                                id title url
+                                fields(first: 20) {
+                                    nodes {
+                                        __typename
+                                        ... on ProjectV2SingleSelectField { id name options { id name } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }`,
+                { login: owner },
+            );
+            const projects = (data.owner?.projectsV2.nodes ?? []).map((project) => ({
+                id: project.id,
+                title: project.title,
+                url: project.url,
+                owner: owner ?? '',
+                fields: (project.fields.nodes ?? [])
+                    .filter((field): field is { id: string; name: string; options: Array<{ id: string; name: string }> } => Boolean(field.id && field.name && field.options))
+                    .map((field) => ({ id: field.id, name: field.name, options: field.options })),
+            }));
+            if (!projects.length) notes.push('No Projects (v2) board visible for this owner; the App needs the Projects permission.');
+            return { projects, notes };
+        } catch (error) {
+            notes.push(`Projects: ${messageOf(error)}. Reading boards needs the App's Projects permission.`);
+            return { projects: [], notes };
+        }
+    }
+
+    async moveProjectItem(
+        _ctx: unknown,
+        repositoryFullName: string,
+        input: { number: number; kind: 'issue' | 'pull_request'; projectId: string; fieldId: string; optionId: string },
+    ): Promise<void> {
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const node = input.kind === 'pull_request' ? 'pullRequest' : 'issue';
+        const data = await octokit.graphql<{
+            repository: {
+                item: { projectItems: { nodes: Array<{ id: string; project: { id: string } | null }> } } | null;
+            } | null;
+        }>(
+            `query($owner: String!, $name: String!, $number: Int!) {
+                repository(owner: $owner, name: $name) {
+                    item: ${node}(number: $number) {
+                        projectItems(first: 50) { nodes { id project { id } } }
+                    }
+                }
+            }`,
+            { owner, name: repo, number: input.number },
+        );
+        const item = (data.repository?.item?.projectItems.nodes ?? []).find((entry) => entry.project?.id === input.projectId);
+        if (!item) throw new Error(`#${input.number} is not on that project board; add it to the board first`);
+        await octokit.graphql(
+            `mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+                updateProjectV2ItemFieldValue(
+                    input: { projectId: $projectId, itemId: $itemId, fieldId: $fieldId, value: { singleSelectOptionId: $optionId } }
+                ) { projectV2Item { id } }
+            }`,
+            { projectId: input.projectId, itemId: item.id, fieldId: input.fieldId, optionId: input.optionId },
+        );
+    }
+
+    async submitPullRequestReview(
+        _ctx: unknown,
+        repositoryFullName: string,
+        number: number,
+        input: { event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT'; body?: string },
+    ): Promise<{ state: string | null; url: string | null }> {
+        const body = input.body?.trim() ?? '';
+        if (input.event !== 'APPROVE' && !body) throw new Error('GitHub needs a comment body for a comment or a change request');
+        const { octokit, owner, repo } = await this.clientFor(repositoryFullName);
+        const response = await octokit.rest.pulls.createReview({
+            owner,
+            repo,
+            pull_number: number,
+            event: input.event,
+            ...(body ? { body } : {}),
+        });
+        return { state: response.data.state ?? null, url: response.data.html_url ?? null };
     }
 
     /** GitHub numbers issues and pull requests together, so `kind` changes nothing on this host. */

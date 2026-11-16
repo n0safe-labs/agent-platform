@@ -283,6 +283,137 @@ export class CodeHostController {
         });
     }
 
+    @Implement(codeHostContract.createIssue)
+    createIssue() {
+        return implement(codeHostContract.createIssue).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.createIssue) throw new BadRequestException(`${plugin.manifest.name} cannot create issues from here`);
+            try {
+                const created = await plugin.operations.createIssue(ctx, input.repositoryFullName, {
+                    title: input.title,
+                    body: input.body,
+                    labels: input.labels,
+                    ...(input.assignee ? { assignee: input.assignee } : {}),
+                    ...(input.milestone ? { milestone: input.milestone } : {}),
+                });
+                return { ok: true, message: null, number: created.number, url: created.url };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), number: null, url: null };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.triageWorkItems)
+    triageWorkItems() {
+        return implement(codeHostContract.triageWorkItems).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listTriageItems) return null;
+            return { items: await plugin.operations.listTriageItems(ctx, input.repositoryFullName, input.limit) };
+        });
+    }
+
+    @Implement(codeHostContract.startIssueTriage)
+    startIssueTriage() {
+        return implement(codeHostContract.startIssueTriage).handler(async ({ input }) => {
+            const platformId = input.platform ?? (await this.registry.defaultPlatformId());
+            const title = input.title?.trim() || `issue #${input.number}`;
+            const { job, created } = await this.jobs.createJob({
+                repositoryFullName: input.repositoryFullName,
+                sourcePlugin: platformId,
+                codePlugin: platformId,
+                issueNumber: input.number,
+                issueTitle: title,
+                issueUrl: input.url ?? null,
+                prompt: [
+                    `Triage issue #${input.number} "${title}" in ${input.repositoryFullName}${input.url ? ` (${input.url})` : ''}.`,
+                    'Read the issue, its comments and the repository\'s labels and assignable people, then decide how it should be handled.',
+                    'Answer with exactly one block in this shape, and nothing else in it:',
+                    '<triage>',
+                    'priority: P0 | P1 | P2 | P3',
+                    'labels: comma, separated, labels',
+                    'assignee: one GitHub login, or none',
+                    'rationale: one or two sentences',
+                    '</triage>',
+                    'Do not modify the repository.',
+                ].join('\n'),
+                trigger: 'manual',
+                triggerActor: actorLabel(),
+                role: 'issue_triage',
+                targetType: 'issue',
+                idempotencyKey: `triage:${platformId}:${input.repositoryFullName}:${input.number}:${Date.now()}`,
+            });
+            return { jobId: job.id, created };
+        });
+    }
+
+    @Implement(codeHostContract.applyIssueTriage)
+    applyIssueTriage() {
+        return implement(codeHostContract.applyIssueTriage).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.applyIssueTriage) throw new BadRequestException(`${plugin.manifest.name} cannot apply a triage from here`);
+            try {
+                const results = await plugin.operations.applyIssueTriage(ctx, input.repositoryFullName, input.number, {
+                    labels: input.labels,
+                    assignee: input.assignee ?? null,
+                    priorityLabel: input.priorityLabel ?? null,
+                });
+                return { results };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                throw new BadRequestException(error instanceof Error ? error.message : String(error));
+            }
+        });
+    }
+
+    @Implement(codeHostContract.projectFields)
+    projectFields() {
+        return implement(codeHostContract.projectFields).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.listProjectFields) return null;
+            return await plugin.operations.listProjectFields(ctx, input.repositoryFullName);
+        });
+    }
+
+    @Implement(codeHostContract.moveProjectItem)
+    moveProjectItem() {
+        return implement(codeHostContract.moveProjectItem).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.moveProjectItem) throw new BadRequestException(`${plugin.manifest.name} cannot move items on a project board from here`);
+            try {
+                await plugin.operations.moveProjectItem(ctx, input.repositoryFullName, {
+                    number: input.number,
+                    kind: input.kind,
+                    projectId: input.projectId,
+                    fieldId: input.fieldId,
+                    optionId: input.optionId,
+                });
+                return { ok: true, message: null };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error) };
+            }
+        });
+    }
+
+    @Implement(codeHostContract.submitPullRequestReview)
+    submitPullRequestReview() {
+        return implement(codeHostContract.submitPullRequestReview).handler(async ({ input }) => {
+            const { plugin, ctx } = await this.platform(input.platform);
+            if (!plugin.operations?.submitPullRequestReview) throw new BadRequestException(`${plugin.manifest.name} cannot submit pull request reviews from here`);
+            try {
+                const review = await plugin.operations.submitPullRequestReview(ctx, input.repositoryFullName, input.number, {
+                    event: input.event === 'approve' ? 'APPROVE' : input.event === 'request_changes' ? 'REQUEST_CHANGES' : 'COMMENT',
+                    ...(input.body?.trim() ? { body: input.body.trim() } : {}),
+                });
+                return { ok: true, message: null, state: review.state, url: review.url };
+            } catch (error) {
+                if (error instanceof BadRequestException) throw error;
+                return { ok: false, message: error instanceof Error ? error.message : String(error), state: null, url: null };
+            }
+        });
+    }
+
     @Implement(codeHostContract.investigateRun)
     investigateRun() {
         return implement(codeHostContract.investigateRun).handler(async ({ input }) => {

@@ -13,6 +13,8 @@ import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { orpc } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
 import type { HostStatus } from './types';
+import { GithubProjects } from './github-projects';
+import { GithubTriageWork } from './github-work';
 
 /** Jobs and steps of one run: loaded lazily, only once the row is expanded. */
 function RunJobs({ repository, runId }: { repository: string; runId: number }) {
@@ -76,6 +78,11 @@ export function GithubOperations({ status }: { status: HostStatus }) {
     const [mergeMethod, setMergeMethod] = useState<'merge' | 'squash' | 'rebase'>('merge');
     const [mergeTitle, setMergeTitle] = useState('');
     const [mergeMessage, setMergeMessage] = useState('');
+    const [reviewOpen, setReviewOpen] = useState(false);
+    const [reviewNumber, setReviewNumber] = useState('');
+    const [reviewEvent, setReviewEvent] = useState<'approve' | 'request_changes' | 'comment'>('comment');
+    const [reviewBody, setReviewBody] = useState('');
+    const [reviewResult, setReviewResult] = useState<{ state: string | null; url: string | null } | null>(null);
     const [cancelTarget, setCancelTarget] = useState<{ id: number; name: string } | null>(null);
     const queryClient = useQueryClient();
     const navigate = useNavigate();
@@ -236,8 +243,7 @@ export function GithubOperations({ status }: { status: HostStatus }) {
             onError: (error) => toast.error(error.message),
         }),
     );
-    const stateAction = useMutation(
-        orpc.codeHost.setItemState.mutationOptions({
+    const stateAction = useMutation(        orpc.codeHost.setItemState.mutationOptions({
             onSuccess: (result) => {
                 if (!result.ok) toast.error(result.message ?? 'GitHub refused the change');
                 else {
@@ -263,6 +269,21 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                 if (!result.ok) toast.error(result.message ?? 'GitHub refused the milestone change');
                 else toast.success('Milestone updated');
                 void queryClient.invalidateQueries({ queryKey: orpc.codeHost.milestones.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository } }) });
+            },
+            onError: (error) => toast.error(error.message),
+        }),
+    );
+    const submitReview = useMutation(
+        orpc.codeHost.submitPullRequestReview.mutationOptions({
+            onSuccess: (result) => {
+                if (!result.ok) toast.error(result.message ?? 'GitHub refused the review');
+                else {
+                    toast.success('Review submitted');
+                    setReviewResult({ state: result.state, url: result.url });
+                    setReviewOpen(false);
+                    setReviewBody('');
+                }
+                void queryClient.invalidateQueries({ queryKey: orpc.codeHost.pullRequestReviews.queryKey({ input: { platform: isGithub ? 'github' : status.plugin.id, repositoryFullName: repository, limit: 5 } }) });
             },
             onError: (error) => toast.error(error.message),
         }),
@@ -414,7 +435,10 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                             ) : <p className="text-sm text-muted-foreground">No check run on {checks.data.ref}.</p>}
                         </section>
                         <section className="grid gap-2">
-                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitPullRequestIcon className="size-3.5" />Pull-request reviews</h3>
+                            <div className="flex items-center justify-between gap-2">
+                                <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitPullRequestIcon className="size-3.5" />Pull-request reviews</h3>
+                                <Button size="xs" variant="outline" onClick={() => { setReviewResult(null); setReviewOpen(true); }}>Write a review…</Button>
+                            </div>
                             {reviews.isLoading ? <Skeleton className="h-12" /> : reviews.isError ? (
                                 <Notice tone="warn" title="Could not read the reviews">{reviews.error.message}</Notice>
                             ) : !reviews.data ? (
@@ -433,6 +457,12 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                                     ))}
                                 </ul>
                             ) : <p className="text-sm text-muted-foreground">No review on a recent pull request.</p>}
+                            {reviewResult ? (
+                                <Notice tone="ok" title={`Review submitted: ${reviewResult.state?.toLowerCase().replace('_', ' ') ?? 'saved'}`}>
+                                    {reviewResult.url ? <a href={reviewResult.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">Open the review on GitHub</a> : 'GitHub accepted the review.'}
+                                </Notice>
+                            ) : null}
+                            <p className="text-xs text-muted-foreground">Approving or requesting changes needs the App&apos;s pull-requests-write permission, and the bot cannot approve its own pull request.</p>
                         </section>
                         <section className="grid gap-2 lg:col-span-2">
                             <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><TagIcon className="size-3.5" />Labels</h3>
@@ -493,6 +523,8 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                             {milestones.isError ? <Notice tone="warn" title="Could not list the milestones">{milestones.error.message}</Notice> : null}
                             <p className="text-xs text-muted-foreground">Assigning, closing and setting a milestone need the App&apos;s issues-write permission; merging needs pull-requests-write. A refusal from GitHub (conflicts, failing checks) is reported.</p>
                         </section>
+                        <GithubProjects repository={repository} />
+                        <GithubTriageWork repository={repository} />
                         <section className="grid gap-2 lg:col-span-2">
                             <div className="flex items-center justify-between gap-2">
                                 <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><MessageSquareIcon className="size-3.5" />Discussions</h3>
@@ -599,6 +631,36 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                     <DialogFooter>
                         <Button variant="ghost" onClick={() => setMergeOpen(false)}>Cancel</Button>
                         <LoadingButton loading={mergeAction.isPending} disabled={!itemReady} onClick={() => mergeAction.mutate({ platform: 'github', repositoryFullName: repository, number: issueNumberValue, method: mergeMethod, ...(mergeTitle.trim() ? { title: mergeTitle.trim() } : {}), ...(mergeMessage.trim() ? { message: mergeMessage.trim() } : {}) })}>Merge</LoadingButton>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={reviewOpen} onOpenChange={setReviewOpen}>
+                <DialogContent className="sm:max-w-lg">
+                    <DialogHeader>
+                        <DialogTitle>Review a pull request</DialogTitle>
+                        <DialogDescription>The review is submitted as the bot; GitHub refuses it when the bot cannot review that pull request.</DialogDescription>
+                    </DialogHeader>
+                    <div className="grid gap-4">
+                        <Field label="Pull request number" htmlFor="review-number"><Input id="review-number" className="w-32" inputMode="numeric" value={reviewNumber} onChange={(event) => setReviewNumber(event.target.value)} placeholder="42" /></Field>
+                        <Field label="Decision" htmlFor="review-event">
+                            <select id="review-event" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={reviewEvent} onChange={(event) => setReviewEvent(event.target.value as 'approve' | 'request_changes' | 'comment')}>
+                                <option value="comment">Comment</option>
+                                <option value="approve">Approve</option>
+                                <option value="request_changes">Request changes</option>
+                            </select>
+                        </Field>
+                        <Field label="Body" htmlFor="review-body" hint="A comment or a change request needs a body; an approval can leave it empty."><Textarea id="review-body" rows={6} value={reviewBody} onChange={(event) => setReviewBody(event.target.value)} /></Field>
+                        {submitReview.data && !submitReview.data.ok ? <Notice tone="err" title="GitHub refused the review">{submitReview.data.message}</Notice> : null}
+                    </div>
+                    <DialogFooter>
+                        <Button variant="ghost" onClick={() => setReviewOpen(false)}>Cancel</Button>
+                        <LoadingButton
+                            loading={submitReview.isPending}
+                            disabled={!Number.isInteger(Number(reviewNumber)) || Number(reviewNumber) <= 0 || (reviewEvent !== 'approve' && !reviewBody.trim())}
+                            onClick={() => submitReview.mutate({ platform: 'github', repositoryFullName: repository, number: Number(reviewNumber), event: reviewEvent, ...(reviewBody.trim() ? { body: reviewBody.trim() } : {}) })}
+                        >
+                            Submit review
+                        </LoadingButton>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>

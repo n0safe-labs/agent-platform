@@ -238,6 +238,103 @@ export const codeHostContract = oc.tag('Code host').prefix('/code-host').router(
         .route({ method: 'GET', path: '/operations/milestones', summary: 'Milestones of one repository' })
         .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
         .output(z.object({ milestones: z.array(z.object({ number: z.number(), title: z.string(), state: z.string(), dueOn: z.string().nullable() })) }).nullable()),
+    createIssue: oc
+        .route({ method: 'POST', path: '/issues/create', summary: 'Open an issue with its labels, assignee and milestone' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                title: z.string().trim().min(1).max(300),
+                body: z.string().max(20_000).default(''),
+                labels: z.array(z.string().trim().min(1).max(200)).max(20).default([]),
+                assignee: z.string().trim().min(1).max(100).optional(),
+                milestone: z.number().int().positive().nullable().optional(),
+            }),
+        )
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable(), number: z.number().nullable(), url: z.string().nullable() })),
+    triageWorkItems: oc
+        .route({ method: 'GET', path: '/work-items/triage', summary: 'Open issues with labels, assignees and age, for triage' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), limit: z.coerce.number().int().min(1).max(100).default(30) }))
+        .output(
+            z
+                .object({
+                    items: z.array(
+                        z.object({
+                            number: z.number(),
+                            title: z.string(),
+                            url: z.string(),
+                            author: z.string().nullable(),
+                            labels: z.array(z.string()),
+                            assignees: z.array(z.string()),
+                            createdAt: z.string(),
+                            updatedAt: z.string(),
+                        }),
+                    ),
+                })
+                .nullable(),
+        ),
+    startIssueTriage: oc
+        .route({ method: 'POST', path: '/issues/triage', summary: 'Start an issue_triage job for one issue' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300), number: z.number().int().positive(), title: z.string().max(300).optional(), url: z.string().url().optional() }))
+        .output(z.object({ jobId: z.string(), created: z.boolean() })),
+    applyIssueTriage: oc
+        .route({ method: 'POST', path: '/issues/triage/apply', summary: 'Apply triage: labels, assignee and a priority label (each action reports its own result)' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                number: z.number().int().positive(),
+                labels: z.array(z.string().trim().min(1).max(200)).max(20).default([]),
+                assignee: z.string().trim().min(1).max(100).nullable().optional(),
+                priorityLabel: z.string().trim().min(1).max(200).nullable().optional(),
+            }),
+        )
+        .output(
+            z.object({
+                results: z.array(z.object({ action: z.enum(['priority', 'label', 'assignee']), target: z.string(), ok: z.boolean(), message: z.string().nullable() })),
+            }),
+        ),
+    projectFields: oc
+        .route({ method: 'GET', path: '/projects/fields', summary: 'Projects (v2) of a repository owner with their single-select fields and options' })
+        .input(platformInput.extend({ repositoryFullName: z.string().min(3).max(300) }))
+        .output(
+            z
+                .object({
+                    projects: z.array(
+                        z.object({
+                            id: z.string(),
+                            title: z.string(),
+                            url: z.string(),
+                            owner: z.string(),
+                            fields: z.array(z.object({ id: z.string(), name: z.string(), options: z.array(z.object({ id: z.string(), name: z.string() })) })),
+                        }),
+                    ),
+                    notes: z.array(z.string()),
+                })
+                .nullable(),
+        ),
+    moveProjectItem: oc
+        .route({ method: 'POST', path: '/projects/move', summary: 'Move an issue or pull request to another option of a single-select field' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                number: z.number().int().positive(),
+                kind: itemKindSchema,
+                projectId: z.string().trim().min(1).max(200),
+                fieldId: z.string().trim().min(1).max(200),
+                optionId: z.string().trim().min(1).max(200),
+            }),
+        )
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable() })),
+    submitPullRequestReview: oc
+        .route({ method: 'POST', path: '/operations/pull-request/review', summary: 'Approve, request changes on or comment on a pull request' })
+        .input(
+            platformInput.extend({
+                repositoryFullName: z.string().min(3).max(300),
+                number: z.number().int().positive(),
+                event: z.enum(['approve', 'request_changes', 'comment']),
+                body: z.string().max(10_000).optional(),
+            }),
+        )
+        .output(z.object({ ok: z.boolean(), message: z.string().nullable(), state: z.string().nullable(), url: z.string().nullable() })),
     setItemMilestone: oc
         .route({ method: 'POST', path: '/operations/milestone', summary: 'Set or clear the milestone of an issue or pull request' })
         .input(itemInput.extend({ milestone: z.number().int().positive().nullable() }))

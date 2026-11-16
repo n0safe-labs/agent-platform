@@ -470,6 +470,43 @@ export interface PlatformMilestone {
     dueOn: string | null;
 }
 
+/** An open issue as the triage panel shows it: what it carries, who owns it and how old it is. */
+export interface PlatformTriageItem {
+    number: number;
+    title: string;
+    url: string;
+    author: string | null;
+    labels: string[];
+    assignees: string[];
+    /** When the issue was opened (the panel turns it into an age). */
+    createdAt: string;
+    updatedAt: string;
+}
+
+/** One single-select field of a Projects (v2) board, with the options an item can be moved between. */
+export interface PlatformProjectField {
+    id: string;
+    name: string;
+    options: Array<{ id: string; name: string }>;
+}
+
+/** A Projects (v2) board of the repository owner, reduced to what the board UI shows. */
+export interface PlatformProjectBoard {
+    id: string;
+    title: string;
+    url: string;
+    owner: string;
+    fields: PlatformProjectField[];
+}
+
+/** Outcome of one action of an applied triage (a label, the assignee, the priority). */
+export interface PlatformTriageResult {
+    action: 'priority' | 'label' | 'assignee';
+    target: string;
+    ok: boolean;
+    message: string | null;
+}
+
 export interface PlatformDiscussion {
     number: number;
     title: string;
@@ -523,6 +560,36 @@ export interface PlatformOperations {
     dismissCodeScanningAlert?(ctx: PluginContext, repositoryFullName: string, alertNumber: number, reason: string): Promise<void>;
     /** Resolve one secret-scanning alert with the platform's accepted resolution. */
     resolveSecretScanningAlert?(ctx: PluginContext, repositoryFullName: string, alertNumber: number, resolution: string): Promise<void>;
+    /** Open an issue with its labels, assignee and milestone in one call. */
+    createIssue?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        input: { title: string; body: string; labels?: string[]; assignee?: string; milestone?: number | null },
+    ): Promise<{ number: number; url: string }>;
+    /** Open issues with their labels, assignees and age, for the triage panel. */
+    listTriageItems?(ctx: PluginContext, repositoryFullName: string, limit?: number): Promise<PlatformTriageItem[]>;
+    /** Apply a triage decision: a priority label, more labels and one assignee. Each action reports its own outcome. */
+    applyIssueTriage?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        number: number,
+        input: { labels: string[]; assignee?: string | null; priorityLabel?: string | null },
+    ): Promise<PlatformTriageResult[]>;
+    /** Projects (v2) of the repository owner with their single-select fields and options. Notes say what permission was missing. */
+    listProjectFields?(ctx: PluginContext, repositoryFullName: string): Promise<{ projects: PlatformProjectBoard[]; notes: string[] }>;
+    /** Move an issue or pull request to another option of a single-select field on a Projects (v2) board. */
+    moveProjectItem?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        input: { number: number; kind: TargetType; projectId: string; fieldId: string; optionId: string },
+    ): Promise<void>;
+    /** Submit one review on a pull request (approve, request changes or comment). */
+    submitPullRequestReview?(
+        ctx: PluginContext,
+        repositoryFullName: string,
+        number: number,
+        input: { event: 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT'; body?: string },
+    ): Promise<{ state: string | null; url: string | null }>;
 }
 
 export interface PlatformPlugin {
