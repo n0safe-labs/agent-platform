@@ -1,12 +1,12 @@
 /**
- * The dashboard's information architecture: sidebar sections and the tab bars that group related pages.
- * Pure data and matching, so the grouping can be tested without rendering anything. Icons are named here and
- * resolved by the layout.
+ * The dashboard's information architecture: four daily surfaces (Assistant, Jobs, Inbox, Delivery) and one Settings hub.
+ * Everything that used to stand alone (Studio, Labs, Projects, rules, People, Audit) is a tab inside Settings.
+ * Pure data and matching, so the grouping can be tested without rendering anything.
  */
 
 import { LAB_CONSOLE_PATHS } from '@/components/labs/consoles';
 
-export type IconName = 'chat' | 'jobs' | 'reviews' | 'activity' | 'knowledge' | 'environments' | 'inbox' | 'integrations' | 'projects' | 'studio' | 'rules' | 'labs' | 'settings' | 'people';
+export type IconName = 'chat' | 'jobs' | 'inbox' | 'delivery' | 'settings';
 
 export interface NavItem {
     id: string;
@@ -15,7 +15,7 @@ export interface NavItem {
     /** One line, shown as the tooltip. */
     description: string;
     icon: IconName;
-    /** Path prefixes that make this entry the current one ('/' matches only itself and /jobs). */
+    /** Path prefixes that make this entry the current one ('/' matches only itself). */
     match: string[];
 }
 export interface NavSection {
@@ -31,44 +31,35 @@ export interface NavContext {
 }
 
 const ASSISTANT: NavItem = { id: 'assistant', to: '/chat', label: 'Assistant', description: 'Ask the assistant about your projects, jobs and settings.', icon: 'chat', match: ['/chat'] };
-// Jobs owns the list, the board and the single-job pages: one entry, so a deep link lights it up too.
-const JOBS: NavItem = { id: 'jobs', to: '/', label: 'Jobs', description: 'Every agent run: list, board, live, waiting and finished.', icon: 'jobs', match: ['/', '/jobs', '/board'] };
-const REVIEWS: NavItem = { id: 'reviews', to: '/reviews', label: 'Reviews', description: 'Pull requests the agents reviewed, and what they found.', icon: 'reviews', match: ['/reviews'] };
-const AUDIT: NavItem = { id: 'audit', to: '/audit', label: 'Audit', description: 'Grants, tool calls, policy changes and approvals in one searchable ledger.', icon: 'rules', match: ['/audit'] };
-const DELIVERY: NavItem = { id: 'delivery', to: '/delivery', label: 'Delivery', description: 'Release gates, security fixes, previews, rollback rehearsals and multi-repo changesets.', icon: 'rules', match: ['/delivery'] };
-const ACTIVITY: NavItem = { id: 'activity', to: '/orchestrator', label: 'Activity', description: 'What the orchestrator is doing right now: workers, queue and health.', icon: 'activity', match: ['/orchestrator'] };
-const KNOWLEDGE: NavItem = { id: 'knowledge', to: '/knowledge', label: 'Knowledge', description: 'Pages, websites and wikis agents can search.', icon: 'knowledge', match: ['/knowledge'] };
-const ENVIRONMENTS: NavItem = { id: 'environments', to: '/environments', label: 'Environments', description: 'The places agents can run and test code.', icon: 'environments', match: ['/environments'] };
-const INBOX: NavItem = { id: 'inbox', to: '/approvals', label: 'Inbox', description: 'Everything waiting for a decision: repository access, agent requests and people asking to sign in.', icon: 'inbox', match: ['/approvals', '/requests'] };
-const MY_REQUESTS: NavItem = { id: 'requests', to: '/requests', label: 'Requests', description: 'What agents asked for beyond what they were given, and the answers.', icon: 'inbox', match: ['/requests'] };
-const STUDIO: NavItem = { id: 'studio', to: '/playbooks', label: 'Studio', description: 'Harnesses, workflows, skills, prompts, templates and the runbooks built on them.', icon: 'studio', match: ['/playbooks', '/runbooks'] };
-const PROJECTS: NavItem = { id: 'projects', to: '/repositories', label: 'Projects', description: 'The repositories and boards agents work on, and their policies.', icon: 'projects', match: ['/repositories'] };
-const RULES: NavItem = { id: 'rules', to: '/links', label: 'Project rules', description: 'Links between platforms, scoped settings and AI routing.', icon: 'rules', match: ['/links', '/scopes', '/routing'] };
-// Labs owns only the operational consoles; pages that moved into Jobs, Delivery or Studio keep their routes.
-const LABS: NavItem = { id: 'labs', to: '/labs', label: 'Labs', description: 'Operational consoles: capacity, governance, safety, quality, tools and workflow runs.', icon: 'labs', match: ['/labs', ...LAB_CONSOLE_PATHS] };
-const SETTINGS: NavItem = { id: 'settings', to: '/settings', label: 'Settings', description: 'Platform behaviour: web access, approvals, assistant, limits. Each shows where its value comes from.', icon: 'settings', match: ['/settings'] };
-const PEOPLE: NavItem = { id: 'people', to: '/access', label: 'People', description: 'Who can sign in, their roles and API tokens.', icon: 'people', match: ['/access'] };
+// Jobs owns the list, the board, the single-job pages and reviews: one entry, so a deep link lights it up too.
+const JOBS: NavItem = { id: 'jobs', to: '/', label: 'Jobs', description: 'Every agent run: list, board, live, waiting, finished and the reviews they produced.', icon: 'jobs', match: ['/', '/jobs', '/board', '/reviews'] };
+const DELIVERY: NavItem = { id: 'delivery', to: '/delivery', label: 'Delivery', description: 'Release gates, security fixes, previews, rollback rehearsals and multi-repo changesets.', icon: 'delivery', match: ['/delivery'] };
+const inbox = (isAdmin: boolean): NavItem => ({
+    id: 'inbox',
+    to: isAdmin ? '/approvals' : '/requests',
+    label: 'Inbox',
+    description: 'Everything waiting for a decision: repository access, agent requests, notifications and people asking to sign in.',
+    icon: 'inbox',
+    match: ['/approvals', '/requests', '/notifications'],
+});
+
+// Every settings page (and the Labs consoles) lives under the one Settings entry.
+const SETTINGS_PATHS = ['/settings', '/plugins', '/bot', '/mcp', '/extensions', '/playbooks', '/runbooks', '/repositories', '/links', '/scopes', '/routing', '/labs', ...LAB_CONSOLE_PATHS, '/access', '/audit'];
+const SETTINGS: NavItem = { id: 'settings', to: '/settings', label: 'Settings', description: 'Integrations, Studio, projects, rules, Labs consoles, platform settings, people and audit.', icon: 'settings', match: SETTINGS_PATHS };
+
 const integrations = (isAdmin: boolean): NavItem => ({
     id: 'integrations',
     to: isAdmin ? '/plugins' : '/bot',
     label: 'Integrations',
     description: 'What is connected: code hosts, AI providers, notifications, knowledge, extensions and MCP servers.',
-    icon: 'integrations',
+    icon: 'settings',
     match: ['/plugins', '/bot', '/mcp', '/extensions'],
 });
 
-/** The sidebar for this person, in reading order: daily work first, setup and administration last. */
+/** The sidebar for this person: the four daily surfaces, then one hub for everything configurable. */
 export function navSections({ isAdmin, setup }: NavContext): NavSection[] {
     if (setup) return [{ title: 'Setup', items: [integrations(false)] }];
-    const sections: NavSection[] = [
-        { title: null, items: [ASSISTANT, JOBS] },
-        { title: 'Work', items: [REVIEWS, DELIVERY, ACTIVITY] },
-        { title: 'Context', items: [KNOWLEDGE, ENVIRONMENTS] },
-        { title: 'Inbox', items: [isAdmin ? INBOX : MY_REQUESTS] },
-        { title: 'Setup', items: [integrations(isAdmin), STUDIO, PROJECTS, RULES, LABS, SETTINGS] },
-    ];
-    if (isAdmin) sections.push({ title: 'Admin', items: [AUDIT, PEOPLE] });
-    return sections;
+    return [{ title: null, items: [ASSISTANT, JOBS, inbox(isAdmin), DELIVERY, SETTINGS] }];
 }
 
 /** Whether a sidebar entry is the current page. */
@@ -85,9 +76,11 @@ export interface TabDef {
     /** Names a pending-count the layout knows (for the badge). */
     badge?: 'approvals' | 'requests' | 'people';
     adminOnly?: boolean;
+    /** Paths this tab owns when they differ from `to`; defaults to `[to]`. */
+    match?: string[];
 }
 export interface TabGroup {
-    id: 'inbox' | 'integrations' | 'rules';
+    id: 'jobs' | 'inbox' | 'integrations' | 'rules';
     title: string;
     tabs: TabDef[];
 }
@@ -95,13 +88,26 @@ export interface TabGroup {
 export const INTEGRATION_KINDS = ['connections', 'ai', 'notifications', 'knowledge', 'extensions'] as const;
 export type IntegrationKind = (typeof INTEGRATION_KINDS)[number];
 
+const owns = (tab: Pick<TabDef, 'to' | 'match'>, pathname: string): boolean =>
+    (tab.match ?? [tab.to]).some((prefix) => (prefix === '/' ? pathname === '/' : pathname === prefix || pathname.startsWith(`${prefix}/`)));
+
 const GROUPS: TabGroup[] = [
+    {
+        id: 'jobs',
+        title: 'Jobs',
+        tabs: [
+            { id: 'jobs', label: 'Jobs', to: '/', match: ['/', '/jobs'], description: 'Every agent run, live or finished.' },
+            { id: 'board', label: 'Board', to: '/board', description: 'Runs by column: queued, running, waiting and done.' },
+            { id: 'reviews', label: 'Reviews', to: '/reviews', description: 'Pull requests the agents reviewed, and what they found.' },
+        ],
+    },
     {
         id: 'inbox',
         title: 'Inbox',
         tabs: [
             { id: 'approvals', label: 'Repository access', to: '/approvals', description: 'Repositories an agent asked to use.', badge: 'approvals', adminOnly: true },
             { id: 'requests', label: 'Agent requests', to: '/requests', description: 'Web access, budget, credentials and approvals agents asked for.', badge: 'requests' },
+            { id: 'notifications', label: 'Notifications', to: '/notifications', description: 'What happened while you were away: mentions, failures and signs of progress.' },
             { id: 'access', label: 'People', to: '/access', description: 'People asking to sign in, and who is allowed.', badge: 'people', adminOnly: true },
         ],
     },
@@ -130,7 +136,7 @@ const GROUPS: TabGroup[] = [
 ];
 
 export interface ResolvedTabs {
-    group: TabGroup['id'];
+    group: TabGroup['id'] | 'settings';
     title: string;
     tabs: TabDef[];
     activeId: string | null;
@@ -141,18 +147,36 @@ const kindOf = (search: string): string | null => new URLSearchParams(search).ge
 /** The tab bar for a page (the tabs this person may see, and the current one), or null when the page stands alone. */
 export function tabsFor(pathname: string, search: string, isAdmin: boolean): ResolvedTabs | null {
     for (const group of GROUPS) {
-        const owns = group.tabs.some((tab) => pathname === tab.to || pathname.startsWith(`${tab.to}/`));
-        if (!owns) continue;
+        if (!group.tabs.some((tab) => owns(tab, pathname))) continue;
         const tabs = group.tabs.filter((tab) => isAdmin || !tab.adminOnly);
+        // A page this person cannot see (or a member's deep link to an admin queue) gets no tab bar at all.
+        if (!tabs.some((tab) => owns(tab, pathname))) return null;
         if (tabs.length < 2) return null;
         let activeId: string | null;
         if (pathname.startsWith('/plugins')) {
             const kind = kindOf(search);
             activeId = kind === 'connections' ? 'connections' : kind === 'extensions' ? 'extensions' : (tabs.find((tab) => tab.search?.kind === kind && kind)?.id ?? 'overview');
         } else {
-            activeId = tabs.find((tab) => !tab.search && (pathname === tab.to || pathname.startsWith(`${tab.to}/`)))?.id ?? null;
+            activeId = tabs.find((tab) => owns(tab, pathname))?.id ?? null;
         }
         return { group: group.id, title: group.title, tabs, activeId };
     }
     return null;
+}
+
+/** The Settings hub tabs: one per group, each a real route. Rendered above the page's own tabs. */
+export function settingsTabs(pathname: string, isAdmin: boolean): ResolvedTabs | null {
+    const all: TabDef[] = [
+        { id: 'integrations', label: 'Integrations', to: isAdmin ? '/plugins' : '/bot', match: ['/plugins', '/bot', '/mcp', '/extensions'], description: 'Code hosts, AI providers, notifications, knowledge, extensions and MCP servers.' },
+        { id: 'studio', label: 'Studio', to: '/playbooks', match: ['/playbooks', '/runbooks'], description: 'Harnesses, workflows, skills, prompts, templates, playbooks and runbooks.' },
+        { id: 'projects', label: 'Projects', to: '/repositories', description: 'The repositories and boards agents work on, and their policies.' },
+        { id: 'rules', label: 'Project rules', to: '/links', match: ['/links', '/scopes', '/routing'], description: 'Links between platforms, scoped settings and AI routing.' },
+        { id: 'labs', label: 'Labs', to: '/labs', match: ['/labs', ...LAB_CONSOLE_PATHS], description: 'Operational consoles: capacity, governance, safety, quality, tools and workflow runs.' },
+        { id: 'platform', label: 'Platform settings', to: '/settings', description: 'Platform behaviour: web access, approvals, assistant, limits. Each shows where its value comes from.' },
+        { id: 'people', label: 'People', to: '/access', description: 'Who can sign in, their roles and API tokens.', adminOnly: true },
+        { id: 'audit', label: 'Audit', to: '/audit', description: 'Grants, tool calls, policy changes and approvals in one searchable ledger.', adminOnly: true },
+    ];
+    const tabs = all.filter((tab) => isAdmin || !tab.adminOnly);
+    const activeId = tabs.find((tab) => owns(tab, pathname))?.id ?? null;
+    return activeId ? { group: 'settings', title: 'Settings', tabs, activeId } : null;
 }

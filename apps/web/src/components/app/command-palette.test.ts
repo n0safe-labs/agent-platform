@@ -32,4 +32,10 @@ describe('PALETTE_PAGES', () => {
     it('keeps the existing destinations', () => {
         expect(PALETTE_PAGES.filter((entry) => ['jobs', 'chat', 'settings'].includes(entry.id)).map((entry) => entry.to)).toEqual(['/', '/chat', '/settings']);
     });
+
+    it('sends the notifications entry to the notification centre and keeps the activity feed', () => {
+        expect(page('notifications')?.to).toBe('/notifications');
+        expect(page('notifications')?.keywords).toEqual(expect.arrayContaining(['unread', 'mentions']));
+        expect(page('activity-feed')?.to).toBe('/activity');
+    });
 });

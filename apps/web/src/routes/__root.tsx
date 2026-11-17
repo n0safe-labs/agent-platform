@@ -2,13 +2,13 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { HeadContent, Link, Navigate, Outlet, Scripts, createRootRoute, useLocation } from '@tanstack/react-router';
-import { BookOpenIcon, ClipboardCheckIcon, GlobeIcon, FolderGitIcon, PuzzleIcon, InboxIcon, LayersIcon, LayoutDashboardIcon, LogOutIcon, MessageSquareIcon, RadioTowerIcon, PlugIcon, SearchIcon, SlidersHorizontalIcon, SparklesIcon, FlaskConicalIcon, UsersIcon } from 'lucide-react';
+import { ClipboardCheckIcon, PuzzleIcon, InboxIcon, LayoutDashboardIcon, LogOutIcon, MessageSquareIcon, SearchIcon, SlidersHorizontalIcon, SparklesIcon } from 'lucide-react';
 import { BackgroundDock } from '@/components/app/background-dock';
 import { CommandPalette, openCommandPalette } from '@/components/app/command-palette';
 import { Notice, Spinner, UserAvatar } from '@/components/app/kit';
 import { JobWatcher } from '@/components/job/job-watcher';
 import { SectionTabs } from '@/components/app/section-tabs';
-import { isActive, navSections, tabsFor } from '@/lib/nav';
+import { isActive, navSections, settingsTabs, tabsFor } from '@/lib/nav';
 import type { IconName } from '@/lib/nav';
 import { AssistantPanel } from '@/components/assistant/panel';
 import { ThemeToggle } from '@/components/theme-toggle';
@@ -16,7 +16,7 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Label } from '@n0safe-labs/ui/components/shadcn/label';
-import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger } from '@n0safe-labs/ui/components/shadcn/sidebar';
+import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger, useSidebar } from '@n0safe-labs/ui/components/shadcn/sidebar';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Toaster } from '@/components/ui/sonner';
 import { TooltipProvider } from '@n0safe-labs/ui/components/shadcn/tooltip';
@@ -188,29 +188,22 @@ function LoginScreen({ loginUrl, needsSetup, providers }: { loginUrl: string; ne
 const NAV_ICONS: Record<IconName, ReactNode> = {
     chat: <MessageSquareIcon />,
     jobs: <LayoutDashboardIcon />,
-    reviews: <ClipboardCheckIcon />,
-    activity: <RadioTowerIcon />,
-    knowledge: <BookOpenIcon />,
-    environments: <GlobeIcon />,
     inbox: <InboxIcon />,
-    integrations: <PlugIcon />,
-    projects: <FolderGitIcon />,
-    studio: <LayersIcon />,
-    rules: <LayersIcon />,
-    labs: <FlaskConicalIcon />,
+    delivery: <ClipboardCheckIcon />,
     settings: <SlidersHorizontalIcon />,
-    people: <UsersIcon />,
 };
 
 /** One sidebar entry: the label stays short, the one-line description is the tooltip (also when the sidebar is collapsed). */
 function NavItem({ to, icon, children, badge, description, active }: { to: string; icon: ReactNode; children: ReactNode; badge?: number; description?: string; active?: boolean }) {
     const location = useLocation();
+    const { setOpenMobile } = useSidebar();
     const current = active ?? (to === '/' ? location.pathname === '/' || location.pathname.startsWith('/jobs') : location.pathname.startsWith(to));
     const label = typeof children === 'string' ? children : undefined;
     return (
         <SidebarMenuItem>
             <SidebarMenuButton asChild isActive={current} tooltip={label ? { children: description ? <span className="grid gap-0.5"><strong>{label}</strong><span className="max-w-56 text-xs opacity-80">{description}</span></span> : label } : undefined}>
-                <Link to={to} title={description}>
+                {/* The drawer must close on navigation, or a phone stays stuck behind the sidebar. */}
+                <Link to={to} title={description} onClick={() => setOpenMobile(false)}>
                     {icon}
                     <span>{children}</span>
                 </Link>
@@ -255,6 +248,8 @@ function AuthGate({ children }: { children: ReactNode }) {
 
     const inboxCount = (approvals.data?.requests.length ?? 0) + (requests.data ?? 0) + (people.data?.requests.length ?? 0) || undefined;
     const tabs = tabsFor(location.pathname, location.searchStr ?? '', isAdmin);
+    const hub = settingsTabs(location.pathname, isAdmin);
+    const counts = { approvals: approvals.data?.requests.length, requests: requests.data, people: people.data?.requests.length };
 
     if (!mounted || isLoading) {
         return (
@@ -375,7 +370,8 @@ function AuthGate({ children }: { children: ReactNode }) {
                         <Navigate to="/bot" />
                     ) : (
                         <>
-                            {tabs && !setupMode ? <SectionTabs resolved={tabs} counts={{ approvals: approvals.data?.requests.length, requests: requests.data, people: people.data?.requests.length }} /> : null}
+                            {hub && !setupMode ? <SectionTabs resolved={hub} counts={counts} /> : null}
+                            {tabs && !setupMode ? <SectionTabs resolved={tabs} counts={counts} /> : null}
                             {children}
                         </>
                     )}

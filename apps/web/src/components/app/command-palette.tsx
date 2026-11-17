@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocation, useNavigate, useRouter } from '@tanstack/react-router';
 import type { InferContractRouterOutputs } from '@orpc/contract';
@@ -10,6 +10,7 @@ import {
     CalendarClockIcon,
     FileTextIcon,
     FlaskConicalIcon,
+    FolderGit2Icon,
     HistoryIcon,
     InboxIcon,
     ListOrderedIcon,
@@ -23,6 +24,9 @@ import {
     SearchIcon,
     SparklesIcon,
     SunIcon,
+    TicketIcon,
+    UsersIcon,
+    WorkflowIcon,
     WrenchIcon,
 } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
@@ -41,7 +45,9 @@ import { canExplainFailure, canHandOff, failureExplanationPrompt } from '@/lib/j
 import { useAuth } from '@/lib/auth';
 import { relativeTime, stateMeta, TERMINAL_STATES } from '@/lib/format';
 import type { DigestPeriod } from '@/lib/digest';
-import { keyFromName } from '@/lib/studio';
+import { keyFromName, KIND_LABEL } from '@/lib/studio';
+import { rankPalette } from '@/lib/palette';
+import type { PaletteCandidate } from '@/lib/palette';
 import { useTheme } from '@/lib/theme';
 
 export const COMMAND_OPEN_EVENT = 'ap-command-open';
@@ -68,7 +74,8 @@ export const PALETTE_PAGES = [
     { id: 'job-compare', label: 'Compare jobs', to: '/job-compare', keywords: ['diff', 'side by side', 'two runs', 'comparison', 'changes', 'duration'] },
     { id: 'workflow-runs', label: 'Workflow runs', to: '/workflow-runs', keywords: ['workflows', 'executions', 'automation', 'steps', 'gates', 'child jobs'] },
     { id: 'project-notes', label: 'Project notes', to: '/knowledge', keywords: ['notes', 'documentation', 'wiki', 'pages', 'knowledge', 'hand-written'] },
-    { id: 'notifications', label: 'Activity: what needs attention', to: '/activity', keywords: ['notifications', 'failed', 'stuck', 'overdue', 'approvals'] },
+    { id: 'notifications', label: 'Notifications', to: '/notifications', keywords: ['notifications', 'inbox', 'unread', 'mentions', 'failed', 'approvals', 'overdue'] },
+    { id: 'activity-feed', label: 'Activity: what needs attention', to: '/activity', keywords: ['notifications', 'failed', 'stuck', 'overdue', 'approvals'] },
     { id: 'approvals', label: 'Inbox: approvals and requests', to: '/approvals', keywords: ['inbox', 'approve', 'decisions'] },
     { id: 'requests', label: 'Agent requests', to: '/requests', keywords: ['budget', 'web access', 'credentials'] },
     { id: 'access', label: 'People and sign-ins', to: '/access', keywords: ['people', 'users', 'tokens', 'members'] },
@@ -78,6 +85,11 @@ export const PALETTE_PAGES = [
 
 /** Paths owned by the pages above: the Labs group hides its duplicate entries for them. */
 const PALETTE_PATHS = new Set<string>(PALETTE_PAGES.map((entry) => entry.to));
+
+/** A real dashboard entity the palette can open; `to` is its route. */
+interface EntityHit extends PaletteCandidate {
+    to: string;
+}
 
 /** Labs consoles known to this build: the hub plus the installed catalogue entries. */
 type LabEntry = { id: string; label: string; to: string; installed: boolean };
@@ -134,6 +146,9 @@ export function CommandPalette() {
         retry: false,
     });
     const documents = useQuery({ ...orpc.documents.list.queryOptions({ input: {} }), enabled: open, retry: false });
+    const scopes = useQuery({ ...orpc.codeHost.scopes.queryOptions({ input: {} }), enabled: open && isMember, retry: false });
+    const playbooks = useQuery({ ...orpc.playbooks.list.queryOptions({ input: {} }), enabled: open && isMember, retry: false });
+    const users = useQuery({ ...orpc.auth.usersList.queryOptions({ input: {} }), enabled: open && isAdmin, retry: false });
 
     const repositories = useQuery({
         ...orpc.projects.listAccessRequests.queryOptions({ input: { status: 'all' } }),
@@ -249,6 +264,100 @@ export function CommandPalette() {
             .slice(0, 8);
     }, [documents.data, debounced]);
 
+    const projectHits = useMemo<EntityHit[]>(
+        () =>
+            (scopes.data?.scopes ?? []).map((scope) => ({
+                id: `project:${scope.platform}:${scope.id}`,
+                label: scope.label,
+                group: 'Projects',
+                hint: `${scope.platformName} · ${scope.id}`,
+                keywords: [scope.id, scope.platform, scope.platformName, 'project', 'repository', 'repo'],
+                to: '/repositories',
+            })),
+        [scopes.data],
+    );
+
+    const studioHits = useMemo<EntityHit[]>(
+        () =>
+            (documents.data?.documents ?? [])
+                .filter((document) => document.kind === 'harness' || document.kind === 'workflow')
+                .map((document) => ({
+                    id: `studio:${document.id}`,
+                    label: document.key,
+                    group: 'Harnesses, workflows and playbooks',
+                    hint: `${KIND_LABEL[document.kind as 'harness' | 'workflow'] ?? document.kind} · ${document.scope} · v${document.version}`,
+                    keywords: [document.kind, document.scope, document.key, 'harness', 'workflow', 'playbook'],
+                    updatedAt: document.updatedAt,
+                    to: '/playbooks',
+                })),
+        [documents.data],
+    );
+
+    const playbookHits = useMemo<EntityHit[]>(
+        () =>
+            (playbooks.data?.playbooks ?? []).map((playbook) => ({
+                id: `playbook:${playbook.id}`,
+                label: playbook.name,
+                group: 'Harnesses, workflows and playbooks',
+                hint: `${playbook.mode} · ${playbook.scope}${playbook.enabled ? '' : ' · off'}`,
+                keywords: [playbook.slug, playbook.category, playbook.mode, 'playbook'],
+                updatedAt: playbook.updatedAt,
+                to: '/playbooks',
+            })),
+        [playbooks.data],
+    );
+
+    const ticketHits = useMemo<EntityHit[]>(() => {
+        const seen = new Set<string>();
+        const hits: EntityHit[] = [];
+        for (const job of jobs.data?.jobs ?? []) {
+            const key = `${job.repositoryFullName}#${job.sourceRef}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            hits.push({
+                id: `ticket:${key}`,
+                label: job.issueTitle ?? job.sourceRef,
+                group: 'Tickets and work items',
+                hint: `${job.repositoryFullName} · ${job.sourceRef}`,
+                keywords: [job.sourceRef, job.repositoryFullName, job.sourceScope, 'ticket', 'issue', 'work item'],
+                updatedAt: job.createdAt,
+                to: `/jobs/${job.id}`,
+            });
+        }
+        return hits;
+    }, [jobs.data]);
+
+    const accessHits = useMemo<EntityHit[]>(() => {
+        const members = (users.data?.users ?? []).map((user) => ({
+            id: `member:${user.id}`,
+            label: user.name ?? user.login,
+            group: 'People and access',
+            hint: `${user.role} · ${user.platform}${user.disabled ? ' · disabled' : ''}`,
+            keywords: [user.login, user.name ?? '', user.platform, 'person', 'user', 'member'],
+            to: '/access',
+        }));
+        const waiting = (people.data?.requests ?? []).map((request) => ({
+            id: `access:${request.id}`,
+            label: request.name ?? request.login,
+            group: 'People and access',
+            hint: `Waiting to sign in · ${request.platform}`,
+            keywords: [request.login, request.name ?? '', request.platform, 'access', 'request', 'sign in'],
+            updatedAt: request.lastRequestedAt,
+            to: '/access',
+        }));
+        return [...waiting, ...members];
+    }, [users.data, people.data]);
+
+    const entityGroups = useMemo(
+        () => [
+            { heading: 'Projects', icon: <FolderGit2Icon />, hits: rankPalette(projectHits, debounced, 6) },
+            { heading: 'Harnesses, workflows and playbooks', icon: <WorkflowIcon />, hits: rankPalette([...studioHits, ...playbookHits], debounced, 6) },
+            { heading: 'Tickets and work items', icon: <TicketIcon />, hits: rankPalette(ticketHits, debounced, 6) },
+            { heading: 'People and access', icon: <UsersIcon />, hits: rankPalette(accessHits, debounced, 6) },
+        ],
+        [projectHits, studioHits, playbookHits, ticketHits, accessHits, debounced],
+    );
+
     const labEntries = useMemo<LabEntry[]>(
         () => [
             { id: 'labs-hub', label: 'Labs: every operational console', to: '/labs', installed: true },
@@ -269,9 +378,15 @@ export function CommandPalette() {
 
     return (
         <>
-            <CommandDialog open={open} onOpenChange={setOpen} title="Quick open" description="Jump to a job, a document, a conversation or a page; act on a recent job.">
-                <CommandInput autoFocus value={term} onValueChange={setTerm} placeholder="Search jobs, documents, conversations and messages…" />
-                <CommandList>
+            <CommandDialog
+                open={open}
+                onOpenChange={setOpen}
+                title="Quick open"
+                description="Jump to a job, a project, a harness, a ticket, a person or a page; act on a recent job."
+                className="w-full max-w-full sm:max-w-2xl"
+            >
+                <CommandInput autoFocus value={term} onValueChange={setTerm} placeholder="Search jobs, projects, playbooks, tickets and people…" />
+                <CommandList className="max-h-[min(65dvh,32rem)]">
                     <CommandEmpty>Nothing matches.</CommandEmpty>
                     <CommandGroup heading="Actions">
                         <CommandItem onSelect={() => { setOpen(false); openAssistant(); }}>
@@ -400,6 +515,30 @@ export function CommandPalette() {
                             </CommandItem>
                         ))}
                     </CommandGroup>
+
+                    {entityGroups.map((group) => (
+                        group.hits.length ? (
+                            <Fragment key={group.heading}>
+                                <CommandSeparator />
+                                <CommandGroup heading={group.heading}>
+                                    {group.hits.map((hit) => (
+                                        <CommandItem
+                                            key={hit.id}
+                                            value={`${hit.group} ${hit.label} ${hit.hint ?? ''} ${(hit.keywords ?? []).join(' ')}`}
+                                            onSelect={() => go(hit.to)}
+                                        >
+                                            {group.icon}
+                                            <span className="min-w-0 flex-1">
+                                                <span className="block truncate">{hit.label}</span>
+                                                {hit.hint ? <span className="block truncate text-xs text-muted-foreground">{hit.hint}</span> : null}
+                                            </span>
+                                            <ArrowUpRightIcon className="shrink-0 text-muted-foreground" />
+                                        </CommandItem>
+                                    ))}
+                                </CommandGroup>
+                            </Fragment>
+                        ) : null
+                    ))}
                     <CommandSeparator />
                     <CommandGroup heading="Labs">
                         {labEntries.map((entry) => (

@@ -29,6 +29,7 @@ import { Route as KnowledgeRouteImport } from './routes/knowledge'
 import { Route as LabsRouteImport } from './routes/labs'
 import { Route as LinksRouteImport } from './routes/links'
 import { Route as McpRouteImport } from './routes/mcp'
+import { Route as NotificationsRouteImport } from './routes/notifications'
 import { Route as OrchestratorRouteImport } from './routes/orchestrator'
 import { Route as PlaybooksRouteImport } from './routes/playbooks'
 import { Route as PluginsRouteImport } from './routes/plugins'
@@ -148,6 +149,11 @@ const LinksRoute = LinksRouteImport.update({
 const McpRoute = McpRouteImport.update({
   id: '/mcp',
   path: '/mcp',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const NotificationsRoute = NotificationsRouteImport.update({
+  id: '/notifications',
+  path: '/notifications',
   getParentRoute: () => rootRouteImport,
 } as any)
 const OrchestratorRoute = OrchestratorRouteImport.update({
@@ -272,6 +278,7 @@ export interface FileRoutesByFullPath {
   '/labs': typeof LabsRoute
   '/links': typeof LinksRoute
   '/mcp': typeof McpRoute
+  '/notifications': typeof NotificationsRoute
   '/orchestrator': typeof OrchestratorRoute
   '/playbooks': typeof PlaybooksRoute
   '/plugins': typeof PluginsRoute
@@ -314,6 +321,7 @@ export interface FileRoutesByTo {
   '/labs': typeof LabsRoute
   '/links': typeof LinksRoute
   '/mcp': typeof McpRoute
+  '/notifications': typeof NotificationsRoute
   '/orchestrator': typeof OrchestratorRoute
   '/playbooks': typeof PlaybooksRoute
   '/plugins': typeof PluginsRoute
@@ -357,6 +365,7 @@ export interface FileRoutesById {
   '/labs': typeof LabsRoute
   '/links': typeof LinksRoute
   '/mcp': typeof McpRoute
+  '/notifications': typeof NotificationsRoute
   '/orchestrator': typeof OrchestratorRoute
   '/playbooks': typeof PlaybooksRoute
   '/plugins': typeof PluginsRoute
@@ -401,6 +410,7 @@ export interface FileRouteTypes {
     | '/labs'
     | '/links'
     | '/mcp'
+    | '/notifications'
     | '/orchestrator'
     | '/playbooks'
     | '/plugins'
@@ -443,6 +453,7 @@ export interface FileRouteTypes {
     | '/labs'
     | '/links'
     | '/mcp'
+    | '/notifications'
     | '/orchestrator'
     | '/playbooks'
     | '/plugins'
@@ -485,6 +496,7 @@ export interface FileRouteTypes {
     | '/labs'
     | '/links'
     | '/mcp'
+    | '/notifications'
     | '/orchestrator'
     | '/playbooks'
     | '/plugins'
@@ -528,6 +540,7 @@ export interface RootRouteChildren {
   LabsRoute: typeof LabsRoute
   LinksRoute: typeof LinksRoute
   McpRoute: typeof McpRoute
+  NotificationsRoute: typeof NotificationsRoute
   OrchestratorRoute: typeof OrchestratorRoute
   PlaybooksRoute: typeof PlaybooksRoute
   PluginsRoute: typeof PluginsRoute
@@ -690,6 +703,13 @@ declare module '@tanstack/react-router' {
       path: '/mcp'
       fullPath: '/mcp'
       preLoaderRoute: typeof McpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/notifications': {
+      id: '/notifications'
+      path: '/notifications'
+      fullPath: '/notifications'
+      preLoaderRoute: typeof NotificationsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/orchestrator': {
@@ -856,6 +876,7 @@ const rootRouteChildren: RootRouteChildren = {
   LabsRoute: LabsRoute,
   LinksRoute: LinksRoute,
   McpRoute: McpRoute,
+  NotificationsRoute: NotificationsRoute,
   OrchestratorRoute: OrchestratorRoute,
   PlaybooksRoute: PlaybooksRoute,
   PluginsRoute: PluginsRoute,
