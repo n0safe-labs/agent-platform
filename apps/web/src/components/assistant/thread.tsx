@@ -9,6 +9,7 @@ import { Notice } from '@/components/app/kit';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { MAX_MESSAGE, actionTargets, dayKey, dayLabel, feedbackSubmission, findMessageIds, groupTurns, isRepositoryName, jobFollowUpQuestion, lastUserText, mergeMessages, messageUrl, nextFeedback, pinnedJobLabel, pollInterval, readPinnedJob, relatedJobs, rememberConversation, scopeName, visibleSuggestions, withContext, withFeedback, withPinnedJob, writePinnedJob, type Feedback, type PinnedJob, type StepView } from '@/lib/assistant';
 import { readModes, writeModes, type AgentModes as AgentModeState } from '@/lib/assistant-modes';
+import { permissionRows, type ObservedToolCall } from '@/lib/assistant-permissions';
 import { planApprovalMessage, planFromContent, readApprovedPlans, stripPlan, writeApprovedPlan, type AgentPlan } from '@/lib/assistant-plan';
 import type { SubAgent } from '@/lib/assistant-agent';
 import { useAuth } from '@/lib/auth';
@@ -28,7 +29,6 @@ import { ReplyActions, SuggestionChips } from './message-actions';
 import { RegenerateWithModelDialog } from './regenerate-dialog';
 import { AssistantTurn, UserMessage } from './messages';
 import { StepsGroup, Typing } from './steps';
-import { AgentModes } from './agent-modes';
 import { InlineAgentProgress } from './inline-agents';
 import { PermissionDashboard } from './permission-dashboard';
 import { PlanCard } from './plan-card';
@@ -173,6 +173,16 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
     }, [linkedJobs.data]);
 
     const messages = useMemo(() => (conversationId ? (thread.data?.messages ?? []) : []), [conversationId, thread.data]);
+    // A blocked call is the only reason the permission dashboard keeps a trigger in the composer area.
+    const blockedTools = useMemo(() => {
+        const calls = messages.flatMap((message): ObservedToolCall[] => {
+            if (message.role !== 'tool' || !message.tool) return [];
+            const card = message.tool.card;
+            return [{ name: message.tool.name, status: message.tool.status, args: message.tool.args, error: message.tool.error, card: card && card.type === 'refused' ? { type: card.type, reason: card.reason } : card ? { type: card.type } : null }];
+        });
+        return permissionRows(calls, { isAdmin }).filter((row) => row.blocked);
+    }, [messages, isAdmin]);
+    const toolsSeen = useMemo(() => new Set(messages.flatMap((message) => (message.role === 'tool' && message.tool ? [message.tool.name] : []))).size, [messages]);
     // Typed messages only: their turns carry the anchors the find bar scrolls to (tool steps live inside one turn).
     const findIds = useMemo(() => findMessageIds(messages.filter((message) => message.role !== 'tool'), findQuery), [messages, findQuery]);
     const activeFindId = findAt >= 0 ? findIds[findAt] : null;
@@ -566,20 +576,6 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                             <Button type="button" size="icon-xs" variant="ghost" className="size-5 shrink-0 rounded-full" aria-label="Unpin this job" onClick={() => pinJob(null)}><XIcon /></Button>
                         </div>
                     ) : null}
-                    <ModelSelector storageKey={conversationId ?? 'new'} choice={choice} onChange={pickModel} effective={status.data ? { provider: status.data.provider, model: status.data.model } : null} />
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <AgentModes
-                            autoAgents={modes.autoAgents}
-                            planMode={modes.planMode}
-                            onAutoAgents={(value) => changeModes({ ...modes, autoAgents: value })}
-                            onPlanMode={(value) => changeModes({ ...modes, planMode: value })}
-                            disabled={busy || send.isPending}
-                        />
-                        <span className="ml-auto flex items-center gap-0.5">
-                            <UsageMeter conversationId={conversationId} messages={messages} agents={agents} model={status.data?.model ?? null} />
-                            <PermissionDashboard messages={messages} isAdmin={isAdmin} subAgents={agents.length} />
-                        </span>
-                    </div>
                     <Composer
                         draft={draft}
                         setDraft={setDraft}
@@ -599,8 +595,23 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                         scope={scope}
                         onScope={setScope}
                         fixedScope={conversationId ? scopeName(thread.data?.conversation.scope) || null : null}
-                        model={status.data?.ready ? status.data.model : null}
+                        modes={modes}
+                        onModes={changeModes}
+                        modesDisabled={busy || send.isPending}
+                        modelSelector={<ModelSelector storageKey={conversationId ?? 'new'} choice={choice} onChange={pickModel} effective={status.data ? { provider: status.data.provider, model: status.data.model } : null} />}
+                        usage={
+                            <span className="min-w-0 shrink-0 whitespace-nowrap [&_button]:shrink-0 [&_button]:whitespace-nowrap">
+                                <UsageMeter conversationId={conversationId} messages={messages} agents={agents} model={status.data?.model ?? null} />
+                            </span>
+                        }
+                        blockedTools={blockedTools}
+                        toolsSeen={toolsSeen}
                     />
+                    {blockedTools.length ? (
+                        <div className="hidden justify-end sm:flex">
+                            <PermissionDashboard messages={messages} isAdmin={isAdmin} subAgents={agents.length} />
+                        </div>
+                    ) : null}
                 </div>
             </div>
             {conversationId ? <RegenerateWithModelDialog open={anotherModelOpen} onOpenChange={setAnotherModelOpen} conversationId={conversationId} onCreated={(id) => onConversationId(id)} /> : null}

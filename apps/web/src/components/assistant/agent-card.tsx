@@ -27,6 +27,8 @@ export function AgentCard({ agent, conversationId }: { agent: SubAgent; conversa
     const [answer, setAnswer] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [confirmStop, setConfirmStop] = useState(false);
+    /** The transcript replaces the one-line "last activity": the last event is not the latest thinking. */
+    const [hasSteps, setHasSteps] = useState(false);
     const messageRef = useRef<HTMLTextAreaElement>(null);
     const answerRef = useRef<HTMLTextAreaElement>(null);
 
@@ -43,6 +45,7 @@ export function AgentCard({ agent, conversationId }: { agent: SubAgent; conversa
         setAnswer('');
         setError(null);
         setConfirmStop(false);
+        setHasSteps(false);
     }, [agent.id]);
 
     const sendMessage = useMutation(
@@ -127,14 +130,16 @@ export function AgentCard({ agent, conversationId }: { agent: SubAgent; conversa
                 <StatusBadge tone={agentTone(agent)} pulse={agentPulse(agent)} className="shrink-0 text-[11px]">{agentStateLabel(agent)}</StatusBadge>
             </header>
 
-            <p className="mt-1.5 flex items-start gap-1.5 text-xs text-muted-foreground">
-                <ActivityIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
-                <span className="min-w-0 break-words">{agentActivity(agent)}</span>
-            </p>
+            {hasSteps ? null : (
+                <p className="mt-1.5 flex items-start gap-1.5 text-xs text-muted-foreground">
+                    <ActivityIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+                    <span className="min-w-0 break-words">{agentActivity(agent)}</span>
+                </p>
+            )}
             {summary ? <p className="mt-1 line-clamp-3 text-xs text-foreground/80">{summary}</p> : null}
             {groupHint[group] ? <p className="mt-1 text-[11px] text-muted-foreground">{groupHint[group]}</p> : null}
 
-            <AgentTranscript conversationId={conversationId} agentId={agent.id} live={group !== 'done'} className="mt-2 rounded-lg border bg-background/60 px-2 py-1.5" />
+            <AgentTranscript conversationId={conversationId} agentId={agent.id} live={group !== 'done'} onStepsChange={setHasSteps} className="mt-2 rounded-lg border bg-background/60 px-2 py-1.5" />
 
             {question ? (
                 <form

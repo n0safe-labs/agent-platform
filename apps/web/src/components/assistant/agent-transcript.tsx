@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDownIcon, ChevronUpIcon, CircleAlertIcon, WrenchIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
+import { DataSourceBadge, lastEventAge } from '@/components/app/data-source';
 import { orpc } from '@/lib/api';
 import { buildSession, type JobEvent, type TranscriptItem } from '@/lib/session';
 import { describeTool } from '@/lib/tool-view';
@@ -15,7 +16,20 @@ const oneLine = (text: string, max = 240) => text.replace(/\s+/g, ' ').trim().sl
  * What a sub-agent is actually doing: its own messages, reasoning and tool calls, read straight from the conversation.
  * No job page, no redirect: the content is the card.
  */
-export function AgentTranscript({ conversationId, agentId, live, className }: { conversationId: string; agentId: string; live: boolean; className?: string }) {
+export function AgentTranscript({
+    conversationId,
+    agentId,
+    live,
+    className,
+    onStepsChange,
+}: {
+    conversationId: string;
+    agentId: string;
+    live: boolean;
+    className?: string;
+    /** Lets the card hide its one-line activity summary once real steps exist. */
+    onStepsChange?: (hasSteps: boolean) => void;
+}) {
     const [expanded, setExpanded] = useState(false);
     const query = useQuery({
         ...orpc.assistant.agentTranscript.queryOptions({ input: { conversationId, agentId } }),
@@ -26,13 +40,33 @@ export function AgentTranscript({ conversationId, agentId, live, className }: { 
     const items = session.items;
     const shown = expanded ? items : items.slice(-VISIBLE_STEPS);
     const hidden = items.length - shown.length;
+    const last = items[items.length - 1];
+
+    useEffect(() => {
+        onStepsChange?.(items.length > 0);
+    }, [items.length, onStepsChange]);
 
     if (query.isPending) return <p className={cn('text-[11px] text-muted-foreground', className)}>Reading its work…</p>;
     if (query.isError) return <p className={cn('text-[11px] text-destructive', className)}>Its activity could not be read.</p>;
-    if (!items.length) return <p className={cn('text-[11px] text-muted-foreground', className)}>{live ? 'Thinking…' : 'It left no steps behind.'}</p>;
+    if (!items.length) {
+        return (
+            <p className={cn('flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground', className)}>
+                {live ? 'Thinking…' : 'It left no steps behind.'}
+                <DataSourceBadge source="unreported" detail={live ? 'No step has been reported yet; this is not a summary of its thinking.' : 'The runtime reported no steps for this run.'} />
+            </p>
+        );
+    }
 
     return (
         <div className={cn('grid gap-1', className)}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-foreground">{items.length} step{items.length === 1 ? '' : 's'}</span>
+                <DataSourceBadge
+                    source={live ? 'live' : 'measured'}
+                    at={live ? lastEventAge(last?.at) : null}
+                    detail={live ? 'Read from the sub-agent’s events while it runs.' : 'Reported by the sub-agent’s own runtime.'}
+                />
+            </div>
             <ul className="grid gap-1" aria-label="Sub-agent activity" aria-live={live ? 'polite' : undefined}>
                 {shown.map((item) => <Step key={item.key} item={item} />)}
             </ul>

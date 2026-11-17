@@ -1,6 +1,7 @@
 /**
  * What one conversation spends: model calls, estimated tokens, estimated cost and each sub-agent's share.
- * Assistant tokens are estimated from the text in the thread; sub-agent tokens are the job's own reported usage.
+ * Assistant tokens are estimated from the text in the thread; sub-agent tokens are what the sub-agent itself reported,
+ * and an agent that reported nothing is shown as unreported, never as zero.
  */
 
 import { estimateCost, type ModelPrice } from '@agent-platform/api-contracts';
@@ -26,6 +27,22 @@ export const DEFAULT_USAGE_CAP_USD = 2;
 export const USAGE_WARN_PERCENT = 80;
 
 export const estimateTokens = (text: string): number => (text.trim() ? Math.ceil(text.length / CHARS_PER_TOKEN) : 0);
+
+/** Where a token count came from. Matches the dashboard's DataSource values without importing a component. */
+export type UsageSource = 'estimated' | 'measured' | 'unreported';
+
+/** The assistant's tokens are always counted from visible text; with no model call there is nothing to estimate. */
+export const assistantUsageSource = (usage: Pick<TokenUsage, 'calls'>): UsageSource => (usage.calls > 0 ? 'estimated' : 'unreported');
+
+/** A sub-agent's usage is measured only when it reported one; null means unreported, not zero. */
+export const agentUsageSource = (usage: { inputTokens: number; outputTokens: number } | null | undefined): UsageSource =>
+    usage ? 'measured' : 'unreported';
+
+/** `measured` only when every listed sub-agent reported usage; a partly reported total is not a measurement. */
+export function agentTotalsSource(shares: ReadonlyArray<Pick<AgentUsageShare, 'source'>>): UsageSource {
+    if (!shares.length) return 'unreported';
+    return shares.every((share) => share.source === 'measured') ? 'measured' : 'unreported';
+}
 
 /**
  * One assistant message is one model call. Its input is everything before it (plus the fixed per-call overhead);
@@ -61,13 +78,15 @@ export interface AgentUsageShare {
     title: string;
     inputTokens: number;
     outputTokens: number;
+    /** 0 is only meaningful with `source: 'measured'`; never render it otherwise. */
     tokens: number;
     costUsd: number | null;
-    /** Share of the reported sub-agent tokens, 0 when none reported any. */
-    percent: number;
+    /** Share of the reported sub-agent tokens; null when this agent reported none. */
+    percent: number | null;
+    source: UsageSource;
 }
 
-/** Per sub-agent share of the reported usage; agents whose host reported nothing are shown with zero, not hidden. */
+/** Per sub-agent share of the reported usage; agents that reported nothing stay listed as unreported, never as zero. */
 export function agentUsageShares(agents: ReadonlyArray<Pick<SubAgent, 'id' | 'title' | 'usage'>>, price: ModelPrice | null): AgentUsageShare[] {
     const rows = agents.map((agent) => {
         const usage = agent.usage;
@@ -80,12 +99,16 @@ export function agentUsageShares(agents: ReadonlyArray<Pick<SubAgent, 'id' | 'ti
             outputTokens,
             tokens: inputTokens + outputTokens,
             costUsd: usage ? usageCost({ inputTokens, outputTokens }, price) : null,
+            source: agentUsageSource(usage),
         };
     });
-    const total = rows.reduce((sum, row) => sum + row.tokens, 0);
+    const total = rows.reduce((sum, row) => sum + (row.source === 'measured' ? row.tokens : 0), 0);
     return rows
-        .map((row) => ({ ...row, percent: total ? Math.round((row.tokens / total) * 1000) / 10 : 0 }))
-        .sort((a, b) => b.tokens - a.tokens || a.title.localeCompare(b.title));
+        .map((row) => ({
+            ...row,
+            percent: row.source === 'measured' ? (total ? Math.round((row.tokens / total) * 1000) / 10 : 0) : null,
+        }))
+        .sort((a, b) => Number(b.source === 'measured') - Number(a.source === 'measured') || b.tokens - a.tokens || a.title.localeCompare(b.title));
 }
 
 export interface ConversationUsageSummary {
@@ -96,6 +119,9 @@ export interface ConversationUsageSummary {
     totalTokens: number;
     /** Null when the assistant model has no price and no sub-agent reported a priced usage. */
     totalCostUsd: number | null;
+    /** The assistant part is estimated from text; agents report their own usage or nothing. */
+    assistantSource: UsageSource;
+    agentTokensSource: UsageSource;
 }
 
 export function conversationUsageSummary(messages: ReadonlyArray<UsageMessage>, agents: ReadonlyArray<Pick<SubAgent, 'id' | 'title' | 'usage'>>, price: ModelPrice | null): ConversationUsageSummary {
@@ -115,6 +141,8 @@ export function conversationUsageSummary(messages: ReadonlyArray<UsageMessage>, 
         agentCostUsd,
         totalTokens: assistant.totalTokens + agentTokens,
         totalCostUsd,
+        assistantSource: assistantUsageSource(assistant),
+        agentTokensSource: agentTotalsSource(shares),
     };
 }
 

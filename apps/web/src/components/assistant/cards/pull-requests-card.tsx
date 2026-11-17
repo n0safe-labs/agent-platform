@@ -55,9 +55,10 @@ function Row({ repository, item }: { repository: string; item: PullRequestItem }
 }
 
 export function PullRequestsCardView({ card }: { card: PullRequestsCard }) {
+    const stateLabel = card.state === 'all' ? 'All states' : prStateMeta(card.state, false).label;
     return (
-        <CardFrame icon={<GitPullRequestArrowIcon />} title={<>Pull requests of {card.repository}</>} meta={<><span>{card.state}</span><span>{card.items.length}</span></>}>
-            {card.items.length ? <ul className="divide-y">{card.items.map((item) => <Row key={item.number} repository={card.repository} item={item} />)}</ul> : <p className="px-3.5 py-3 text-muted-foreground">No {card.state === 'all' ? '' : `${card.state} `}pull request found.</p>}
+        <CardFrame icon={<GitPullRequestArrowIcon />} title={<>Pull requests of {card.repository}</>} meta={<><span>{stateLabel}</span><span>{card.items.length}</span></>}>
+            {card.items.length ? <ul className="divide-y">{card.items.map((item) => <Row key={item.number} repository={card.repository} item={item} />)}</ul> : <p className="px-3.5 py-3 text-muted-foreground">No pull request found{card.state === 'all' ? '' : ` in the ${stateLabel.toLowerCase()} state`}.</p>}
         </CardFrame>
     );
 }

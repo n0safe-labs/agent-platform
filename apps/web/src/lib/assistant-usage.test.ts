@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ModelPrice } from '@agent-platform/api-contracts';
-import { CALL_OVERHEAD_TOKENS, agentUsageShares, budgetPressure, conversationUsage, conversationUsageSummary, estimateTokens, usageCost } from './assistant-usage';
+import { CALL_OVERHEAD_TOKENS, agentTotalsSource, agentUsageShares, agentUsageSource, assistantUsageSource, budgetPressure, conversationUsage, conversationUsageSummary, estimateTokens, usageCost } from './assistant-usage';
 
 const price: ModelPrice = { model: 'test-model', inputPerMillion: 2, outputPerMillion: 10 };
 const agent = (id: string, inputTokens: number, outputTokens: number) => ({ id, title: id, usage: { inputTokens, outputTokens, calls: 1 } });
@@ -32,10 +32,32 @@ describe('usage math', () => {
     it('gives each sub-agent a share of the reported tokens, largest first', () => {
         const shares = agentUsageShares([agent('small', 100, 100), agent('large', 600, 200)], price);
         expect(shares.map((share) => share.id)).toEqual(['large', 'small']);
-        expect(shares[0]).toMatchObject({ tokens: 800, percent: 80, costUsd: 0.0032 });
-        expect(shares[1]).toMatchObject({ tokens: 200, percent: 20 });
-        expect(shares.reduce((sum, share) => sum + share.percent, 0)).toBe(100);
-        expect(agentUsageShares([{ id: 'quiet', title: 'quiet', usage: null }], price)[0]).toMatchObject({ tokens: 0, percent: 0, costUsd: null });
+        expect(shares[0]).toMatchObject({ tokens: 800, percent: 80, costUsd: 0.0032, source: 'measured' });
+        expect(shares[1]).toMatchObject({ tokens: 200, percent: 20, source: 'measured' });
+        expect(shares.reduce((sum, share) => sum + (share.percent ?? 0), 0)).toBe(100);
+    });
+
+    it('never turns a sub-agent that reported nothing into a zero measurement', () => {
+        const shares = agentUsageShares([agent('small', 100, 100), { id: 'quiet', title: 'quiet', usage: null }], price);
+        expect(shares.find((share) => share.id === 'quiet')).toMatchObject({ tokens: 0, percent: null, costUsd: null, source: 'unreported' });
+        expect(shares.find((share) => share.id === 'small')).toMatchObject({ percent: 100, source: 'measured' });
+        expect(shares[0]?.id).toBe('small');
+    });
+
+    it('treats a reported zero as measured, not as unreported', () => {
+        const shares = agentUsageShares([agent('idle', 0, 0)], price);
+        expect(shares[0]).toMatchObject({ tokens: 0, percent: 0, source: 'measured' });
+    });
+
+    it('selects the source from what the host actually reported', () => {
+        expect(assistantUsageSource({ calls: 0 })).toBe('unreported');
+        expect(assistantUsageSource({ calls: 2 })).toBe('estimated');
+        expect(agentUsageSource(null)).toBe('unreported');
+        expect(agentUsageSource(undefined)).toBe('unreported');
+        expect(agentUsageSource({ inputTokens: 0, outputTokens: 0 })).toBe('measured');
+        expect(agentTotalsSource([])).toBe('unreported');
+        expect(agentTotalsSource([{ source: 'measured' }, { source: 'measured' }])).toBe('measured');
+        expect(agentTotalsSource([{ source: 'measured' }, { source: 'unreported' }])).toBe('unreported');
     });
 
     it('adds the assistant and the sub-agents, and refuses a partial total when a price is missing', () => {
@@ -43,6 +65,9 @@ describe('usage math', () => {
         expect(summary.agentTokens).toBe(1000);
         expect(summary.totalTokens).toBe(summary.assistant.totalTokens + 1000);
         expect(summary.totalCostUsd).toBeGreaterThan(0);
+        expect(summary.assistantSource).toBe('estimated');
+        expect(summary.agentTokensSource).toBe('measured');
+        expect(conversationUsageSummary([{ role: 'assistant', content: 'hello' }], [{ id: 'quiet', title: 'quiet', usage: null }], price).agentTokensSource).toBe('unreported');
         expect(conversationUsageSummary([{ role: 'assistant', content: 'hello' }], [agent('worker', 1000, 0)], null).totalCostUsd).toBeNull();
     });
 

@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
-import { BriefcaseBusinessIcon, CheckCircle2Icon, ExternalLinkIcon, TriangleAlertIcon, XCircleIcon } from 'lucide-react';
+import { BriefcaseBusinessIcon, CheckCircle2Icon, TriangleAlertIcon, XCircleIcon } from 'lucide-react';
 import { validateJobDraft } from '@agent-platform/api-contracts';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
@@ -85,7 +84,7 @@ export function JobDraftCardView({ card, messageId }: { card: JobDraftCard; mess
 
             {card.status === 'created' ? (
                 <div className="grid gap-2 px-4 pb-3.5">
-                    <p className="flex flex-wrap items-center gap-2 text-success"><CheckCircle2Icon className="size-4" aria-hidden="true" /><span className="font-medium">The job is created.</span>{card.jobId ? <Link to="/jobs/$jobId" params={{ jobId: card.jobId }} className="inline-flex items-center gap-1 underline underline-offset-4">Open the job<ExternalLinkIcon className="size-3.5" aria-hidden="true" /></Link> : null}</p>
+                    <p className="flex flex-wrap items-center gap-2 text-success"><CheckCircle2Icon className="size-4" aria-hidden="true" /><span className="font-medium">The job is created.</span></p>
                     <p className="text-xs text-muted-foreground">{card.repository} · {HARNESS_LABEL[card.harness]}</p>
                 </div>
             ) : null}

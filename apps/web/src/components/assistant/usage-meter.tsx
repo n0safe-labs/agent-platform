@@ -6,6 +6,7 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@n0safe-labs/ui/components/shadcn/popover';
 import { Progress } from '@n0safe-labs/ui/components/shadcn/progress';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { orpc } from '@/lib/api';
 import type { SubAgent } from '@/lib/assistant-agent';
 import { budgetPressure, compactTokens, conversationUsageSummary, readUsageCap, writeUsageCap } from '@/lib/assistant-usage';
@@ -20,7 +21,7 @@ const PRESSURE_TONE = {
 
 /**
  * Tokens, calls and estimated cost for this conversation, with each sub-agent's share and a budget warning.
- * Assistant tokens are estimated from the thread; sub-agent tokens are the job's own reported usage.
+ * Assistant tokens are estimated from the visible thread; sub-agent tokens are what the sub-agent reported, or unreported.
  */
 export function UsageMeter({ conversationId, messages, agents, model }: { conversationId: string | null; messages: AssistantMessage[]; agents: SubAgent[]; model: string | null }) {
     const { isMember } = useAuth();
@@ -37,6 +38,8 @@ export function UsageMeter({ conversationId, messages, agents, model }: { conver
     const pressure = budgetPressure(summary.totalCostUsd ?? 0, cap);
     const month = budgets.data?.views.find((view) => view.scope === 'global') ?? null;
     const monthPressure = month?.percent !== null && month?.percent !== undefined && month.percent >= 80;
+    const unreportedAgents = summary.agents.filter((share) => share.source === 'unreported').length;
+    const hasUsage = summary.assistant.calls > 0 || summary.agents.length > 0;
 
     const saveCap = (value: string) => {
         const parsed = Number(value);
@@ -50,7 +53,7 @@ export function UsageMeter({ conversationId, messages, agents, model }: { conver
             <PopoverTrigger asChild>
                 <Button type="button" size="xs" variant="ghost" className="gap-1 text-muted-foreground" title="Model calls, tokens and estimated cost" aria-label="Usage and budget">
                     <GaugeIcon />
-                    <span className="tabular-nums">{summary.totalCostUsd === null ? `${compactTokens(summary.totalTokens)} tok` : formatCost(summary.totalCostUsd, 'USD')}</span>
+                    <span className="tabular-nums">{!hasUsage ? 'No usage yet' : summary.totalCostUsd === null ? `${compactTokens(summary.totalTokens)} tok` : formatCost(summary.totalCostUsd, 'USD')}</span>
                     {pressure.state !== 'ok' || monthPressure ? <TriangleAlertIcon className={pressure.state === 'over' ? 'text-destructive' : 'text-warning'} aria-label="Budget pressure" /> : null}
                 </Button>
             </PopoverTrigger>
@@ -61,9 +64,38 @@ export function UsageMeter({ conversationId, messages, agents, model }: { conver
                 </div>
                 <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1">
                     <dt className="text-muted-foreground">Model calls</dt>
-                    <dd className="tabular-nums">{summary.assistant.calls}</dd>
-                    <dt className="text-muted-foreground">Tokens</dt>
-                    <dd className="tabular-nums">{compactTokens(summary.totalTokens)} <span className="text-muted-foreground">({compactTokens(summary.assistant.inputTokens)} in · {compactTokens(summary.assistant.outputTokens)} out · {compactTokens(summary.agentTokens)} from agents)</span></dd>
+                    <dd className="tabular-nums">{summary.assistant.calls || 'No model calls yet'}</dd>
+                    <dt className="text-muted-foreground">Assistant tokens</dt>
+                    <dd className="flex flex-wrap items-center gap-1 tabular-nums">
+                        {summary.assistantSource === 'estimated' ? (
+                            <>
+                                {compactTokens(summary.assistant.totalTokens)}
+                                <span className="text-muted-foreground">({compactTokens(summary.assistant.inputTokens)} in · {compactTokens(summary.assistant.outputTokens)} out)</span>
+                                <DataSourceBadge source="estimated" detail="Counted from the visible message text (four characters per token)." />
+                            </>
+                        ) : (
+                            'Not reported'
+                        )}
+                    </dd>
+                    <dt className="text-muted-foreground">Sub-agent tokens</dt>
+                    <dd className="flex flex-wrap items-center gap-1 tabular-nums">
+                        {!summary.agents.length ? (
+                            <span className="text-muted-foreground">No sub-agent yet</span>
+                        ) : summary.agentTokensSource === 'measured' ? (
+                            <>
+                                {compactTokens(summary.agentTokens)}
+                                <DataSourceBadge source="measured" detail="Reported by each sub-agent's own runtime." />
+                            </>
+                        ) : (
+                            <>
+                                {summary.agentTokens ? <span className="text-muted-foreground">{compactTokens(summary.agentTokens)} reported</span> : null}
+                                <DataSourceBadge
+                                    source="unreported"
+                                    detail={unreportedAgents === summary.agents.length ? 'No sub-agent reported usage; this is not zero.' : `${unreportedAgents} of ${summary.agents.length} sub-agents reported no usage; the total counts only what they reported.`}
+                                />
+                            </>
+                        )}
+                    </dd>
                     <dt className="text-muted-foreground">Estimated cost</dt>
                     <dd className="tabular-nums">{summary.totalCostUsd === null ? 'No price for this model' : formatCost(summary.totalCostUsd, 'USD')}</dd>
                 </dl>
@@ -90,14 +122,21 @@ export function UsageMeter({ conversationId, messages, agents, model }: { conver
                             {summary.agents.map((share) => (
                                 <li key={share.id} className="flex items-center justify-between gap-2">
                                     <span className="min-w-0 flex-1 truncate" title={share.title}>{share.title}</span>
-                                    <span className="shrink-0 tabular-nums text-muted-foreground">{compactTokens(share.tokens)} · {share.percent}%{share.costUsd === null ? '' : ` · ${formatCost(share.costUsd, 'USD')}`}</span>
+                                    {share.source === 'measured' ? (
+                                        <span className="flex shrink-0 items-center gap-1 tabular-nums text-muted-foreground">
+                                            {compactTokens(share.tokens)} · {share.percent}%{share.costUsd === null ? '' : ` · ${formatCost(share.costUsd, 'USD')}`}
+                                            <DataSourceBadge source="measured" />
+                                        </span>
+                                    ) : (
+                                        <DataSourceBadge source="unreported" detail="This sub-agent reported no usage; this is not zero." />
+                                    )}
                                 </li>
                             ))}
                         </ul>
                     </div>
                 ) : null}
                 <p className="border-t pt-2 text-[11px] text-muted-foreground">
-                    Assistant tokens are estimated from the message text (four characters per token); sub-agent tokens are what their jobs reported. Costs use the prices your operator configured; a model without one shows no estimate.
+                    Assistant tokens are estimated from the message text (four characters per token); sub-agent tokens are what the sub-agent itself reported, and an unreported agent is never counted as zero. Costs use the prices your operator configured; a model without one shows no estimate.
                 </p>
             </PopoverContent>
         </Popover>

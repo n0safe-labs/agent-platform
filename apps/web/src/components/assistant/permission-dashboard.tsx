@@ -8,8 +8,8 @@ import { ACCESS_META, SUB_AGENT_PERMISSION, assistantToolNames, permissionCounts
 import type { AssistantMessage } from './cards/types';
 
 /**
- * What the assistant and its sub-agents may do here, in one compact view: the tools this conversation actually
- * called (and what they may touch), why one was blocked, and where to request access.
+ * The tools this conversation actually called, as observed: what each one touched, what was refused by a role or policy,
+ * and what merely errored. This is not the effective policy; that lives in Settings.
  */
 export function PermissionDashboard({ messages, isAdmin, subAgents }: { messages: AssistantMessage[]; isAdmin: boolean; subAgents: number }) {
     const calls = useMemo<ObservedToolCall[]>(
@@ -32,29 +32,35 @@ export function PermissionDashboard({ messages, isAdmin, subAgents }: { messages
     const catalog = useMemo(() => assistantToolNames(), []);
     const catalogCounts = useMemo(() => permissionCounts(catalog), [catalog]);
     const blocked = rows.filter((row) => row.blocked);
+    const failed = rows.filter((row) => row.failed);
 
     return (
         <Popover>
             <PopoverTrigger asChild>
-                <Button type="button" size="xs" variant="ghost" className="gap-1 text-muted-foreground" title="What the assistant and its sub-agents may do" aria-label="Tool permissions">
+                <Button type="button" size="xs" variant="ghost" className="gap-1 text-muted-foreground" title="Tools this conversation actually called" aria-label="Tools seen in this conversation">
                     <ShieldCheckIcon />
-                    <span>Permissions</span>
+                    <span>Tools seen</span>
                     {blocked.length ? <TriangleAlertIcon className="text-warning" aria-label={`${blocked.length} blocked`} /> : null}
                 </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="grid w-96 gap-2.5 p-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                    <p className="font-medium text-foreground">Tool permissions</p>
-                    <span className="flex items-center gap-1">
-                        <StatusBadge tone="plain" className="text-[10px]">{counts.read} read</StatusBadge>
-                        <StatusBadge tone="warn" className="text-[10px]">{counts.write} write</StatusBadge>
-                        <StatusBadge tone="err" className="text-[10px]">{counts.admin} admin</StatusBadge>
-                    </span>
+                    <p className="font-medium text-foreground">Tools seen in this conversation</p>
+                    {rows.length ? (
+                        <span className="flex items-center gap-1">
+                            <StatusBadge tone="plain" className="text-[10px]">{counts.read} read</StatusBadge>
+                            <StatusBadge tone="warn" className="text-[10px]">{counts.write} write</StatusBadge>
+                            <StatusBadge tone="err" className="text-[10px]">{counts.admin} admin</StatusBadge>
+                        </span>
+                    ) : null}
                 </div>
                 <p className="text-muted-foreground">
                     {rows.length
-                        ? `${rows.length} tool${rows.length === 1 ? '' : 's'} used in this conversation. Every call runs with your rights: the assistant never gets more than you have.`
-                        : `No tool has run here yet. The assistant knows ${catalogCounts.read} read-only tools, ${catalogCounts.write} that start work and ${catalogCounts.admin} reserved for administrators.`}
+                        ? `${rows.length} tool${rows.length === 1 ? '' : 's'} called here, and every call runs with your rights. This lists what was observed, not the effective policy.`
+                        : `No tool call has been observed in this conversation yet. The assistant knows ${catalogCounts.read} read-only tools, ${catalogCounts.write} that start work and ${catalogCounts.admin} reserved for administrators.`}
+                </p>
+                <p className="text-muted-foreground">
+                    Policy and project rules live in <Link to="/settings" className="text-primary underline underline-offset-4">Settings</Link>; this popover only reports what happened here.
                 </p>
                 {!isAdmin ? (
                     <div className="rounded-lg border border-warning/30 bg-warning/5 px-2 py-1.5">
@@ -74,7 +80,8 @@ export function PermissionDashboard({ messages, isAdmin, subAgents }: { messages
                                     <StatusBadge tone={ACCESS_META[row.access].tone} className="shrink-0 text-[10px]">{ACCESS_META[row.access].label}</StatusBadge>
                                 </div>
                                 <p className="text-[11px] text-muted-foreground">{row.label}</p>
-                                {row.blocked ? <p className="text-[11px] text-warning">Blocked: {row.reason}</p> : null}
+                                {row.blocked ? <p className="text-[11px] text-warning">Blocked by role or policy: {row.reason}</p> : null}
+                                {row.failed ? <p className="text-[11px] text-destructive">The call failed: {row.failed}</p> : null}
                                 {row.requestHref && row.requestLabel ? (
                                     <Link to={row.requestHref} className="justify-self-start text-[11px] text-primary underline underline-offset-4">{row.requestLabel}</Link>
                                 ) : null}
@@ -87,7 +94,10 @@ export function PermissionDashboard({ messages, isAdmin, subAgents }: { messages
                     <p className="text-[11px] text-muted-foreground">{SUB_AGENT_PERMISSION.body}</p>
                     <Link to={SUB_AGENT_PERMISSION.requestHref} className="justify-self-start text-[11px] text-primary underline underline-offset-4">{SUB_AGENT_PERMISSION.requestLabel}</Link>
                 </div>
-                <p className="border-t pt-2 text-[11px] text-muted-foreground">A blocked call is not retried silently: ask an administrator or send the request above, then ask again.</p>
+                <p className="border-t pt-2 text-[11px] text-muted-foreground">
+                    {failed.length ? `${failed.length} observed call${failed.length === 1 ? '' : 's'} failed for its own reason; a failure is not a permissions decision. ` : ''}
+                    A blocked call is not retried silently: ask an administrator or send the request above, then ask again.
+                </p>
             </PopoverContent>
         </Popover>
     );

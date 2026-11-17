@@ -1,6 +1,5 @@
-import { Link } from '@tanstack/react-router';
 import { useMutation } from '@tanstack/react-query';
-import { ArrowRightIcon, BotMessageSquareIcon, CheckCircle2Icon, CircleHelpIcon, FlaskConicalIcon, MessageSquareIcon, SaveIcon, ScanSearchIcon, SearchIcon, TriangleAlertIcon, XCircleIcon, XIcon } from 'lucide-react';
+import { BotMessageSquareIcon, CheckCircle2Icon, CircleHelpIcon, FlaskConicalIcon, MessageSquareIcon, SaveIcon, ScanSearchIcon, SearchIcon, TriangleAlertIcon, XCircleIcon, XIcon } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { LoadingButton } from '@/components/app/kit';
@@ -87,7 +86,6 @@ export function ProposalCardView({ card, messageId }: { card: ProposalCard; mess
                     <p className="flex flex-wrap items-center gap-2 text-success">
                         <CheckCircle2Icon className="size-4" aria-hidden="true" />
                         <span className="font-medium">Done, it is running.</span>
-                        {card.jobId ? <Link to="/jobs/$jobId" params={{ jobId: card.jobId }} className="inline-flex items-center gap-1 underline underline-offset-4">Open the job<ArrowRightIcon className="size-3.5" aria-hidden="true" /></Link> : null}
                     </p>
                 ) : null}
                 {meta.status === 'cancelled' ? <p className="flex items-center gap-2 text-muted-foreground"><XCircleIcon className="size-4" aria-hidden="true" />Cancelled. Nothing was done.</p> : null}

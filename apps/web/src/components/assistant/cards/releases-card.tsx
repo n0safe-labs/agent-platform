@@ -21,8 +21,8 @@ export function ReleasesCardView({ card }: { card: ReleasesCard }) {
                         return (
                             <li key={release.tag} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3.5 py-2.5">
                                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                                    <Chip className="font-mono text-foreground"><TagIcon />{title.tag}</Chip>
                                     {title.name ? <span className="min-w-0 truncate font-medium">{title.name}</span> : null}
+                                    <Chip className="font-mono text-foreground" title={`Release tag ${title.tag}`}><TagIcon />{title.tag}</Chip>
                                     {release.prerelease ? <StatusBadge tone="warn">Pre-release</StatusBadge> : null}
                                     <time className="text-xs text-muted-foreground" dateTime={release.date} title={release.date}>{relativeTime(release.date)}</time>
                                 </div>

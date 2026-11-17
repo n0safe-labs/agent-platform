@@ -42,7 +42,7 @@ export function ModelSelector({ storageKey, choice, onChange, effective }: Model
             <PopoverTrigger asChild>
                 <button
                     type="button"
-                    className={cn('inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', warning ? 'border-warning/50 text-warning' : chosen ? 'border-primary/40 bg-primary/5' : 'text-muted-foreground')}
+                    className={cn('inline-flex min-w-0 max-w-44 shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs whitespace-nowrap transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', warning ? 'border-warning/50 text-warning' : chosen ? 'border-primary/40 bg-primary/5' : 'text-muted-foreground')}
                     aria-label="Provider, model and harness for this conversation"
                     title={warning ?? 'Provider, model and harness for this conversation'}
                 >

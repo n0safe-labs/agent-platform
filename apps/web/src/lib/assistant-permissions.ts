@@ -223,8 +223,10 @@ export interface ToolPermissionRow {
     name: string;
     access: ToolAccess;
     label: string;
-    /** No run happened, but the role cannot use it. */
+    /** The role or a policy refused the call: a permission decision, not a runtime failure. */
     blocked: boolean;
+    /** The call ran and failed for another reason (a network error, a bad argument); never presented as a policy block. */
+    failed: string | null;
     /** Why, in words a person can act on. */
     reason: string | null;
     requestHref: string | null;
@@ -234,8 +236,8 @@ export interface ToolPermissionRow {
 
 /**
  * The tools this conversation actually called, deduped, with the reason each is blocked (if it is).
- * An administrator tool is blocked up-front for a member even before anything ran; a refused card or a failed
- * call explains its own block.
+ * An administrator tool is blocked up-front for a member even before anything ran; a refused card explains its own block.
+ * A call that errored is reported as a failure, not as a permission decision.
  */
 export function permissionRows(calls: ReadonlyArray<ObservedToolCall>, options: { isAdmin: boolean }): ToolPermissionRow[] {
     const byName = new Map<string, ObservedToolCall>();
@@ -245,22 +247,29 @@ export function permissionRows(calls: ReadonlyArray<ObservedToolCall>, options: 
             const permission = toolPermission(call.name, call.args);
             const reserved = permission.access === 'admin' && !options.isAdmin;
             const refused = call.card?.type === 'refused' ? call.card.reason?.trim() || 'Refused for this role.' : null;
-            const failed = call.status === 'error' ? call.error?.trim() || 'The call failed.' : null;
-            const reason = refused ?? failed ?? (reserved ? `Only administrators can use ${call.name}. ${permission.why}` : null);
-            const accessShaped = Boolean(reason && /permission|denied|forbidden|administrator|access|refus/i.test(reason));
+            const failed = refused ? null : call.status === 'error' ? call.error?.trim() || 'The call failed.' : null;
+            const reason = refused ?? (reserved ? `Only administrators can use ${call.name}. ${permission.why}` : null);
+            const accessShaped = Boolean((failed ?? reason) && /permission|denied|forbidden|administrator|access|refus/i.test(failed ?? reason ?? ''));
             const needsRequest = reserved || accessShaped;
             return {
                 name: call.name,
                 access: permission.access,
                 label: permission.title,
                 blocked: Boolean(reason),
+                failed,
                 reason,
                 requestHref: needsRequest ? (permission.requestHref ?? '/requests') : null,
                 requestLabel: needsRequest ? (permission.requestLabel ?? 'Request access') : null,
                 why: permission.why,
             };
         })
-        .sort((a, b) => Number(b.blocked) - Number(a.blocked) || ACCESS_ORDER[a.access] - ACCESS_ORDER[b.access] || a.name.localeCompare(b.name));
+        .sort(
+            (a, b) =>
+                Number(b.blocked) - Number(a.blocked) ||
+                Number(Boolean(b.failed)) - Number(Boolean(a.failed)) ||
+                ACCESS_ORDER[a.access] - ACCESS_ORDER[b.access] ||
+                a.name.localeCompare(b.name),
+        );
 }
 
 export interface PermissionCounts {

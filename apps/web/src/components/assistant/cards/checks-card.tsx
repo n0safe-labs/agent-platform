@@ -1,7 +1,7 @@
 import { ListChecksIcon } from 'lucide-react';
 import { StatusBadge } from '@/components/app/kit';
 import { CardFrame, Chip } from './frame';
-import { checksHeadline, sortChecks } from './git-view-models';
+import { checksHeadline, shortSha, sortChecks } from './git-view-models';
 import { CheckStatusIcon, OutLink } from './parts';
 import { excerpt } from './view-models';
 import type { AssistantCard } from './types';
@@ -12,7 +12,16 @@ export function ChecksCardView({ card }: { card: ChecksCard }) {
     const head = checksHeadline(card.state, card.items);
     const rows = sortChecks(card.items);
     return (
-        <CardFrame icon={<ListChecksIcon />} title={<>Checks of {card.repository}</>} meta={<>{card.ref ? <Chip>{card.ref}</Chip> : null}<StatusBadge tone={head.tone} pulse={card.state === 'pending'}>{head.label}</StatusBadge></>}>
+        <CardFrame
+            icon={<ListChecksIcon />}
+            title={<>Checks of {card.repository}</>}
+            meta={
+                <>
+                    {card.ref ? <Chip title={`Checks for ${card.ref}`}>for {shortSha(card.ref, 12)}</Chip> : null}
+                    <StatusBadge tone={head.tone} pulse={card.state === 'pending'}>{head.label}</StatusBadge>
+                </>
+            }
+        >
             {rows.length ? (
                 <ul className="divide-y">
                     {rows.map((check, index) => {

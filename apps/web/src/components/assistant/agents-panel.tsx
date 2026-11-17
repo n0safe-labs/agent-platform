@@ -191,10 +191,12 @@ function SubAgentsPanel({ view }: { view: SubAgentsView }) {
             <header className="flex shrink-0 items-center gap-1.5 border-b px-3 py-2">
                 <UsersIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">Sub-agents</h2>
-                <span className="rounded-full border bg-muted/50 px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground" aria-label={`${counts.total} sub-agents, ${counts.live} live`}>
-                    {counts.live ? <span className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-info align-middle motion-reduce:animate-none" aria-hidden="true" /> : null}
-                    {counts.live ? `${counts.live} live` : `${counts.total} total`}
-                </span>
+                {counts.total ? (
+                    <span className="rounded-full border bg-muted/50 px-1.5 py-0.5 text-[11px] tabular-nums text-muted-foreground" aria-label={`${counts.total} sub-agents, ${counts.live} live`}>
+                        {counts.live ? <span className="mr-1 inline-block size-1.5 animate-pulse rounded-full bg-info align-middle motion-reduce:animate-none" aria-hidden="true" /> : null}
+                        {counts.live ? `${counts.live} live` : `${counts.total} total`}
+                    </span>
+                ) : null}
                 <Button type="button" size="icon-xs" variant="ghost" aria-label="Refresh the sub-agents" title="Refresh" onClick={view.onRefresh} disabled={view.loading || view.refreshing}>
                     <RotateCwIcon className={cn(view.refreshing && 'animate-spin')} />
                 </Button>

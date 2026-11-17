@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUpIcon, AtSignIcon, BriefcaseIcon, CheckIcon, ChevronsUpDownIcon, FileIcon, FolderGit2Icon, GitPullRequestIcon, MicIcon, PaperclipIcon, SlashIcon, SquareIcon, XIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
@@ -9,8 +9,11 @@ import { Spinner, toast } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
 import { applyMention, charCounter, commandPreview, detectMention, expandSlash, firstPlaceholder, matchPlaces, pullRequestRef, readDraft, sendBlock, shouldSend, slashCommand, slashMatches, writeDraft } from '@/lib/assistant';
 import { MAX_ATTACHMENT_CHARS, attachmentContext, formatBytes, toAttachment, validateAttachment, type Attachment } from '@/lib/assistant-attachments';
+import type { AgentModes } from '@/lib/assistant-modes';
+import type { ToolPermissionRow } from '@/lib/assistant-permissions';
 import { detectJobMention, jobMentionInsert, matchJobs } from '@/lib/job-mentions';
 import { cn } from '@/lib/utils';
+import { ModeMenu } from './mode-menu';
 import { useDictation } from './use-dictation';
 
 export interface Place {
@@ -57,7 +60,7 @@ function ScopePicker({ places, value, onChange }: { places: Place[]; value: stri
     return (
         <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setFilter(''); }}>
             <PopoverTrigger asChild>
-                <button type="button" className={cn('inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', chosen ? 'border-primary/40 bg-primary/5 text-foreground' : 'text-muted-foreground')} aria-label={chosen ? `Project: ${chosen.label}. Change` : 'Pick a project (optional)'}>
+                <button type="button" className={cn('inline-flex min-w-0 max-w-44 shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs whitespace-nowrap transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', chosen ? 'border-primary/40 bg-primary/5 text-foreground' : 'text-muted-foreground')} aria-label={chosen ? `Project: ${chosen.label}. Change` : 'Pick a project (optional)'}>
                     <FolderGit2Icon className="size-3.5 shrink-0" aria-hidden="true" />
                     <span className="min-w-0 truncate">{chosen ? chosen.label : 'No project'}</span>
                     <ChevronsUpDownIcon className="size-3 shrink-0 opacity-60" aria-hidden="true" />
@@ -137,10 +140,20 @@ export interface ComposerProps {
     scope: string;
     onScope: (key: string) => void;
     fixedScope?: string | null | undefined;
-    model?: string | null | undefined;
+    /** The one mode control, saved per conversation by the caller. */
+    modes?: AgentModes | undefined;
+    onModes?: ((next: AgentModes) => void) | undefined;
+    modesDisabled?: boolean | undefined;
+    /** The model pill, rendered here so the composer stays one row. */
+    modelSelector?: ReactNode;
+    /** Tokens/cost, in the same row. */
+    usage?: ReactNode;
+    /** Calls this conversation could not run; shown inside the mode menu. */
+    blockedTools?: ReadonlyArray<ToolPermissionRow> | undefined;
+    toolsSeen?: number | undefined;
 }
 
-export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, busy, sending, onStop, stopping, recall, compact, places, mentionPlaces = [], defaultRepository = null, scope, onScope, fixedScope, model }: ComposerProps) {
+export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, busy, sending, onStop, stopping, recall, compact, places, mentionPlaces = [], defaultRepository = null, scope, onScope, fixedScope, modes, onModes, modesDisabled, modelSelector, usage, blockedTools, toolsSeen }: ComposerProps) {
     const menuId = useId();
     const [active, setActive] = useState(0);
     const [menuClosed, setMenuClosed] = useState(false);
@@ -308,15 +321,6 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                     ))}
                 </ul>
             ) : null}
-            <div className="flex flex-wrap items-center gap-2">
-                {fixedScope ? (
-                    <span className="inline-flex max-w-full items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-xs text-muted-foreground" title="This conversation is about this project">
-                        <FolderGit2Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{fixedScope}</span>
-                    </span>
-                ) : places.length ? (
-                    <ScopePicker places={places} value={scope} onChange={onScope} />
-                ) : null}
-            </div>
             {preview ? (
                 <div className="rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-xs" role="status" aria-live="polite">
                     <p className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
@@ -472,7 +476,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                         }
                     }}
                 />
-                <div className="flex min-w-0 flex-wrap items-center gap-2 px-2.5 pb-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-2.5 pb-2">
                     <input
                         ref={fileInput}
                         type="file"
@@ -486,6 +490,17 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                             event.target.value = '';
                         }}
                     />
+                    {fixedScope ? (
+                        <span className="inline-flex max-w-44 min-w-0 shrink-0 items-center gap-1.5 rounded-full border bg-muted/40 px-2.5 py-1 text-xs whitespace-nowrap text-muted-foreground" title="This conversation is about this project">
+                            <FolderGit2Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{fixedScope}</span>
+                        </span>
+                    ) : places.length ? (
+                        <ScopePicker places={places} value={scope} onChange={onScope} />
+                    ) : null}
+                    {modes && onModes ? (
+                        <ModeMenu modes={modes} onChange={onModes} disabled={modesDisabled} blocked={blockedTools} toolsSeen={toolsSeen} />
+                    ) : null}
+                    {modelSelector}
                     <Button
                         type="button"
                         size="icon-xs"
@@ -498,50 +513,36 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                     >
                         <PaperclipIcon aria-hidden="true" />
                     </Button>
-                    <div className="flex shrink-0 items-center gap-0.5" aria-label="Insert a symbol">
-                        {(['/', '@', '#', '!'] as const).map((symbol) => (
+                    <p className={cn('min-w-0 text-xs', block && ready ? 'flex-1 text-warning' : 'sr-only')} id={`${menuId}-help`} aria-live="polite">
+                        {block && ready ? block : 'Enter sends, Shift+Enter makes a new line. / commands, @ project, # pull request, ! job. Drop files to attach them.'}
+                    </p>
+                    <span className="ml-auto flex min-w-0 shrink-0 items-center gap-1">
+                        {usage}
+                        {dictation.supported ? (
                             <Button
-                                key={symbol}
                                 type="button"
                                 size="icon-xs"
                                 variant="ghost"
-                                className="size-6 font-mono text-muted-foreground"
-                                aria-label={symbol === '/' ? 'Insert a slash command' : symbol === '@' ? 'Mention a project' : symbol === '#' ? 'Reference a pull request' : 'Mention a job'}
-                                title={symbol === '/' ? 'Slash commands' : symbol === '@' ? 'Mention a project' : symbol === '#' ? 'Reference a pull request' : 'Mention a job'}
+                                className={cn('size-7 shrink-0 rounded-full', dictation.listening && 'bg-destructive/10 text-destructive')}
+                                aria-label={dictation.listening ? 'Stop dictating' : 'Dictate a message'}
+                                aria-pressed={dictation.listening}
+                                title={dictation.listening ? 'Stop dictating' : 'Dictate with the microphone'}
                                 disabled={!ready}
-                                onClick={() => insertAtCaret(symbol)}
+                                onClick={dictation.toggle}
                             >
-                                {symbol}
+                                <MicIcon aria-hidden="true" />
                             </Button>
-                        ))}
-                    </div>
-                    <p className={cn('min-w-0 flex-1 truncate text-xs', block && ready ? 'text-warning' : 'text-muted-foreground')} id={`${menuId}-help`} aria-live="polite">
-                        {block && ready ? block : <><kbd className="font-sans">/</kbd> commands · <kbd className="font-sans">@</kbd> project · <kbd className="font-sans">#</kbd> pull request · <kbd className="font-sans">!</kbd> job · Enter to send<span className="hidden sm:inline"> · Shift+Enter for a new line</span><span className="hidden lg:inline"> · drop files</span>{model ? <span className="hidden xl:inline"> · {model}</span> : null}</>}
-                    </p>
-                    {dictation.supported ? (
-                        <Button
-                            type="button"
-                            size="icon-xs"
-                            variant="ghost"
-                            className={cn('size-7 shrink-0 rounded-full', dictation.listening && 'bg-destructive/10 text-destructive')}
-                            aria-label={dictation.listening ? 'Stop dictating' : 'Dictate a message'}
-                            aria-pressed={dictation.listening}
-                            title={dictation.listening ? 'Stop dictating' : 'Dictate with the microphone'}
-                            disabled={!ready}
-                            onClick={dictation.toggle}
-                        >
-                            <MicIcon aria-hidden="true" />
+                        ) : null}
+                        {counter.show ? <span className={cn('shrink-0 text-xs tabular-nums', counter.over ? 'font-medium text-destructive' : 'text-muted-foreground')} aria-label={`${counter.left} characters left`}>{counter.left.toLocaleString('en')}</span> : null}
+                        {busy ? (
+                            <Button type="button" size="icon" variant="outline" className="size-8 shrink-0 rounded-full" aria-label="Stop the assistant" title="Stop (Esc)" onClick={onStop} disabled={stopping}>
+                                {stopping ? <Spinner /> : <SquareIcon className="fill-current" />}
+                            </Button>
+                        ) : null}
+                        <Button type="submit" size="icon" className="size-8 shrink-0 rounded-full" aria-label="Send" aria-describedby={`${menuId}-help`} disabled={!canSend}>
+                            {sending ? <Spinner /> : <ArrowUpIcon />}
                         </Button>
-                    ) : null}
-                    {counter.show ? <span className={cn('shrink-0 text-xs tabular-nums', counter.over ? 'font-medium text-destructive' : 'text-muted-foreground')} aria-label={`${counter.left} characters left`}>{counter.left.toLocaleString('en')}</span> : null}
-                    {busy ? (
-                        <Button type="button" size="icon" variant="outline" className="size-8 rounded-full" aria-label="Stop the assistant" title="Stop (Esc)" onClick={onStop} disabled={stopping}>
-                            {stopping ? <Spinner /> : <SquareIcon className="fill-current" />}
-                        </Button>
-                    ) : null}
-                    <Button type="submit" size="icon" className="size-8 rounded-full" aria-label="Send" aria-describedby={`${menuId}-help`} disabled={!canSend}>
-                        {sending ? <Spinner /> : <ArrowUpIcon />}
-                    </Button>
+                    </span>
                 </div>
             </form>
         </div>

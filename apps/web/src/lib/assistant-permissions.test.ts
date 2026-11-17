@@ -59,14 +59,22 @@ describe('permission dashboard rows', () => {
         );
         expect(rows.map((row) => row.name)).toContain('find_projects');
         expect(rows.filter((row) => row.name === 'find_projects')).toHaveLength(1);
-        expect(rows.find((row) => row.name === 'cancel_job')).toMatchObject({ access: 'admin', blocked: true, reason: 'Only administrators can cancel jobs.', requestHref: '/requests' });
+        expect(rows.find((row) => row.name === 'find_projects')).toMatchObject({ blocked: false, failed: null, reason: null });
+        expect(rows.find((row) => row.name === 'cancel_job')).toMatchObject({ access: 'admin', blocked: true, failed: null, reason: 'Only administrators can cancel jobs.', requestHref: '/requests' });
         expect(rows.find((row) => row.name === 'remember')).toMatchObject({ blocked: true, reason: expect.stringContaining('administrators'), requestLabel: expect.stringContaining('Request') });
         expect(permissionCounts(rows)).toEqual({ read: 1, write: 0, admin: 2, blocked: 2 });
     });
 
     it('lets an administrator see the same tools as allowed, and keeps failed read calls honest', () => {
         const rows = permissionRows([call('cancel_job'), call('get_checks', { status: 'error', error: 'GitHub said 403' })], { isAdmin: true });
-        expect(rows.find((row) => row.name === 'cancel_job')).toMatchObject({ blocked: false, reason: null, requestHref: null });
-        expect(rows.find((row) => row.name === 'get_checks')).toMatchObject({ blocked: true, reason: 'GitHub said 403' });
+        expect(rows.find((row) => row.name === 'cancel_job')).toMatchObject({ blocked: false, failed: null, reason: null, requestHref: null });
+        expect(rows.find((row) => row.name === 'get_checks')).toMatchObject({ blocked: false, failed: 'GitHub said 403', reason: null, requestHref: null });
+    });
+
+    it('does not call an observed error a policy block', () => {
+        const rows = permissionRows([call('list_jobs', { status: 'error', error: 'The API timed out' })], { isAdmin: true });
+        expect(rows[0]).toMatchObject({ blocked: false, failed: 'The API timed out', reason: null, requestHref: null });
+        expect(permissionCounts(rows)).toEqual({ read: 1, write: 0, admin: 0, blocked: 0 });
+        expect(rows[0]?.label).toBe('Read-only: no approval needed');
     });
 });
