@@ -946,9 +946,6 @@ class ToolRun {
         return this.ctx.conversationId ?? null;
     }
 
-    private agentLike(agent: AssistantAgentView): JobLike {
-        return { id: agent.jobId, state: agent.state, role: agent.role, issueTitle: agent.title, repositoryFullName: agent.repository ?? '', resultSummary: agent.summary, createdAt: agent.createdAt };
-    }
 
     private describeAgent(agent: AssistantAgentView): Record<string, unknown> {
         return { jobId: agent.jobId, title: agent.title, state: agent.state, lastActivity: agent.lastActivity, question: agent.question, summary: agent.summary, link: agent.href };
@@ -970,7 +967,6 @@ class ToolRun {
             return {
                 text: json({ agent: this.describeAgent(agent), note: 'The person sees this agent in the conversation and can follow it there. Report its progress and relay any question it asks.' }),
                 actions: [{ kind: 'job_started', label: `Started sub-agent “${agent.title.slice(0, 80)}”`, jobId: agent.jobId, href: agent.href }],
-                card: jobCard(this.agentLike(agent), 'investigate', true),
             };
         } catch (error) {
             const reason = toolError(error);
@@ -983,8 +979,8 @@ class ToolRun {
         if (!conversationId) return this.noConversation();
         const agents = await this.service.deps.agents.list(conversationId, this.ctx.actor);
         const actions = this.lookup('Listed the sub-agents of this conversation');
-        if (!agents.length) return { text: 'This conversation has no sub-agent yet.', actions, card: jobsCard([]) };
-        return { text: json({ agents: agents.map((agent) => this.describeAgent(agent)) }), actions, card: jobsCard(agents.map((agent) => this.agentLike(agent))) };
+        if (!agents.length) return { text: 'This conversation has no sub-agent yet.', actions };
+        return { text: json({ agents: agents.map((agent) => this.describeAgent(agent)) }), actions };
     }
 
     private async messageAgent(args: Args): Promise<ToolOutcome> {
@@ -995,7 +991,7 @@ class ToolRun {
         if (!jobId || !text) return { text: 'Error: jobId (from start_agent or list_agents) and text are required.' };
         try {
             const agent = await this.service.deps.agents.message(conversationId, jobId, text, this.ctx.actor);
-            return { text: `Sent to sub-agent ${jobId.slice(0, 8)}. It reads it on its next step.`, actions: [{ kind: 'message_sent', label: `Message sent to sub-agent ${jobId.slice(0, 8)}`, jobId, href: agent.href }], card: jobCard(this.agentLike(agent), 'investigate') };
+            return { text: `Sent to sub-agent ${jobId.slice(0, 8)}. It reads it on its next step.`, actions: [{ kind: 'message_sent', label: `Message sent to sub-agent ${jobId.slice(0, 8)}`, jobId, href: agent.href }] };
         } catch (error) {
             return { text: `Error: ${toolError(error)}`, card: refusedCard(toolError(error)) };
         }
@@ -1009,7 +1005,7 @@ class ToolRun {
         if (!jobId || !answer) return { text: 'Error: jobId and answer are required. Only answer an agent whose question list_agents shows.' };
         try {
             const agent = await this.service.deps.agents.answer(conversationId, jobId, answer, this.ctx.actor);
-            return { text: `Answered sub-agent ${jobId.slice(0, 8)}; it continues.`, actions: [{ kind: 'message_sent', label: `Answered sub-agent ${jobId.slice(0, 8)}`, jobId, href: agent.href }], card: jobCard(this.agentLike(agent), 'investigate') };
+            return { text: `Answered sub-agent ${jobId.slice(0, 8)}; it continues.`, actions: [{ kind: 'message_sent', label: `Answered sub-agent ${jobId.slice(0, 8)}`, jobId, href: agent.href }] };
         } catch (error) {
             return { text: `Error: ${toolError(error)}`, card: refusedCard(toolError(error)) };
         }
