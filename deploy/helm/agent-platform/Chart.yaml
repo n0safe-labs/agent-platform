@@ -1,0 +1,13 @@
+apiVersion: v2
+name: agent-platform
+description: >-
+  Self-hosted coding-agent orchestration: API controller, dashboard, optional
+  PostgreSQL and an optional worker-image preflight Job.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.25.0-0"
+keywords:
+  - agents
+  - kubernetes
+  - self-hosted

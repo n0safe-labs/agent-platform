@@ -1,0 +1,200 @@
+# Default values for agent-platform.
+#
+# Secrets are NEVER set here. Create a Secret yourself and point
+# `existingSecret` at it, or let the chart generate one (Postgres bundled).
+
+nameOverride: ""
+fullnameOverride: ""
+
+imagePullSecrets: []
+
+api:
+  image:
+    repository: agent-platform-api
+    # Empty = .Chart.AppVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  port: 3005
+  # Extra non-secret environment variables rendered into the ConfigMap.
+  # WEB_URL / AUTH_BASE_URL / PUBLIC_API_URL are derived from `ingress` when
+  # omitted here; set them explicitly when the ingress hosts differ from the
+  # browser-facing URLs.
+  config:
+    AGENT_ENABLED: "true"
+    # Docker/Swarm worker dispatch needs a reachable Docker daemon. In a
+    # cluster there is none, so jobs stay queued unless you configure one.
+    AGENT_WORKER_RUNTIME: "fake"
+    AGENT_SCHEDULER_INTERVAL_MS: "5000"
+    AGENT_JOB_TIMEOUT_SECONDS: "900"
+  publicUrl: ""
+  webUrl: ""
+  authBaseUrl: ""
+  # Raw extra env entries, e.g. a provider token from a Secret:
+  #   - name: ANTHROPIC_API_KEY
+  #     valueFrom:
+  #       secretKeyRef: { name: my-secrets, key: anthropic }
+  extraEnv: []
+  extraEnvFrom: []
+  # Overrides merged over the global security contexts. The API image has no
+  # USER directive, so a numeric UID is required for runAsNonRoot.
+  podSecurityContext:
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+  containerSecurityContext: {}
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+web:
+  image:
+    repository: agent-platform-web
+    tag: ""
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  port: 3000
+  extraEnv: []
+  extraEnvFrom: []
+  # The web image already runs as `node` (uid 1000); pin it explicitly.
+  podSecurityContext:
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  containerSecurityContext: {}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# The controller and its workers keep cloned checkouts under this volume.
+persistence:
+  enabled: true
+  # Use an existing PVC instead of creating one. The claim must be writable by
+  # the API's UID (10001).
+  existingClaim: ""
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 20Gi
+  mountPath: /var/lib/agent-platform/workspaces
+
+postgres:
+  enabled: true
+  image:
+    repository: postgres
+    tag: 16-alpine
+    pullPolicy: IfNotPresent
+  auth:
+    username: postgres
+    database: agent_platform
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  persistence:
+    enabled: true
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+  podSecurityContext: {}
+  containerSecurityContext: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Name of the Secret holding the application credentials. The chart creates one
+# when this is empty. Expected keys:
+#   database-url          DATABASE_URL
+#   agent-encryption-key  64 hex chars (openssl rand -hex 32)
+#   postgres-password     only when postgres.enabled and you manage Postgres here
+existingSecret: ""
+
+# Worker image preflight: pulls the worker image and checks its toolchain.
+# This is NOT a job runner. The controller dispatches jobs through Docker or
+# Swarm only; the Kubernetes adapter has no connector yet.
+worker:
+  image:
+    repository: agent-platform-worker
+    tag: native
+    pullPolicy: IfNotPresent
+  # Maps to AGENT_GLOBAL_MAX_CONCURRENT in the API ConfigMap.
+  concurrency: 4
+  checkJob:
+    enabled: false
+    ttlSecondsAfterFinished: 300
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  tls: []
+  #  - secretName: agent-platform-tls
+  #    hosts:
+  #      - agents.example.com
+  #      - api.agents.example.com
+  web:
+    host: agents.example.com
+    path: /
+    pathType: Prefix
+  api:
+    host: api.agents.example.com
+    path: /
+    pathType: Prefix
+
+autoscaling:
+  api:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  web:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  api:
+    enabled: true
+    minAvailable: 1
+  web:
+    enabled: true
+    minAvailable: 1
+
+# Pod-wide hardening; per-component podSecurityContext is merged on top.
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL

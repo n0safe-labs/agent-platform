@@ -1,0 +1,47 @@
+{{- if .Values.worker.checkJob.enabled }}
+# Pull-and-run preflight for the worker image. This is not a job runner: the
+# controller can only dispatch workers through Docker/Swarm, and the current
+# Kubernetes adapter has no connector.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "agent-platform.fullname" . }}-worker-check
+  labels:
+    {{- include "agent-platform.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker-check
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: {{ .Values.worker.checkJob.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "agent-platform.componentLabels" (dict "root" $ "component" "worker-check") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "agent-platform.podSecurityContext" (dict "root" $ "overrides" (dict "runAsUser" 10001 "runAsGroup" 10001 "fsGroup" 10001)) | nindent 8 }}
+      containers:
+        - name: worker-check
+          image: {{ include "agent-platform.image" (dict "root" $ "image" .Values.worker.image) }}
+          imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - >-
+              node --version && git --version && rg --version
+          resources:
+            {{- toYaml .Values.worker.checkJob.resources | nindent 12 }}
+          securityContext:
+            {{- include "agent-platform.containerSecurityContext" (dict "root" $ "overrides" (dict)) | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: workspace
+          emptyDir: {}
+{{- end }}

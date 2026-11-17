@@ -1,0 +1,34 @@
+Agent Platform installed in namespace {{ .Release.Namespace }}.
+
+{{- if .Values.ingress.enabled }}
+
+Dashboard: {{ include "agent-platform.webUrl" . }}
+API:       {{ include "agent-platform.apiUrl" . }}
+{{- else }}
+
+The chart did not create an Ingress. Port-forward to reach the UI:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "agent-platform.fullname" . }}-web 9000:{{ .Values.web.port }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "agent-platform.fullname" . }}-api 9005:{{ .Values.api.port }}
+{{- end }}
+
+{{- if not .Values.existingSecret }}
+
+The chart generated Secret {{ include "agent-platform.fullname" . }} (database-url,
+agent-encryption-key, postgres-password) and kept it across upgrades. Back it up:
+  kubectl -n {{ .Release.Namespace }} get secret {{ include "agent-platform.fullname" . }} -o yaml > agent-platform-secret.yaml
+  # AGENT_ENCRYPTION_KEY cannot be rotated without losing stored credentials.
+{{- end }}
+
+{{- if eq (toString .Values.api.config.AGENT_WORKER_RUNTIME) "fake" }}
+
+WARNING: AGENT_WORKER_RUNTIME=fake. Jobs are queued but no worker runs them.
+Worker dispatch uses Docker/Swarm only; set DOCKER_HOST to a reachable daemon
+and AGENT_WORKER_RUNTIME=swarm (or docker) in api.config to run jobs outside
+the cluster. There is no in-cluster worker autoscaler.
+{{- end }}
+
+{{- if and .Values.podDisruptionBudget.api.enabled (lt (int .Values.api.replicaCount) 2) }}
+
+WARNING: the API PDB uses minAvailable=1 with fewer than 2 replicas; node drains
+will block until you scale up or disable the PDB.
+{{- end }}
