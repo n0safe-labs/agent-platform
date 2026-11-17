@@ -8,7 +8,6 @@ import { LayoutGridIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@n0safe-labs/ui/components/shadcn/table';
 import { ConfirmDialog, CheckboxGroup, EmptyState, Field, ListSkeleton, LoadingButton, Notice, StatusBadge, SwitchField, SelectField, toast } from '@/components/app/kit';
 import { AllowedAiFields, CapabilityPolicyFields, FOLLOW_UP_OPTIONS, INHERIT, KIND_OPTIONS, LabelPicker, LinesField, ProviderFields, ROLE_OPTIONS, ToolPolicyFields } from '@/components/policy-fields';
 import { BLOCK_PRESETS, PathList } from '@/components/typed/path-list';
@@ -67,43 +66,30 @@ export function OverlaysTab() {
                     {projects.data?.hint ?? 'This code host has no boards.'} <Link to="/bot" className="underline">Bot settings</Link>
                 </EmptyState>
             ) : (
-                <div className="rounded-lg border">
-                    <Table>
-                        <TableHeader>
-                            <TableRow>
-                                <TableHead>Board</TableHead>
-                                <TableHead>Overlay</TableHead>
-                                <TableHead className="w-0" />
-                            </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                            {projects.data.projects.map((project) => {
-                                const lines = project.policy ? summarize(project.policy) : [];
-                                return (
-                                    <TableRow key={project.id}>
-                                        <TableCell>
-                                            <div className="font-medium">{project.url ? <a href={project.url} target="_blank" rel="noreferrer" className="hover:underline">{project.title}</a> : project.title}</div>
-                                            <div className="text-xs text-muted-foreground">{project.owner}</div>
-                                        </TableCell>
-                                        <TableCell>
-                                            {project.policy ? (
-                                                <div className="flex flex-wrap gap-1.5">
-                                                    {lines.map((line) => <StatusBadge key={line} tone={line === 'Bot off' ? 'warn' : 'info'}>{line}</StatusBadge>)}
-                                                    {!lines.length ? <span className="text-muted-foreground">Same as the project</span> : null}
-                                                </div>
-                                            ) : <span className="text-muted-foreground">Inherits project settings</span>}
-                                        </TableCell>
-                                        <TableCell className="text-right">
-                                            <div className="flex justify-end gap-2">
-                                                <Button size="sm" variant="ghost" onClick={() => setSimulating(project)}>Simulate</Button>
-                                                <Button size="sm" variant="outline" disabled={!canWrite} onClick={() => setEditing(project)}>Configure</Button>
-                                            </div>
-                                        </TableCell>
-                                    </TableRow>
-                                );
-                            })}
-                        </TableBody>
-                    </Table>
+                <div className="grid gap-2">
+                    {projects.data.projects.map((project) => {
+                        const lines = project.policy ? summarize(project.policy) : [];
+                        return (
+                            <div key={project.id} className="flex min-w-0 flex-wrap items-start justify-between gap-3 rounded-lg border p-3">
+                                <div className="min-w-0 flex-1 basis-56">
+                                    <div className="break-words font-medium">{project.url ? <a href={project.url} target="_blank" rel="noreferrer" className="hover:underline">{project.title}</a> : project.title}</div>
+                                    <div className="break-words text-xs text-muted-foreground">{project.owner}</div>
+                                </div>
+                                <div className="min-w-0 flex-1 basis-64">
+                                    {project.policy ? (
+                                        <div className="flex flex-wrap gap-1.5">
+                                            {lines.map((line) => <StatusBadge key={line} tone={line === 'Bot off' ? 'warn' : 'info'}>{line}</StatusBadge>)}
+                                            {!lines.length ? <span className="text-muted-foreground">Same as the project</span> : null}
+                                        </div>
+                                    ) : <span className="text-muted-foreground">Inherits project settings</span>}
+                                </div>
+                                <div className="flex flex-wrap gap-2">
+                                    <Button size="sm" variant="ghost" onClick={() => setSimulating(project)}>Simulate</Button>
+                                    <Button size="sm" variant="outline" disabled={!canWrite} onClick={() => setEditing(project)}>Configure</Button>
+                                </div>
+                            </div>
+                        );
+                    })}
                 </div>
             )}
             {editing ? <OverlayDialog project={editing} onClose={() => setEditing(null)} /> : null}

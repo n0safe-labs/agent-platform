@@ -33,8 +33,8 @@ const TABS: Array<{ id: string; label: string; Tab: ComponentType<TabProps>; rea
 ];
 
 /** The project editor: one Sheet, five tabs, one Save button. Viewers see everything read-only. */
-export function ProjectEditor({ where, platforms, config, binding, onClose }: {
-    where: Target; platforms: Platform[]; config?: Config; binding?: Binding; onClose: () => void;
+export function ProjectEditor({ where, platforms, config, binding, onClose, initialTab = 'general' }: {
+    where: Target; platforms: Platform[]; config?: Config; binding?: Binding; onClose: () => void; /** Open on a specific tab, e.g. General from an empty repository state. */ initialTab?: string;
 }) {
     const { canWrite } = useAuth();
     const queryClient = useQueryClient();
@@ -42,7 +42,7 @@ export function ProjectEditor({ where, platforms, config, binding, onClose }: {
     const firstCodePlatform = platforms.find((platform) => platform.provides.includes('code-host') && platform.enabled && platform.configured)?.id ?? '';
     const [draft, setDraft] = useState<Draft>(() => initialDraft(config, binding, canSelf, firstCodePlatform));
     const [error, setError] = useState<string | null>(null);
-    const [tab, setTab] = useState('general');
+    const [tab, setTab] = useState(initialTab);
     const set = (patch: Partial<Draft>) => setDraft((current) => ({ ...current, ...patch }));
 
     const saveBinding = useMutation(orpc.bindings.save.mutationOptions());

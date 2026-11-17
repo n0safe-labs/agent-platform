@@ -19,7 +19,7 @@ interface Started {
 }
 
 /** The registry of contextual actions for one project: one click runs one, and unavailable ones say why on hover. */
-export function ProjectActions({ project, repository, label }: { project: string; repository: string; label: string }) {
+export function ProjectActions({ project, repository, label, text }: { project: string; repository: string; label: string; /** Render a labelled button instead of the icon, for an empty state or a page header. */ text?: string }) {
     const queryClient = useQueryClient();
     const [started, setStarted] = useState<Started | null>(null);
     const actions = useQuery({ ...actionsApi.list.queryOptions({ input: { project, repository } }), staleTime: 30_000 });
@@ -59,7 +59,9 @@ export function ProjectActions({ project, repository, label }: { project: string
         <>
             <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                    <Button size="icon-sm" variant="ghost" aria-label={`Actions for ${label}`} title="Run an action for this project"><ZapIcon /></Button>
+                    <Button size={text ? 'sm' : 'icon-sm'} variant={text ? 'outline' : 'ghost'} aria-label={`Actions for ${label}`} title="Run an action for this project">
+                        <ZapIcon />{text ?? null}
+                    </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-80">
                     <DropdownMenuLabel className="flex items-center justify-between">

@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from '@tanstack/react-router';
+import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { GitBranchIcon, GitMergeIcon, TagIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
-import { EmptyState, Field, ListSkeleton, Notice, PageHeader, Stat } from '@/components/app/kit';
+import { EmptyState, Field, ListSkeleton, Notice, PageHeader } from '@/components/app/kit';
+import { DataSourceBadge, runsSource, type DataSource } from '@/components/app/data-source';
 import { orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { duration, relativeTime, stateMeta } from '@/lib/format';
+import { relativeTime, stateMeta } from '@/lib/format';
 import {
     adviseSemver,
     buildChangelog,
@@ -30,6 +31,22 @@ import {
 import { DependencySection, IncidentSection, PromotionSection } from './operations';
 import { PlansSection } from './plans';
 import { CopyTextButton, DownloadTextButton, filePart, GateBadge, ReleaseSection } from './shared';
+import { BOARD_COLUMNS, BOARD_META, buildBoard, countByColumn, jobDuration, trainColumn } from '@/components/delivery/board-model';
+import type { BoardColumn } from '@/components/delivery/board-model';
+
+const COLUMN_TEXT: Record<BoardColumn, string> = {
+    gate: 'text-warning',
+    failing: 'text-destructive',
+    ready: 'text-success',
+    released: 'text-info',
+};
+
+const COLUMN_BADGE: Record<BoardColumn, string> = {
+    gate: 'border-warning/40 text-warning',
+    failing: 'border-destructive/40 text-destructive',
+    ready: 'border-success/40 text-success',
+    released: 'border-info/40 text-info',
+};
 
 export function ReleaseCenterPage() {
     const [mounted, setMounted] = useState(false);
@@ -46,8 +63,20 @@ export function ReleaseCenterPage() {
     const trains = useMemo(() => groupReleaseTrains(jobs), [jobs]);
     const incidents = useMemo(() => clusterIncidents(jobs), [jobs]);
 
-    const [pickedKey, setPickedKey] = useState<string | null>(null);
+    const search = useSearch({ from: '/releases-center' });
+    const navigate = useNavigate();
+    const pickedKey = search.train ?? null;
     const selected = trains.find((train) => train.key === pickedKey) ?? trains[0] ?? null;
+    const setPickedKey = (key: string) => void navigate({ to: '/releases-center', search: { train: key }, replace: true });
+
+    // The same four columns as the delivery board, counted over release trains only.
+    const counts = countByColumn(buildBoard({ trains, jobs }));
+    const columnSource: Record<(typeof BOARD_COLUMNS)[number], DataSource> = {
+        gate: 'unreported',
+        failing: 'measured',
+        ready: 'estimated',
+        released: runsSource(counts.released),
+    };
 
     const [drafts, setDrafts] = useState<Record<string, ReleaseDraft>>({});
     const [draftsLoaded, setDraftsLoaded] = useState(false);
@@ -118,6 +147,11 @@ export function ReleaseCenterPage() {
             <PageHeader
                 title="Release center"
                 description="Recent work grouped into release trains, with gate evidence, changelog drafts, canary plans, incidents, promotion evidence and runbooks. Everything here is a local draft: this page never deploys or promotes anything."
+                actions={
+                    <Button variant="outline" asChild>
+                        <Link to="/delivery">Delivery board</Link>
+                    </Button>
+                }
             />
 
             <Notice tone="info" title="What this page can and cannot know">
@@ -129,11 +163,22 @@ export function ReleaseCenterPage() {
             </Notice>
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <Stat label="Release trains" value={trains.length} tone={trains.length ? 'info' : 'plain'} />
-                <Stat label="Succeeded jobs" value={jobs.filter((job) => job.state === 'SUCCEEDED').length} tone="ok" />
-                <Stat label="Failed / timed out" value={jobs.filter((job) => job.state === 'FAILED' || job.state === 'TIMED_OUT').length} tone={incidents.length ? 'err' : 'plain'} />
-                <Stat label="Incident clusters" value={incidents.length} tone={incidents.length ? 'warn' : 'plain'} />
+                {BOARD_COLUMNS.map((id) => (
+                    <div key={id} className="rounded-lg border bg-card p-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{BOARD_META[id].label}</p>
+                            <DataSourceBadge
+                                source={columnSource[id]}
+                                detail={id === 'ready' ? 'A forecast from agent-job evidence, not a CI verdict.' : id === 'gate' ? 'No evidence was found; this is not a failure and not zero.' : undefined}
+                            />
+                        </div>
+                        <p className="mt-1 text-2xl font-semibold tabular-nums">{counts[id]}</p>
+                    </div>
+                ))}
             </div>
+            <p className="text-xs text-muted-foreground">
+                The same four columns as the delivery board, counted over release trains only. “Waiting on a gate” means no evidence was found; it is not a failure, and a forecast is not a recorded release.
+            </p>
 
             <ReleaseSection
                 id="release-trains"
@@ -211,7 +256,8 @@ function TrainList({ trains, selected, onPick }: { trains: ReleaseTrain[]; selec
         <ul className="grid list-none content-start gap-1.5 p-0" aria-label="Release trains">
             {trains.map((train) => {
                 const active = train.key === selected?.key;
-                const verdict = train.readiness.verdict;
+                const column = trainColumn(train);
+                const meta = BOARD_META[column];
                 return (
                     <li key={train.key}>
                         <button
@@ -225,9 +271,7 @@ function TrainList({ trains, selected, onPick }: { trains: ReleaseTrain[]; selec
                                 <Badge variant="outline">{train.label}</Badge>
                             </span>
                             <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                                <span className={verdict === 'blocked' ? 'text-destructive' : verdict === 'ready' ? 'text-success' : 'text-warning'}>
-                                    {verdict === 'blocked' ? 'Blocked' : verdict === 'ready' ? 'Gates complete' : 'Ready with gaps'}
-                                </span>
+                                <span className={COLUMN_TEXT[column]}>{meta.label}</span>
                                 <span>{train.readiness.succeeded} succeeded</span>
                                 <span>{relativeTime(train.latestAt)}</span>
                             </span>
@@ -240,7 +284,8 @@ function TrainList({ trains, selected, onPick }: { trains: ReleaseTrain[]; selec
 }
 
 function TrainDetail({ train, draft, onVersion, onNotes }: { train: ReleaseTrain; draft: ReleaseDraft | undefined; onVersion: (value: string) => void; onNotes: (value: string) => void }) {
-    const verdictTone = train.readiness.verdict === 'blocked' ? 'err' : train.readiness.verdict === 'ready' ? 'ok' : 'warn';
+    const column = trainColumn(train);
+    const label = BOARD_META[column].label;
     const missing = train.readiness.missing.map((stage) => STAGE_LABEL[stage]).join(', ');
     const blockers = train.readiness.blockers.map((stage) => STAGE_LABEL[stage]).join(', ');
     return (
@@ -251,9 +296,10 @@ function TrainDetail({ train, draft, onVersion, onNotes }: { train: ReleaseTrain
                         <GitBranchIcon className="size-4 text-muted-foreground" aria-hidden="true" />
                         <span className="break-all">{train.repository}</span>
                         <Badge variant="outline">{train.label}</Badge>
-                        <Badge variant="outline" className={verdictTone === 'err' ? 'border-destructive/40 text-destructive' : verdictTone === 'ok' ? 'border-success/40 text-success' : 'border-warning/40 text-warning'}>
-                            {train.readiness.verdict === 'blocked' ? `Blocked: ${blockers}` : train.readiness.verdict === 'ready' ? 'All gates have evidence' : `Ready with gaps${missing ? `: ${missing}` : ''}`}
+                        <Badge variant="outline" className={COLUMN_BADGE[column]}>
+                            {column === 'failing' && blockers ? `Failing checks: ${blockers}` : column === 'gate' && missing ? `Waiting on a gate: ${missing}` : label}
                         </Badge>
+                        <DataSourceBadge source={column === 'gate' ? 'unreported' : 'estimated'} detail="Gates are evidence from agent jobs, not a CI system's verdict." />
                     </CardTitle>
                     <CardDescription>
                         Latest activity {relativeTime(train.latestAt)} · {train.readiness.succeeded} succeeded · {train.readiness.running} running · {train.readiness.failed} failed.
@@ -303,7 +349,7 @@ function StageCard({ stage }: { stage: StageGate }) {
                             <Link to="/jobs/$jobId" params={{ jobId: job.id }} className="block truncate underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" title={`${job.sourceRef}: ${job.issueTitle ?? 'No title'} (${stateMeta(job).label})`}>
                                 {job.sourceRef}
                             </Link>
-                            <span className="text-muted-foreground">{stateMeta(job).label} · {duration(job.durationMs)}</span>
+                            <span className="text-muted-foreground">{stateMeta(job).label} · {jobDuration(job.durationMs)}</span>
                         </li>
                     ))}
                     {stage.jobs.length > 3 ? <li className="text-muted-foreground">+{stage.jobs.length - 3} more in this train</li> : null}

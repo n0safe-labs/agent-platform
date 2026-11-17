@@ -9,22 +9,31 @@ import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@n0safe-labs/ui/components/shadcn/dropdown-menu';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@n0safe-labs/ui/components/shadcn/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@n0safe-labs/ui/components/shadcn/tabs';
-import { EmptyState, ListSkeleton, Notice, PageHeader, SelectField, StatusBadge, SwitchField, clip, toast } from '@/components/app/kit';
+import { EmptyState, ListSkeleton, Notice, PageHeader, SelectField, StatusBadge, SwitchField, toast } from '@/components/app/kit';
 import { OverlaysTab } from '@/components/project-policies';
 import { ProjectActions } from '@/components/projects/action-menu';
 import { ProjectHealthCell } from '@/components/projects/health-cell';
 import { ProjectEditor } from '@/components/projects/editor';
 import { LearnRepository } from '@/components/projects/learn-repository';
-import { keyOf, type Target } from '@/components/projects/types';
+import { ProjectDetail } from '@/components/projects/project-detail';
+import { keyOf, type Config, type Target } from '@/components/projects/types';
 import { orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { ROLE_LABEL } from '@/lib/format';
-import { cn } from '@/lib/utils';
+
+interface Search {
+    /** `<platform>:<scope>` of the project shown; absent means the list. */
+    project?: string;
+}
+
+const projectKeyOf = (platform: string, id: string) => `${platform}:${id}`;
 
 export const Route = createFileRoute('/repositories')({
     head: () => ({ meta: [{ title: 'Projects · Agent Platform' }] }),
+    validateSearch: (search: Record<string, unknown>): Search => ({
+        project: typeof search.project === 'string' && search.project ? search.project : undefined,
+    }),
     component: ProjectsPage,
 });
 
@@ -37,7 +46,8 @@ function ProjectsPage() {
     const { canWrite, isAdmin, isMember } = useAuth();
     const queryClient = useQueryClient();
     const navigate = useNavigate();
-    const [editing, setEditing] = useState<Target | null>(null);
+    const { project: selectedKey } = Route.useSearch();
+    const [editing, setEditing] = useState<{ target: Target; tab?: string } | null>(null);
     const [adding, setAdding] = useState(false);
     const [platformFilter, setPlatformFilter] = useState('');
 
@@ -78,14 +88,21 @@ function ProjectsPage() {
     const pendingCount = pending.data?.requests.length ?? 0;
 
     const toTarget = (scope: Scope): Target => ({ platform: scope.platform, id: scope.id, label: scope.label, platformName: scope.platformName, defaultBranch: scope.defaultBranch });
-    const rows = (configs.data?.repositories ?? [])
-        .filter((config) => !platformFilter || config.sourcePlugin === platformFilter)
-        .map((config) => {
-            const scope = scopeByKey.get(keyOf(config.sourcePlugin, config.repositoryFullName));
-            const target: Target = scope ? toTarget(scope) : { platform: config.sourcePlugin, id: config.repositoryFullName, label: config.repositoryFullName, platformName: platformById.get(config.sourcePlugin)?.name ?? config.sourcePlugin };
-            return { config, target, scope };
-        });
-    const unconfigured = allScopes.filter((scope) => !configByKey.has(keyOf(scope.platform, scope.id)));
+    const configured: Array<{ config: Config; target: Target }> = (configs.data?.repositories ?? []).map((config) => {
+        const scope = scopeByKey.get(keyOf(config.sourcePlugin, config.repositoryFullName));
+        const target: Target = scope ? toTarget(scope) : { platform: config.sourcePlugin, id: config.repositoryFullName, label: config.repositoryFullName, platformName: platformById.get(config.sourcePlugin)?.name ?? config.sourcePlugin, defaultBranch: config.baseBranch };
+        return { config, target };
+    });
+    const configuredKeys = new Set(configured.map((row) => keyOf(row.target.platform, row.target.id)));
+    const available: Array<{ config?: Config; target: Target }> = allScopes
+        .filter((scope) => !configuredKeys.has(keyOf(scope.platform, scope.id)))
+        .map((scope) => ({ target: toTarget(scope) }));
+    const rows: Array<{ config?: Config; target: Target }> = [...configured, ...available].filter((row) => !platformFilter || row.target.platform === platformFilter);
+    const unconfigured = available.map((row) => scopeByKey.get(keyOf(row.target.platform, row.target.id))).filter((scope): scope is Scope => Boolean(scope));
+
+    const openProject = (target: Target) => { void navigate({ to: '/repositories', search: { project: projectKeyOf(target.platform, target.id) } }); };
+    const backToList = () => { void navigate({ to: '/repositories', search: {} }); };
+    const selected = rows.find((row) => projectKeyOf(row.target.platform, row.target.id) === selectedKey);
 
     /** Where a project's code is: its own repository (the platform hosts code), a bound one, or nowhere yet. */
     const codeOf = (target: Target): { label: string; ok: boolean } => {
@@ -106,11 +123,39 @@ function ProjectsPage() {
     const loading = !mounted || scopesQuery.isLoading || configs.isLoading;
     const failed = scopesQuery.isError || configs.isError;
 
+    if (selected) {
+        return (
+            <div>
+                <ProjectDetail
+                    key={projectKeyOf(selected.target.platform, selected.target.id)}
+                    target={selected.target}
+                    config={selected.config}
+                    binding={bindings.get(keyOf(selected.target.platform, selected.target.id))}
+                    platforms={platforms}
+                    canWrite={canWrite}
+                    onEdit={(tab) => setEditing({ target: selected.target, ...(tab ? { tab } : {}) })}
+                    onBack={backToList}
+                />
+                {editing ? (
+                    <ProjectEditor
+                        key={keyOf(editing.target.platform, editing.target.id)}
+                        where={editing.target}
+                        platforms={platforms}
+                        binding={bindings.get(keyOf(editing.target.platform, editing.target.id))}
+                        config={configByKey.get(keyOf(editing.target.platform, editing.target.id))}
+                        initialTab={editing.tab}
+                        onClose={() => setEditing(null)}
+                    />
+                ) : null}
+            </div>
+        );
+    }
+
     return (
         <div>
             <PageHeader
                 title="Projects"
-                description="A project is a work scope: a Jira project, a GitLab or GitHub repository. Choose where the bot may work, where its code lives, which other repositories it may read or write, and how. Nothing runs until you turn it on."
+                description="A project is a work scope: a Jira project, a GitLab or GitHub repository. Its page gathers where its code lives, what the agent may do there, and how recent runs went. Nothing runs until you turn it on."
                 actions={canWrite ? <div className="flex flex-wrap gap-2"><LearnRepository projects={rows.map((row) => row.target)} /><Button disabled={!unconfigured.length} onClick={() => setAdding(true)}><PlusIcon />Add project</Button></div> : undefined}
             />
 
@@ -165,80 +210,86 @@ function ProjectsPage() {
                             Connect a bot on a platform; its repositories and projects can then be added here.
                         </EmptyState>
                     ) : (
-                        <div className="rounded-lg border">
-                            <Table>
-                                <TableHeader>
-                                    <TableRow>
-                                        <TableHead>Project</TableHead>
-                                        <TableHead>Code repository</TableHead>
-                                        <TableHead>Work and triggers</TableHead>
-                                        <TableHead>Other repositories</TableHead>
-                                        <TableHead>Enabled</TableHead>
-                                        <TableHead>Health</TableHead>
-                                        <TableHead className="w-0"><span className="sr-only">Actions</span></TableHead>
-                                    </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                    {rows.map(({ config, target }) => {
-                                        const code = codeOf(target);
-                                        const extras = (extraRepos.data?.repositories ?? []).filter((repo) => repo.sourcePlugin === target.platform && repo.sourceScope === target.id);
-                                        const writes = extras.filter((repo) => repo.access === 'write').length;
-                                        const triggers = [config.allowLabel && 'label', config.allowMention && 'mention', config.allowAssignment && 'assignment', config.triggerOnIssueOpened && 'new issues'].filter(Boolean).join(', ');
-                                        return (
-                                            <TableRow key={config.id} className={cn(!config.enabled && 'opacity-60')}>
-                                                <TableCell className="whitespace-normal">
-                                                    <div className="font-medium">{target.label}</div>
-                                                    <Badge variant="outline" className="mt-1">{target.platformName}</Badge>
-                                                </TableCell>
-                                                <TableCell>{code.ok ? <span className={clip}>{code.label}</span> : <StatusBadge tone="warn">{code.label}</StatusBadge>}</TableCell>
-                                                <TableCell className="whitespace-normal">
-                                                    <div className="flex flex-wrap gap-1">
-                                                        {config.roles.map((role) => <Badge key={role} variant="secondary">{ROLE_LABEL[role] ?? role}</Badge>)}
-                                                    </div>
-                                                    <div className="mt-1 text-xs text-muted-foreground">{triggers ? `Starts by ${triggers}` : 'No way to start work'}</div>
-                                                </TableCell>
-                                                <TableCell>
-                                                    {extras.length ? (
-                                                        <div className="flex gap-1">
-                                                            {extras.length - writes > 0 ? <Badge variant="secondary">{extras.length - writes} read</Badge> : null}
-                                                            {writes > 0 ? <Badge>{writes} write</Badge> : null}
+                        <div className="grid gap-3 lg:grid-cols-2">
+                            {rows.map(({ config, target }) => {
+                                const code = codeOf(target);
+                                const extras = (extraRepos.data?.repositories ?? []).filter((repo) => repo.sourcePlugin === target.platform && repo.sourceScope === target.id);
+                                const writes = extras.filter((repo) => repo.access === 'write').length;
+                                const triggers = config ? [config.allowLabel && 'label', config.allowMention && 'mention', config.allowAssignment && 'assignment', config.triggerOnIssueOpened && 'new issues'].filter(Boolean).join(', ') : '';
+                                return (
+                                    <div key={projectKeyOf(target.platform, target.id)} className="grid min-w-0 gap-3 rounded-lg border p-4">
+                                        <div className="flex min-w-0 items-start justify-between gap-2">
+                                            <div className="min-w-0">
+                                                <button type="button" className="break-words text-left font-medium underline-offset-4 hover:underline" onClick={() => openProject(target)}>{target.label}</button>
+                                                <div className="mt-1 flex flex-wrap gap-1">
+                                                    <Badge variant="outline">{target.platformName}</Badge>
+                                                    {!config ? <StatusBadge tone="warn">No policy set</StatusBadge> : !config.enabled ? <StatusBadge>Turned off</StatusBadge> : null}
+                                                </div>
+                                            </div>
+                                            {config ? (
+                                                <SwitchField
+                                                    checked={config.enabled}
+                                                    disabled={!canWrite || upsert.isPending || (!config.enabled && !code.ok)}
+                                                    title={`Enabled for ${target.label}`}
+                                                    onChange={(enabled) => setEnabled(target, enabled, true)}
+                                                />
+                                            ) : null}
+                                        </div>
+
+                                        <div className="grid min-w-0 gap-2 text-sm sm:grid-cols-2">
+                                            <div className="min-w-0">
+                                                <p className="text-xs text-muted-foreground">Code repository</p>
+                                                {code.ok ? <p className="break-words">{code.label}</p> : <StatusBadge tone="warn">{code.label}</StatusBadge>}
+                                            </div>
+                                            <div className="min-w-0">
+                                                <p className="text-xs text-muted-foreground">Work</p>
+                                                {config ? (
+                                                    <>
+                                                        <div className="flex flex-wrap gap-1">
+                                                            {config.roles.map((role) => <Badge key={role} variant="secondary">{ROLE_LABEL[role] ?? role}</Badge>)}
                                                         </div>
-                                                    ) : <span className="text-muted-foreground">None</span>}
-                                                </TableCell>
-                                                <TableCell>
-                                                    <SwitchField
-                                                        checked={config.enabled}
-                                                        disabled={!canWrite || upsert.isPending || (!config.enabled && !code.ok)}
-                                                        title={`Enabled for ${target.label}`}
-                                                        onChange={(enabled) => setEnabled(target, enabled, true)}
-                                                    />
-                                                </TableCell>
-                                                <TableCell>
-                                                    <ProjectHealthCell project={`${target.platform}:${target.id}`} />
-                                                </TableCell>
-                                                <TableCell>
-                                                    {canWrite ? <ProjectActions project={`${target.platform}:${target.id}`} repository={config.repositoryFullName} label={target.label} /> : null}
-                                                    <Button size="icon-sm" variant="ghost" aria-label={`Learn ${target.label}`} title="Learn this repository into notes and memories" disabled={learn.isPending} onClick={() => learnNow(config.repositoryFullName)}><BrainIcon /></Button>
-                                                    <DropdownMenu>
-                                                        <DropdownMenuTrigger asChild>
-                                                            <Button size="icon-sm" variant="ghost" aria-label={`Actions for ${target.label}`}><MoreHorizontalIcon /></Button>
-                                                        </DropdownMenuTrigger>
-                                                        <DropdownMenuContent align="end">
-                                                            <DropdownMenuItem disabled={learn.isPending} onSelect={() => learnNow(config.repositoryFullName)}>Learn repository</DropdownMenuItem>
-                                                            <DropdownMenuItem onSelect={() => setEditing(target)}>{canWrite ? 'Edit' : 'View'}</DropdownMenuItem>
-                                                            {canWrite ? (
-                                                                <DropdownMenuItem disabled={!config.enabled && !code.ok} onSelect={() => setEnabled(target, !config.enabled, true)}>
-                                                                    {config.enabled ? 'Disable' : 'Enable'}
-                                                                </DropdownMenuItem>
-                                                            ) : null}
-                                                        </DropdownMenuContent>
-                                                    </DropdownMenu>
-                                                </TableCell>
-                                            </TableRow>
-                                        );
-                                    })}
-                                </TableBody>
-                            </Table>
+                                                        <p className="mt-1 break-words text-xs text-muted-foreground">{triggers ? `Starts by ${triggers}` : 'No way to start work'}</p>
+                                                    </>
+                                                ) : <p className="text-muted-foreground">Nothing runs until a policy is set.</p>}
+                                            </div>
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-1 text-xs">
+                                            {extras.length ? (
+                                                <>
+                                                    {extras.length - writes > 0 ? <Badge variant="secondary">{extras.length - writes} read</Badge> : null}
+                                                    {writes > 0 ? <Badge>{writes} write</Badge> : null}
+                                                </>
+                                            ) : <span className="text-muted-foreground">No other repositories</span>}
+                                        </div>
+
+                                        <ProjectHealthCell project={projectKeyOf(target.platform, target.id)} />
+
+                                        <div className="flex flex-wrap items-center gap-1 border-t pt-2">
+                                            <Button size="sm" variant="outline" onClick={() => openProject(target)}>Open project</Button>
+                                            {config && canWrite ? <ProjectActions project={projectKeyOf(target.platform, target.id)} repository={config.repositoryFullName} label={target.label} /> : null}
+                                            {config ? (
+                                                <Button size="icon-sm" variant="ghost" aria-label={`Learn ${target.label}`} title="Learn this repository into notes and memories" disabled={learn.isPending} onClick={() => learnNow(config.repositoryFullName)}><BrainIcon /></Button>
+                                            ) : null}
+                                            <DropdownMenu>
+                                                <DropdownMenuTrigger asChild>
+                                                    <Button size="icon-sm" variant="ghost" aria-label={`Actions for ${target.label}`}><MoreHorizontalIcon /></Button>
+                                                </DropdownMenuTrigger>
+                                                <DropdownMenuContent align="end">
+                                                    <DropdownMenuItem onSelect={() => openProject(target)}>Open project</DropdownMenuItem>
+                                                    {config ? <DropdownMenuItem disabled={learn.isPending} onSelect={() => learnNow(config.repositoryFullName)}>Learn repository</DropdownMenuItem> : null}
+                                                    <DropdownMenuItem onSelect={() => setEditing({ target, tab: 'general' })}>{config && canWrite ? 'Edit' : config ? 'View' : canWrite ? 'Set up policy' : 'View policy'}</DropdownMenuItem>
+                                                    {config && canWrite ? (
+                                                        <DropdownMenuItem disabled={!config.enabled && !code.ok} onSelect={() => setEnabled(target, !config.enabled, true)}>
+                                                            {config.enabled ? 'Disable' : 'Enable'}
+                                                        </DropdownMenuItem>
+                                                    ) : null}
+                                                </DropdownMenuContent>
+                                            </DropdownMenu>
+                                        </div>
+                                    </div>
+                                );
+                            })}
                         </div>
                     )}
                 </TabsContent>
@@ -252,17 +303,18 @@ function ProjectsPage() {
                 <AddProjectDialog
                     scopes={unconfigured}
                     onClose={() => setAdding(false)}
-                    onPick={(scope) => { setAdding(false); setEditing(toTarget(scope)); }}
+                    onPick={(scope) => { setAdding(false); setEditing({ target: toTarget(scope), tab: 'general' }); }}
                 />
             ) : null}
 
             {editing ? (
                 <ProjectEditor
-                    key={keyOf(editing.platform, editing.id)}
-                    where={editing}
+                    key={keyOf(editing.target.platform, editing.target.id)}
+                    where={editing.target}
                     platforms={platforms}
-                    binding={bindings.get(keyOf(editing.platform, editing.id))}
-                    config={configByKey.get(keyOf(editing.platform, editing.id))}
+                    binding={bindings.get(keyOf(editing.target.platform, editing.target.id))}
+                    config={configByKey.get(keyOf(editing.target.platform, editing.target.id))}
+                    initialTab={editing.tab}
                     onClose={() => setEditing(null)}
                 />
             ) : null}
