@@ -40,6 +40,7 @@ import { PlatformIntegrationsModule } from './plugins/plugins.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { RunbooksModule } from './modules/runbooks/runbooks.module';
+import { ObservabilityModule } from './core/observability/observability.module';
 import { HealthController } from './modules/health/health.controller';
 
 @Module({
@@ -83,6 +84,7 @@ import { HealthController } from './modules/health/health.controller';
         AuditModule,
         NotificationsModule,
         RunbooksModule,
+        ObservabilityModule,
         // oRPC serves the contract procedures declared by the feature controllers.
         // Services throw Nest HttpExceptions; translate them so callers get 400/404/409 instead of 500.
         ORPCModule.forRoot({ interceptors: [httpExceptionInterceptor] }),
