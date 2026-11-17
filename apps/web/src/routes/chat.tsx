@@ -8,7 +8,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { toast } from '@/components/app/kit';
 import { ArtifactButton } from '@/components/assistant/artifacts';
-import { SubAgentsButton, SubAgentsRail, SubAgentsSheet, subAgentsView } from '@/components/assistant/agents-panel';
+import { SubAgentsButton, SubAgentsSheet, subAgentsView } from '@/components/assistant/agents-panel';
 import { SubAgentsBoard } from '@/components/assistant/agent-board';
 import { useSubAgents } from '@/components/assistant/use-sub-agents';
 import { ConversationList } from '@/components/assistant/conversation-list';
@@ -72,7 +72,6 @@ function ChatPage() {
     // On a phone the conversation list slides over the thread instead of replacing it.
     const [drawerOpen, setDrawerOpen] = useState(false);
     // The right rail of sub-agents; the same panel opens as a sheet on a phone.
-    const [agentsOpen, setAgentsOpen] = useState(true);
     const [agentsSheetOpen, setAgentsSheetOpen] = useState(false);
     // The Kanban board of this conversation's sub-agents; the rail and the inline cards both open it.
     const [boardOpen, setBoardOpen] = useState(false);
@@ -281,7 +280,7 @@ function ChatPage() {
                 />
             </aside>
 
-            <section className={cn('min-h-0 min-w-0 flex-col', showThread ? 'flex' : 'hidden md:flex')}>
+            <section className={cn('min-h-0 min-w-0 flex-col overflow-hidden', showThread ? 'flex' : 'hidden md:flex')}>
                 <ConversationTabs tabs={tabViews} activeId={conversationId} onOpen={open} onClose={close} onNew={startNew} />
                 <div className="flex items-center gap-1.5 border-b px-2 py-1.5 sm:gap-2 sm:px-3 sm:py-2">
                     <Button size="icon" variant="ghost" className="shrink-0 md:hidden" onClick={() => setDrawerOpen(true)} aria-label="Open the conversations"><MenuIcon /></Button>
@@ -299,8 +298,7 @@ function ChatPage() {
                         </span>
                         {conversationId ? (
                             <>
-                                <SubAgentsButton counts={agentsView.counts} expanded={agentsOpen} onClick={() => setAgentsOpen((open) => !open)} className="hidden xl:inline-flex" />
-                                <SubAgentsButton counts={agentsView.counts} expanded={agentsSheetOpen} onClick={() => setAgentsSheetOpen(true)} className="xl:hidden" />
+                                <SubAgentsButton counts={agentsView.counts} expanded={agentsSheetOpen} onClick={() => setAgentsSheetOpen(true)} />
                             </>
                         ) : null}
                         <Button size="icon" variant="ghost" className="shrink-0" aria-label="New conversation" title="New conversation (Ctrl+Shift+O)" onClick={startNew}><MessageSquarePlusIcon /></Button>
@@ -356,7 +354,6 @@ function ChatPage() {
                             />
                         ) : null}
                     </div>
-                    {conversationId ? <SubAgentsRail view={agentsView} open={agentsOpen} onOpenChange={setAgentsOpen} /> : null}
                 </div>
             </section>
 

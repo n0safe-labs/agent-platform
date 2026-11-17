@@ -24,7 +24,7 @@ export function InlineAgentProgress({ agents, onOpenBoard }: { agents: SubAgent[
                     </Button>
                 ) : null}
             </header>
-            <ul className="grid gap-1.5 sm:grid-cols-2">
+            <ul className="grid gap-1.5">
                 {cards.map((card) => (
                     <li
                         key={card.jobId}
@@ -41,9 +41,10 @@ export function InlineAgentProgress({ agents, onOpenBoard }: { agents: SubAgent[
                             </Link>
                             <StatusBadge tone={card.tone} pulse={card.pulse} className="shrink-0 text-[10px]">{card.stateLabel}</StatusBadge>
                         </div>
-                        <p className="truncate text-[11px] text-muted-foreground" title={card.place}>{card.place}</p>
-                        <p className="line-clamp-2 text-muted-foreground">{card.activity}</p>
-                        {card.summary ? <p className="line-clamp-2 text-foreground/80">Result: {card.summary}</p> : null}
+                        <p className="min-w-0 truncate text-[11px] text-muted-foreground" title={`${card.place} · ${card.activity}`}>
+                            <span className="font-medium text-foreground/80">{card.place}</span> · {card.activity}
+                        </p>
+                        {card.group === 'done' && card.summary ? <p className="line-clamp-2 text-foreground/80">Result: {card.summary}</p> : null}
                         {card.question ? (
                             <p className="flex items-start gap-1 text-[11px] text-warning">
                                 <MessageCircleQuestionIcon className="mt-0.5 size-3 shrink-0" aria-hidden="true" />

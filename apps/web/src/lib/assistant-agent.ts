@@ -170,9 +170,9 @@ export interface InlineAgentCard {
     updatedAt: string;
 }
 
-export const INLINE_AGENT_LIMIT = 4;
+export const INLINE_AGENT_LIMIT = 3;
 /** A finished agent stays in the thread for this long, so its result is not lost the moment it ends. */
-export const INLINE_AGENT_FINISHED_MS = 15 * 60_000;
+export const INLINE_AGENT_FINISHED_MS = 2 * 60_000;
 
 /**
  * What the conversation shows inline: blocked and running agents first, plus agents that finished recently.
