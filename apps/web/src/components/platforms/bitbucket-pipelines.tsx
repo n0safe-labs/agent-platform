@@ -4,6 +4,7 @@ import { PlayIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { EmptyState, ListSkeleton, Notice, SelectField, StatusBadge } from '@/components/app/kit';
+import { DataSourceBadge, runsSource } from '@/components/app/data-source';
 import { relativeTime } from '@/lib/format';
 import { formatDuration, pluginJson, statusTone } from './plugin-api';
 import type { HostStatus } from './types';
@@ -48,12 +49,23 @@ export function BitbucketPipelines({ status }: { status: HostStatus }) {
         retry: false,
         queryFn: () => pluginJson<{ ok: true; steps: Step[] }>('bitbucket', `pipelines/${encodeURIComponent(pipeline ?? '')}/steps?${new URLSearchParams({ scope })}`),
     });
+    if (!status.configured) return (
+        <Card>
+            <CardHeader>
+                <CardTitle className="flex items-center gap-2"><PlayIcon className="size-4" />Pipelines</CardTitle>
+                <CardDescription>Recent Bitbucket pipeline runs and their steps.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Notice tone="info" title="Bitbucket is not connected">Add the Bitbucket credentials on the Platforms page to read pipeline runs and their steps.</Notice>
+            </CardContent>
+        </Card>
+    );
     if (!status.scopes.length) return null;
     return (
         <Card>
             <CardHeader>
-                <CardTitle className="flex items-center gap-2"><PlayIcon className="size-4" />Pipelines</CardTitle>
-                <CardDescription>The ten newest pipeline runs of a repository, and the steps of the one you open.</CardDescription>
+                <CardTitle className="flex items-center gap-2"><PlayIcon className="size-4" />Pipelines{runs.data ? <DataSourceBadge source={runsSource(runs.data.pipelines.length)} detail={`${runs.data.pipelines.length} pipeline run(s) reported by Bitbucket. At most the ten newest are read.`} /> : null}</CardTitle>
+                <CardDescription>The ten newest pipeline runs of a repository, and the steps of the one you open. “—” duration means Bitbucket did not measure it; Bitbucket reports no per-step log URL here, so open the run to read logs.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
                 <SelectField
@@ -73,7 +85,7 @@ export function BitbucketPipelines({ status }: { status: HostStatus }) {
                                 <div className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 text-sm">
                                     <StatusBadge tone={statusTone(run.result ?? run.status)}>{run.result ?? run.status ?? 'unknown'}</StatusBadge>
                                     <span className="font-mono text-xs">#{run.buildNumber}</span>
-                                    <span className="min-w-0 flex-1 truncate">{run.ref ?? 'unknown ref'}{run.sha ? ` · ${run.sha.slice(0, 8)}` : ''}</span>
+                                    <span className="min-w-0 flex-1 break-all">{run.ref ?? 'unknown ref'}{run.sha ? ` · ${run.sha.slice(0, 8)}` : ''}</span>
                                     <span className="text-xs text-muted-foreground">{run.createdAt ? relativeTime(run.createdAt) : '—'} · {formatDuration(run.duration)}</span>
                                     <a href={run.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a>
                                     <Button size="sm" variant="ghost" onClick={() => setPipeline(pipeline === run.uuid ? null : run.uuid)}>
@@ -91,7 +103,7 @@ export function BitbucketPipelines({ status }: { status: HostStatus }) {
                                                 {steps.data.steps.map((step) => (
                                                     <li key={step.uuid} className="flex flex-wrap items-center gap-2 text-xs">
                                                         <StatusBadge tone={statusTone(step.result ?? step.status)}>{step.result ?? step.status ?? 'unknown'}</StatusBadge>
-                                                        <span className="min-w-0 flex-1 truncate">{step.name ?? step.uuid}</span>
+                                                        <span className="min-w-0 flex-1 break-all">{step.name ?? step.uuid}</span>
                                                         <span className="text-muted-foreground">{formatDuration(step.duration)}</span>
                                                     </li>
                                                 ))}
@@ -107,6 +119,7 @@ export function BitbucketPipelines({ status }: { status: HostStatus }) {
                 ) : (
                     <EmptyState title="No pipeline yet">Nothing has run in this repository since the bot can see it.</EmptyState>
                 )}
+                {runs.data && runs.data.pipelines.length >= 10 ? <p className="text-xs text-muted-foreground">Showing the ten newest runs; older runs are not read.</p> : null}
             </CardContent>
         </Card>
     );

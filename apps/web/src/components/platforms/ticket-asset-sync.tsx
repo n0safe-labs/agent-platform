@@ -4,6 +4,7 @@ import { PaperclipIcon } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Field, LoadingButton, Notice, SelectField, toast } from '@/components/app/kit';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { pluginJson } from './plugin-api';
 import type { HostStatus } from './types';
 
@@ -42,12 +43,23 @@ export function TicketAssetSync({ status }: { status: HostStatus }) {
         onError: (error) => toast.error(error.message),
     });
     const report = preview.data;
+    if (!status.configured) return (
+        <Card>
+            <CardHeader>
+                <CardTitle className="flex items-center gap-2"><PaperclipIcon className="size-4" />Mirror attachments and links</CardTitle>
+                <CardDescription>Copy the files and external links of a ticket to its mirror, both ways.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Notice tone="info" title={`${status.plugin.name} is not connected`}>Connect {status.plugin.name} on the Platforms page to preview and copy attachments and links.</Notice>
+            </CardContent>
+        </Card>
+    );
     if (!status.scopes.length) return null;
     return (
         <Card>
             <CardHeader>
-                <CardTitle className="flex items-center gap-2"><PaperclipIcon className="size-4" />Mirror attachments and links</CardTitle>
-                <CardDescription>Copy the files and external links of a ticket to its mirror, both ways. Existing items are left alone; files are capped at 10 MB and 10 per direction. Needs Jira connected as the sync route's host.</CardDescription>
+                <CardTitle className="flex items-center gap-2"><PaperclipIcon className="size-4" />Mirror attachments and links{report ? <DataSourceBadge source="measured" detail="Preview read from both sides of the mirror; nothing is copied until you press Copy now." /> : null}</CardTitle>
+                <CardDescription>Copy the files and external links of a ticket to its mirror, both ways. Existing items are left alone; files are capped at 10 MB and 10 per direction. Needs Jira connected as the sync route's host. Only an administrator can apply the copy.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
                 <div className="flex flex-wrap items-end gap-2">
@@ -74,14 +86,14 @@ export function TicketAssetSync({ status }: { status: HostStatus }) {
                         {report.copied.length ? (
                             <ul className="grid gap-0.5">
                                 {report.copied.map((entry) => (
-                                    <li key={`${entry.name}-${entry.from}`} className="text-xs">📎 {entry.name} · {entry.from} → {entry.to ?? '?'}</li>
+                                    <li key={`${entry.name}-${entry.from}`} className="break-words text-xs">📎 {entry.name} · {entry.from} → {entry.to ?? '?'}</li>
                                 ))}
                             </ul>
                         ) : null}
                         {report.linked.length ? (
                             <ul className="grid gap-0.5">
                                 {report.linked.map((entry) => (
-                                    <li key={`${entry.url}-${entry.to}`} className="truncate text-xs">🔗 <a href={entry.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">{entry.title || entry.url}</a> → {entry.to}</li>
+                                    <li key={`${entry.url}-${entry.to}`} className="break-words text-xs">🔗 <a href={entry.url} target="_blank" rel="noreferrer" className="break-all underline underline-offset-4">{entry.title || entry.url}</a> → {entry.to}</li>
                                 ))}
                             </ul>
                         ) : null}

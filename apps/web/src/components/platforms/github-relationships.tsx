@@ -6,6 +6,7 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Field, Notice } from '@/components/app/kit';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { orpc } from '@/lib/api';
 
 const truncate = (text: string, length = 38): string => (text.length > length ? `${text.slice(0, length - 1)}…` : text);
@@ -52,7 +53,7 @@ export function GithubRelationships({ repository }: { repository: string }) {
     const ready = Number.isInteger(itemNumber) && itemNumber > 0;
     return (
         <section className="grid gap-2 lg:col-span-2">
-            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitForkIcon className="size-3.5" />Relationships</h3>
+            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><GitForkIcon className="size-3.5" />Relationships{query.data ? <DataSourceBadge source="measured" detail="Read from GitHub's sub-issue API and the item timeline, capped to one page each." /> : null}</h3>
             <div className="flex flex-wrap items-end gap-2">
                 <Field label="Issue or PR number" htmlFor="relationships-number">
                     <Input id="relationships-number" className="w-32" inputMode="numeric" value={number} onChange={(event) => setNumber(event.target.value)} placeholder="42" />
@@ -70,14 +71,15 @@ export function GithubRelationships({ repository }: { repository: string }) {
                         {query.data.edges.map((edge) => {
                             const other = query.data!.nodes.find((node) => node.ref === (edge.from === query.data!.item.ref ? edge.to : edge.from));
                             return other?.url ? (
-                                <a key={`${edge.from}-${edge.to}-${edge.relation}`} href={other.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">
+                                <a key={`${edge.from}-${edge.to}-${edge.relation}`} href={other.url} target="_blank" rel="noreferrer" className="break-words text-xs underline underline-offset-4">
                                     <Badge variant="outline" className="me-1 font-normal">{edge.label ?? edge.relation}</Badge>#{other.number} {truncate(other.title, 30)}
                                 </a>
                             ) : null;
                         })}
                     </div>
                     {query.data.notes.map((note) => <p key={note} className="text-xs text-muted-foreground">{note}</p>)}
-                    <p className="text-xs text-muted-foreground">Read-only: parent and sub-issues come from GitHub&apos;s sub-issue API, the rest from the item timeline. Only the first page is read.</p>
+                    {query.data.edges.filter((edge) => edge.relation === 'sub-issue').length >= 50 ? <p className="text-xs text-warning">The sub-issue list hit GitHub's 50-item page cap; this graph may be incomplete.</p> : null}
+                    <p className="text-xs text-muted-foreground">Read-only: parent and sub-issues come from GitHub&apos;s sub-issue API, the rest from the item timeline. Caps: 50 sub-issues, 100 timeline events and the first 15 cross-references.</p>
                 </>
             )}
         </section>

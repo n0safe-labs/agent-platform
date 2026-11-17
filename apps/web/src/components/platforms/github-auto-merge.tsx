@@ -5,6 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0sa
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Field, LoadingButton, Notice, SelectField, toast } from '@/components/app/kit';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { orpc } from '@/lib/api';
 import type { HostStatus } from './types';
 
@@ -38,8 +39,8 @@ export function GithubAutoMerge({ status }: { status: HostStatus }) {
     return (
         <Card>
             <CardHeader>
-                <CardTitle className="flex items-center gap-2"><GitMergeIcon className="size-4" />Auto-merge</CardTitle>
-                <CardDescription>Merge a pull request by itself once its checks pass. GitHub decides which method it will use; this only shows and sets it.</CardDescription>
+                <CardTitle className="flex items-center gap-2"><GitMergeIcon className="size-4" />Auto-merge{current ? <DataSourceBadge source="measured" detail="Read from the pull request's auto-merge state on GitHub." /> : null}</CardTitle>
+                <CardDescription>Merge a pull request by itself once its checks pass. The method is what we ask GitHub to use; GitHub refuses the change when the pull request or repository does not allow it.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
                 <div className="flex flex-wrap items-end gap-2">

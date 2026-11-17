@@ -4,6 +4,7 @@ import { MoveRightIcon } from 'lucide-react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Field, ListSkeleton, LoadingButton, Notice, SelectField, StatusBadge, toast } from '@/components/app/kit';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { pluginJson } from './plugin-api';
 import type { HostStatus } from './types';
 
@@ -41,12 +42,23 @@ export function JiraSprints({ status }: { status: HostStatus }) {
         },
         onError: (error) => toast.error(error.message),
     });
-    if (!status.scopes.length) return null;
-    return (
+    if (!status.configured) return (
         <Card>
             <CardHeader>
                 <CardTitle className="flex items-center gap-2"><MoveRightIcon className="size-4" />Boards and sprints</CardTitle>
                 <CardDescription>Boards of a project (Jira Software), their sprints, and moving a ticket into one of them.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Notice tone="info" title="Jira is not connected">Connect the Jira bot account on the Platforms page to read boards and sprints.</Notice>
+            </CardContent>
+        </Card>
+    );
+    if (!status.scopes.length) return null;
+    return (
+        <Card>
+            <CardHeader>
+                <CardTitle className="flex items-center gap-2"><MoveRightIcon className="size-4" />Boards and sprints{sprints.data ? <DataSourceBadge source="measured" detail={`Jira answered this board with ${sprints.data.sprints.length} sprint(s).`} /> : null}</CardTitle>
+                <CardDescription>Boards of a project (Jira Software), their sprints, and moving a ticket into one of them. “not scheduled” means Jira reported no start or end date.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
                 <div className="flex flex-wrap items-end gap-2">
@@ -70,6 +82,7 @@ export function JiraSprints({ status }: { status: HostStatus }) {
                     </div>
                 </div>
                 {boards.isError ? <Notice tone="warn" title="Could not list the boards">{boards.error.message}</Notice> : null}
+                {boards.data && !boards.data.boards.length ? <p className="text-sm text-muted-foreground">No board visible for this project on this Jira instance.</p> : null}
                 {sprints.isLoading ? (
                     <ListSkeleton rows={2} />
                 ) : sprints.isError ? (
@@ -79,9 +92,9 @@ export function JiraSprints({ status }: { status: HostStatus }) {
                         {sprints.data.sprints.map((entry) => (
                             <li key={entry.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
                                 <StatusBadge tone={entry.state === 'active' ? 'ok' : entry.state === 'closed' ? 'plain' : 'info'}>{entry.state ?? 'sprint'}</StatusBadge>
-                                <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                                <span className="min-w-0 flex-1 break-words">{entry.name}</span>
                                 <span className="text-xs text-muted-foreground">
-                                    {entry.startDate?.slice(0, 10) ?? '—'} → {entry.endDate?.slice(0, 10) ?? '—'}
+                                    {entry.startDate?.slice(0, 10) || 'not scheduled'} → {entry.endDate?.slice(0, 10) || 'not scheduled'}
                                 </span>
                             </li>
                         ))}

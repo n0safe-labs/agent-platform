@@ -7,6 +7,7 @@ import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { Field, LoadingButton, Notice, SelectField, StatusBadge, toast } from '@/components/app/kit';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { orpc } from '@/lib/api';
 import type { HostStatus } from './types';
 
@@ -48,12 +49,23 @@ export function GitlabReviews({ status }: { status: HostStatus }) {
             onError: (error) => toast.error(error.message),
         }),
     );
+    if (!status.configured) return (
+        <Card>
+            <CardHeader>
+                <CardTitle className="flex items-center gap-2"><GitPullRequestIcon className="size-4" />Merge-request reviews</CardTitle>
+                <CardDescription>Approve, withdraw, request changes or comment on a merge request as the bot.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Notice tone="info" title="GitLab is not connected">Add the GitLab address and access token on the Platforms page to read and write merge-request reviews.</Notice>
+            </CardContent>
+        </Card>
+    );
     if (!status.scopes.length) return null;
     return (
         <Card>
             <CardHeader>
-                <CardTitle className="flex items-center gap-2"><GitPullRequestIcon className="size-4" />Merge-request reviews</CardTitle>
-                <CardDescription>Approve, withdraw an approval, request changes or leave a review note as the bot.</CardDescription>
+                <CardTitle className="flex items-center gap-2"><GitPullRequestIcon className="size-4" />Merge-request reviews{reviews.data ? <DataSourceBadge source={reviews.data.reviews.length ? 'measured' : 'unreported'} detail={reviews.data.reviews.length ? `${reviews.data.reviews.length} approval(s) reported across the 5 most recently updated merge requests.` : 'No approval was reported. A GitLab instance without the approvals endpoint reports none, so this is not proof that none were given.'} /> : null}</CardTitle>
+                <CardDescription>Approve, withdraw an approval, request changes or leave a review note as the bot. Only the 5 most recently updated merge requests are checked.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
                 <div className="flex flex-wrap items-end gap-2">
@@ -78,7 +90,7 @@ export function GitlabReviews({ status }: { status: HostStatus }) {
                             </li>
                         ))}
                     </ul>
-                ) : <p className="text-sm text-muted-foreground">No approval on a recent merge request.</p>}
+                ) : <p className="text-sm text-muted-foreground">No approval was reported for the 5 most recently updated merge requests. A GitLab instance without the approvals endpoints reports none; that is not proof that none were given.</p>}
                 <Field label="Review note" htmlFor="gl-review-body" hint="Required for a change request or a comment; an approval can leave it empty.">
                     <Textarea id="gl-review-body" rows={4} value={body} onChange={(event) => setBody(event.target.value)} />
                 </Field>

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { createFileRoute } from '@tanstack/react-router';
+import { createFileRoute, Link } from '@tanstack/react-router';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Notice, PageHeader, type Tone } from '@/components/app/kit';
-import { PlatformGrid, usePlatformSwitch } from '@/components/platforms/platform-grid';
+import { ConnectionHealthTable } from '@/components/platforms/connection-health-table';
+import { usePlatformSwitch } from '@/components/platforms/platform-grid';
 import { OffPlatform, PlatformDetail } from '@/components/platforms/platform-detail';
 import { orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
@@ -55,7 +56,19 @@ function BotPage() {
     return (
         <div className="grid gap-6">
             <PageHeader title="Connections" description="Turn on the platforms you use (GitHub, GitLab, Jira). Each has its own bot account; tie them together under Project rules." />
-            <PlatformGrid platforms={platforms} selected={current?.id} onSelect={setPicked} canWrite={canWrite} canSwitchOff={isAdmin} switcher={switcher} />
+            {platforms.length ? (
+                <ConnectionHealthTable
+                    platforms={platforms}
+                    canWrite={canWrite}
+                    canSwitchOff={isAdmin}
+                    selectedId={current?.id}
+                    busyId={switcher.pendingId}
+                    onSelect={setPicked}
+                    onConfigure={setPicked}
+                    onEnable={(id) => { setPicked(id); switcher.enable(id); }}
+                    onDisable={(id) => switcher.set(id, false)}
+                />
+            ) : null}
             {current ? (
                 current.enabled ? (
                     <PlatformDetail key={current.id} platform={current} canWrite={canWrite} banner={banner ? <Notice tone={banner.tone}>{banner.text}</Notice> : undefined} />
@@ -63,7 +76,7 @@ function BotPage() {
                     <OffPlatform platform={current} canWrite={canWrite} loading={switcher.pending} onEnable={() => switcher.enable(current.id)} />
                 )
             ) : (
-                <Notice tone="info" title="No platform installed">Add a platform plugin from the Integrations overview.</Notice>
+                <Notice tone="info" title="Nothing connected yet">No platform is installed. Add a GitHub, GitLab or Jira plugin from the <Link to="/plugins" className="underline underline-offset-4">Integrations overview</Link> to give your agent an account.</Notice>
             )}
         </div>
     );

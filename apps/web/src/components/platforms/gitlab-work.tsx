@@ -44,6 +44,17 @@ export function GitlabWork({ status }: { status: HostStatus }) {
             onError: (error) => toast.error(error.message),
         }),
     );
+    if (!status.configured) return (
+        <Card>
+            <CardHeader>
+                <CardTitle className="flex items-center gap-2"><PlusIcon className="size-4" />Issues</CardTitle>
+                <CardDescription>Open an issue with labels, or reply on one as the bot.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Notice tone="info" title="GitLab is not connected">Add the GitLab address and access token on the Platforms page to create issues and comments.</Notice>
+            </CardContent>
+        </Card>
+    );
     if (!status.scopes.length) return null;
     return (
         <Card>

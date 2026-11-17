@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0sa
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { EmptyState, Field, LoadingButton, Notice, SelectField, StatusBadge, toast } from '@/components/app/kit';
+import { DataSourceBadge, runsSource } from '@/components/app/data-source';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { orpc } from '@/lib/api';
 import { relativeTime } from '@/lib/format';
@@ -81,6 +82,7 @@ function RunLogs({ repository, runId, onInvestigate }: { repository: string; run
                 <Button size="xs" variant="outline" disabled={!logs.excerpt} onClick={() => onInvestigate(logs.excerpt)}><SearchIcon />Investigate with logs</Button>
             </div>
             <pre className="max-h-56 overflow-auto rounded-md bg-muted/50 p-2 text-[11px] whitespace-pre-wrap">{logs.excerpt}</pre>
+            <p className="text-xs text-muted-foreground">Bounded tail: at most the last 6,000 characters of the job log. The full log stays on GitHub.</p>
             {logs.notes.map((note) => <p key={note} className="text-xs text-muted-foreground">{note}</p>)}
         </div>
     );
@@ -98,16 +100,19 @@ function CheckAnnotations({ repository, checkRunId }: { repository: string; chec
     if (!query.data) return <p className="text-xs text-muted-foreground">This platform does not expose annotations.</p>;
     if (!query.data.annotations.length) return <p className="text-xs text-muted-foreground">No annotation on this check run.</p>;
     return (
-        <ul className="grid gap-1">
-            {query.data.annotations.map((annotation, index) => (
-                <li key={`${annotation.file}-${annotation.line}-${index}`} className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/20 px-2 py-1 text-xs">
-                    <StatusBadge tone={annotation.level === 'failure' ? 'err' : annotation.level === 'warning' ? 'warn' : 'plain'}>{annotation.level}</StatusBadge>
-                    <span className="font-mono">{annotation.file}:{annotation.line}{annotation.endLine > annotation.line ? `-${annotation.endLine}` : ''}</span>
-                    <span className="min-w-0 flex-1 truncate" title={annotation.message}>{annotation.title ? `${annotation.title}: ` : ''}{annotation.message}</span>
-                </li>
-            ))}
-            {query.data.notes.map((note) => <li key={note} className="text-xs text-muted-foreground">{note}</li>)}
-        </ul>
+        <div className="grid gap-1">
+            <ul className="grid gap-1">
+                {query.data.annotations.map((annotation, index) => (
+                    <li key={`${annotation.file}-${annotation.line}-${index}`} className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/20 px-2 py-1 text-xs">
+                        <StatusBadge tone={annotation.level === 'failure' ? 'err' : annotation.level === 'warning' ? 'warn' : 'plain'}>{annotation.level}</StatusBadge>
+                        <span className="min-w-0 break-all font-mono">{annotation.file}:{annotation.line}{annotation.endLine > annotation.line ? `-${annotation.endLine}` : ''}</span>
+                        <span className="min-w-0 flex-1 truncate" title={annotation.message}>{annotation.title ? `${annotation.title}: ` : ''}{annotation.message}</span>
+                    </li>
+                ))}
+                {query.data.notes.map((note) => <li key={note} className="text-xs text-muted-foreground">{note}</li>)}
+            </ul>
+            <p className="text-xs text-muted-foreground">Annotations are read one page at a time (100 maximum): when GitHub keeps more, only the first page is shown.</p>
+        </div>
     );
 }
 
@@ -451,6 +456,9 @@ export function GithubOperations({ status }: { status: HostStatus }) {
     );
     if (!isGithub || !status.repositories.length) return null;
     const data = operations.data;
+    const actionsUnreported = Boolean(data?.security.notes.some((note) => note.startsWith('Actions')));
+    const securityCounts = data ? [data.security.dependabot, data.security.codeScanning, data.security.secretScanning] : [];
+    const securityReported = securityCounts.length > 0 && securityCounts.every((value) => value !== null);
     const issueNumberValue = Number(issueNumber);
     const itemReady = Number.isInteger(issueNumberValue) && issueNumberValue > 0;
     const canChangeLabel = itemReady && Boolean(issueLabel) && !labelAction.isPending;
@@ -460,7 +468,7 @@ export function GithubOperations({ status }: { status: HostStatus }) {
         <Card>
             <CardHeader>
                 <CardTitle>Operational surfaces</CardTitle>
-                <CardDescription>Actions, deployments, releases and security alerts reported by the App for one repository.</CardDescription>
+                <CardDescription>Actions, deployments, releases and security alerts reported by the App for one repository. Lists are bounded: Actions, deployments and releases show the 8 most recent entries, and the log excerpt is a tail.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-4">
                 <SelectField label="Repository" value={repository} options={status.repositories.map((repo) => ({ value: repo.fullName, label: repo.fullName }))} onChange={setRepository} />
@@ -471,7 +479,7 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                 ) : (
                     <div className="grid gap-4 lg:grid-cols-2">
                         <section className="grid gap-2">
-                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ActivityIcon className="size-3.5" />Actions</h3>
+                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ActivityIcon className="size-3.5" />Actions<DataSourceBadge source={data.actions.length ? runsSource(data.actions.length) : actionsUnreported ? 'unreported' : 'empty'} detail={actionsUnreported ? 'GitHub did not report Actions runs (the App may lack Actions read).' : 'Workflow runs reported by GitHub, at most the 8 most recent.'} /></h3>
                             {data.actions.length ? (
                                 <ul className="grid gap-1.5">
                                     {data.actions.map((run) => (
@@ -509,6 +517,7 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                                     ))}
                                 </ul>
                             ) : <p className="text-sm text-muted-foreground">No workflow run visible{data.security.notes.some((note) => note.startsWith('Actions')) ? ' (permission missing)' : ''}.</p>}
+                            {data.actions.length >= 8 ? <p className="text-xs text-muted-foreground">Showing the 8 most recent runs; older runs are not listed here.</p> : null}
                             <div className="grid gap-2 rounded-md border border-dashed p-2.5">
                                 <p className="text-xs font-medium text-muted-foreground">Run a workflow</p>
                                 {workflows.isError ? <Notice tone="warn" title="Could not list workflows">{workflows.error.message}</Notice> : null}
@@ -557,13 +566,14 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                                         <li key={deployment.id} className="flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-sm">
                                             <Badge variant="secondary" className="font-normal">{deployment.environment}</Badge>
                                             <StatusBadge tone={deployment.state === 'success' ? 'ok' : deployment.state === 'failure' || deployment.state === 'error' ? 'err' : deployment.state === 'pending' || deployment.state === 'in_progress' || deployment.state === 'queued' ? 'info' : 'plain'}>{deployment.state}</StatusBadge>
-                                            <span className="min-w-0 flex-1 truncate font-mono text-xs">{deployment.ref}</span>
+                                            <span className="min-w-0 flex-1 break-all font-mono text-xs">{deployment.ref}</span>
                                             {deployment.url ? <a href={deployment.url} target="_blank" rel="noreferrer" className="text-xs underline underline-offset-4">Open</a> : null}
                                             <span className="text-xs text-muted-foreground">{relativeTime(deployment.createdAt)}</span>
                                         </li>
                                     ))}
                                 </ul>
                             ) : <p className="text-sm text-muted-foreground">No deployment visible.</p>}
+                            {deployments.data && deployments.data.deployments.length >= 8 ? <p className="text-xs text-muted-foreground">Showing the 8 most recent deployments; older ones are not listed here.</p> : null}
                         </section>
                         <section className="grid gap-2">
                             <div className="flex items-center justify-between gap-2">
@@ -584,6 +594,7 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                                     ))}
                                 </ul>
                             ) : <p className="text-sm text-muted-foreground">No release visible.</p>}
+                            {releases.data && releases.data.releases.length >= 8 ? <p className="text-xs text-muted-foreground">Showing the 8 most recent releases; older ones are not listed here.</p> : null}
                             {createRelease.data?.release ? (
                                 <Notice tone="ok" title={`Release ${createRelease.data.release.tag} created`}>
                                     <a href={createRelease.data.release.url} target="_blank" rel="noreferrer" className="underline underline-offset-4">Open it on GitHub</a>
@@ -591,9 +602,9 @@ export function GithubOperations({ status }: { status: HostStatus }) {
                             ) : null}
                         </section>
                         <section className="grid gap-2">
-                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ShieldAlertIcon className="size-3.5" />Security alerts</h3>
+                            <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><ShieldAlertIcon className="size-3.5" />Security alerts<DataSourceBadge source={securityReported ? 'measured' : 'unreported'} detail="Open alert counts reported by GitHub. A dash is a count GitHub did not report, not zero." /></h3>
                             <dl className="grid grid-cols-3 gap-2 text-center">
-                                {([['Dependabot', data.security.dependabot], ['Code scanning', data.security.codeScanning], ['Secret scanning', data.security.secretScanning]] as const).map(([label, value]) => <div key={label} className="rounded-md border px-2 py-2"><dt className="text-[11px] text-muted-foreground">{label}</dt><dd className="text-lg font-semibold tabular-nums">{value ?? '—'}</dd></div>)}
+                                {([['Dependabot', data.security.dependabot], ['Code scanning', data.security.codeScanning], ['Secret scanning', data.security.secretScanning]] as const).map(([label, value]) => <div key={label} className="rounded-md border px-2 py-2"><dt className="text-[11px] text-muted-foreground">{label}</dt><dd className="text-lg font-semibold tabular-nums"><span title={value === null ? 'GitHub did not report this count; it is not zero' : `${value} open alert(s)`}>{value ?? '—'}</span></dd></div>)}
                             </dl>
                             {data.security.secretScanningAlerts.length ? (
                                 <ul className="grid gap-1.5">

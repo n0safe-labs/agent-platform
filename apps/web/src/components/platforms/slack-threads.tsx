@@ -5,6 +5,7 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { EmptyState, ListSkeleton, LoadingButton, Notice, toast } from '@/components/app/kit';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { relativeTime } from '@/lib/format';
 import { apiJson } from './plugin-api';
 
@@ -42,8 +43,8 @@ export function SlackThreads() {
     return (
         <Card>
             <CardHeader>
-                <CardTitle className="flex items-center gap-2"><MessagesSquareIcon className="size-4" />Threads</CardTitle>
-                <CardDescription>Messages the bot posted to the notice channel, their replies, and a reply of your own. Needs a bot token with chat:write and channels:history, and the bot in the channel.</CardDescription>
+                <CardTitle className="flex items-center gap-2"><MessagesSquareIcon className="size-4" />Threads{messages.data?.messages.length ? <DataSourceBadge source="measured" detail={`${messages.data.messages.length} posted message(s) kept; the store keeps the last 20.`} /> : null}</CardTitle>
+                <CardDescription>Messages the bot posted to the notice channel, their replies, and a reply of your own. Needs a bot token with chat:write and channels:history, and the bot in the channel. Only the last 20 posted messages are kept.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
                 {messages.isLoading ? (
@@ -63,7 +64,7 @@ export function SlackThreads() {
                                         onClick={() => { setPicked(key); setText(''); }}
                                         className={`w-full rounded-md border px-2.5 py-1.5 text-left text-sm ${parent === key ? 'border-primary/50 bg-muted/50' : ''}`}
                                     >
-                                        <span className="min-w-0 flex-1">{message.title}</span>
+                                        <span className="block break-words">{message.title}</span>
                                         <span className="ml-2 text-xs text-muted-foreground">{relativeTime(message.at)}{message.jobId ? ` · ${message.jobId}` : ''}</span>
                                     </button>
                                 </li>
@@ -73,6 +74,7 @@ export function SlackThreads() {
                 ) : (
                     <EmptyState title="No message yet">Notices are kept once the bot posts one (the last 20).</EmptyState>
                 )}
+                {messages.data && messages.data.messages.length >= 20 ? <p className="text-xs text-muted-foreground">Only the last 20 posted messages are kept; older threads are not readable here.</p> : null}
                 {channel && ts ? (
                     <div className="grid gap-2 rounded-md border p-2.5">
                         {thread.isLoading ? (

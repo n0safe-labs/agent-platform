@@ -5,6 +5,7 @@ import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { Field, LoadingButton, Notice, toast } from '@/components/app/kit';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { orpc } from '@/lib/api';
 
@@ -115,7 +116,7 @@ export function GithubProjects({ repository }: { repository: string }) {
     return (
         <section className="grid gap-2 lg:col-span-2">
             <div className="flex items-center justify-between gap-2">
-                <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><Columns3Icon className="size-3.5" />Projects (v2)</h3>
+                <h3 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase"><Columns3Icon className="size-3.5" />Projects (v2)<DataSourceBadge source={projects.data.projects.length ? 'measured' : 'unreported'} detail="Boards read from the owner's Projects (v2) connection; GitHub returns at most 20 per page." /></h3>
                 <div className="flex items-center gap-1">
                     <button type="button" aria-label="Previous board page" className="rounded-md p-1 text-muted-foreground hover:bg-muted disabled:opacity-40" disabled={!previous.length} onClick={goBack}><ChevronLeftIcon className="size-4" /></button>
                     <button type="button" aria-label="Next board page" className="rounded-md p-1 text-muted-foreground hover:bg-muted disabled:opacity-40" disabled={!projects.data.nextCursor} onClick={goNext}><ChevronRightIcon className="size-4" /></button>
@@ -127,25 +128,25 @@ export function GithubProjects({ repository }: { repository: string }) {
                 <>
                     <div className="grid gap-2 sm:grid-cols-3">
                         <Field label="Board" htmlFor="project-board">
-                            <select id="project-board" className="h-9 rounded-md border bg-background px-2 text-sm" value={projectId} onChange={(event) => { setProjectId(event.target.value); setFieldId(''); setOptionId(''); setIterationId(''); setText(''); setNumber(''); }}>
+                            <select id="project-board" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={projectId} onChange={(event) => { setProjectId(event.target.value); setFieldId(''); setOptionId(''); setIterationId(''); setText(''); setNumber(''); }}>
                                 <option value="">Pick a board…</option>
                                 {projects.data.projects.map((project) => <option key={project.id} value={project.id}>{project.title} ({project.owner})</option>)}
                             </select>
                         </Field>
                         <Field label="Field" htmlFor="project-field">
-                            <select id="project-field" className="h-9 rounded-md border bg-background px-2 text-sm" value={fieldId} onChange={(event) => { setFieldId(event.target.value); setOptionId(''); setIterationId(''); setText(''); setNumber(''); }} disabled={!board}>
+                            <select id="project-field" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={fieldId} onChange={(event) => { setFieldId(event.target.value); setOptionId(''); setIterationId(''); setText(''); setNumber(''); }} disabled={!board}>
                                 <option value="">Pick a field…</option>
                                 {(board?.fields ?? []).map((entry) => <option key={entry.id} value={entry.id}>{entry.name} ({entry.type})</option>)}
                             </select>
                         </Field>
                         <Field label="Value" htmlFor="project-value">
                             {field?.type === 'single-select' ? (
-                                <select id="project-value" className="h-9 rounded-md border bg-background px-2 text-sm" value={optionId} onChange={(event) => setOptionId(event.target.value)}>
+                                <select id="project-value" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={optionId} onChange={(event) => setOptionId(event.target.value)}>
                                     <option value="">Pick an option…</option>
                                     {field.options.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
                                 </select>
                             ) : field?.type === 'iteration' ? (
-                                <select id="project-value" className="h-9 rounded-md border bg-background px-2 text-sm" value={iterationId} onChange={(event) => setIterationId(event.target.value)}>
+                                <select id="project-value" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={iterationId} onChange={(event) => setIterationId(event.target.value)}>
                                     <option value="">Pick an iteration…</option>
                                     {(field.iterations ?? []).map((entry) => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
                                 </select>
@@ -161,7 +162,7 @@ export function GithubProjects({ repository }: { repository: string }) {
                     <div className="flex flex-wrap items-end gap-2">
                         <Field label="Issue or PR number" htmlFor="project-item-number"><Input id="project-item-number" className="w-32" inputMode="numeric" value={number} onChange={(event) => setNumber(event.target.value)} placeholder="42" /></Field>
                         <Field label="Kind" htmlFor="project-item-kind">
-                            <select id="project-item-kind" className="h-9 rounded-md border bg-background px-2 text-sm" value={kind} onChange={(event) => setKind(event.target.value as 'issue' | 'pull_request')}>
+                            <select id="project-item-kind" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={kind} onChange={(event) => setKind(event.target.value as 'issue' | 'pull_request')}>
                                 <option value="issue">Issue</option>
                                 <option value="pull_request">Pull request</option>
                             </select>
@@ -195,7 +196,7 @@ export function GithubProjects({ repository }: { repository: string }) {
                                     <li key={entry.number} className="flex items-center gap-2">
                                         <Badge variant={entry.ok ? 'secondary' : 'destructive'} className="font-normal">{entry.ok ? 'ok' : 'refused'}</Badge>
                                         <span>#{entry.number}</span>
-                                        {entry.message ? <span className="text-muted-foreground" title={entry.message}>{entry.message}</span> : null}
+                                        {entry.message ? <span className="min-w-0 break-words text-muted-foreground" title={entry.message}>{entry.message}</span> : null}
                                     </li>
                                 ))}
                             </ul>
@@ -205,7 +206,7 @@ export function GithubProjects({ repository }: { repository: string }) {
                         <p className="text-xs font-medium text-muted-foreground">Add an item to the board</p>
                         <div className="flex flex-wrap items-end gap-2">
                             <Field label="What to add" htmlFor="project-add-mode">
-                                <select id="project-add-mode" className="h-9 rounded-md border bg-background px-2 text-sm" value={addMode} onChange={(event) => setAddMode(event.target.value as 'existing' | 'draft')}>
+                                <select id="project-add-mode" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={addMode} onChange={(event) => setAddMode(event.target.value as 'existing' | 'draft')}>
                                     <option value="existing">Link an existing issue or PR</option>
                                     <option value="draft">Create a draft issue on the board</option>
                                 </select>
@@ -214,7 +215,7 @@ export function GithubProjects({ repository }: { repository: string }) {
                                 <>
                                     <Field label="Number" htmlFor="project-add-number"><Input id="project-add-number" className="w-28" inputMode="numeric" value={addNumber} onChange={(event) => setAddNumber(event.target.value)} placeholder="42" /></Field>
                                     <Field label="Kind" htmlFor="project-add-kind">
-                                        <select id="project-add-kind" className="h-9 rounded-md border bg-background px-2 text-sm" value={kind} onChange={(event) => setKind(event.target.value as 'issue' | 'pull_request')}>
+                                        <select id="project-add-kind" className="h-9 w-full rounded-md border bg-background px-2 text-sm" value={kind} onChange={(event) => setKind(event.target.value as 'issue' | 'pull_request')}>
                                             <option value="issue">Issue</option>
                                             <option value="pull_request">Pull request</option>
                                         </select>

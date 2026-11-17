@@ -4,6 +4,7 @@ import { ShieldCheckIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { Field, Notice, SelectField } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
 import type { HostStatus } from './types';
@@ -25,8 +26,8 @@ export function GithubBranchProtection({ status }: { status: HostStatus }) {
     return (
         <Card>
             <CardHeader>
-                <CardTitle className="flex items-center gap-2"><ShieldCheckIcon className="size-4" />Branch protection</CardTitle>
-                <CardDescription>What GitHub requires before a commit reaches this branch. Read-only: change the rule on GitHub itself.</CardDescription>
+                <CardTitle className="flex items-center gap-2"><ShieldCheckIcon className="size-4" />Branch protection{!query.isLoading ? <DataSourceBadge source={query.data ? 'measured' : 'unreported'} detail="Read from GitHub's classic branch protection endpoint for one branch." /> : null}</CardTitle>
+                <CardDescription>Classic branch protection rules only. GitHub rulesets (the newer rules API) are not read here, so a branch protected only by a ruleset can show as unprotected. Read-only: change the rule on GitHub itself.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
                 <div className="flex flex-wrap items-end gap-2">
@@ -49,7 +50,7 @@ export function GithubBranchProtection({ status }: { status: HostStatus }) {
                 {query.isLoading ? <p className="text-sm text-muted-foreground">Reading the rule…</p> : query.isError ? (
                     <Notice tone="warn" title="Could not read the branch protection">{query.error.message}</Notice>
                 ) : rule ? (
-                    <dl className="grid grid-cols-[10rem_1fr] gap-x-3 gap-y-1.5 text-sm">
+                    <dl className="grid gap-x-3 gap-y-1.5 break-words text-sm sm:grid-cols-[10rem_1fr]">
                         <dt className="text-muted-foreground">Protected</dt>
                         <dd><Badge variant={rule.protected ? 'default' : 'secondary'} className="font-normal">{rule.protected ? 'yes' : 'no'}</Badge></dd>
                         <dt className="text-muted-foreground">Required checks</dt>
@@ -72,11 +73,12 @@ export function GithubBranchProtection({ status }: { status: HostStatus }) {
                         <dt className="text-muted-foreground">Push restrictions</dt>
                         <dd>{rule.restrictions ? [rule.restrictions.users.length ? `users: ${names(rule.restrictions.users)}` : null, rule.restrictions.teams.length ? `teams: ${names(rule.restrictions.teams)}` : null, rule.restrictions.apps.length ? `apps: ${names(rule.restrictions.apps)}` : null].filter(Boolean).join(' · ') || 'nobody listed' : 'none'}</dd>
                         <dt className="text-muted-foreground">Force pushes</dt>
-                        <dd>{rule.allowForcePushes === null ? '—' : rule.allowForcePushes ? 'allowed' : 'blocked'}</dd>
+                        <dd>{rule.allowForcePushes === null ? 'not reported' : rule.allowForcePushes ? 'allowed' : 'blocked'}</dd>
                         <dt className="text-muted-foreground">Linear history</dt>
-                        <dd>{rule.requiredLinearHistory === null ? '—' : rule.requiredLinearHistory ? 'required' : 'not required'}</dd>
+                        <dd>{rule.requiredLinearHistory === null ? 'not reported' : rule.requiredLinearHistory ? 'required' : 'not required'}</dd>
                     </dl>
-                ) : null}
+                ) : <p className="text-sm text-muted-foreground">This platform does not expose branch protection.</p>}
+                <p className="text-xs text-muted-foreground">Only the classic rule for this branch is read. Rulesets, organization-level rules and repository rules that GitHub applies through the newer rules API are not shown.</p>
                 {rule?.notes.map((note) => <p key={note} className="text-xs text-muted-foreground">{note}</p>)}
             </CardContent>
         </Card>

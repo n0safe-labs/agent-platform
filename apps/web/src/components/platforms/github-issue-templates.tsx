@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { EmptyState, Field, LoadingButton, Notice, SelectField, toast } from '@/components/app/kit';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { orpc } from '@/lib/api';
 import type { HostStatus } from './types';
 
@@ -73,8 +74,8 @@ export function GithubIssueTemplates({ status }: { status: HostStatus }) {
     return (
         <Card>
             <CardHeader>
-                <CardTitle className="flex items-center gap-2"><FileTextIcon className="size-4" />Issue templates</CardTitle>
-                <CardDescription>Open an issue from the repository&apos;s own template, filling in the fields it asks for.</CardDescription>
+                <CardTitle className="flex items-center gap-2"><FileTextIcon className="size-4" />Issue templates{templates.data ? <DataSourceBadge source={templates.data.templates.length ? 'measured' : 'unreported'} detail={templates.data.templates.length ? `${templates.data.templates.length} template(s) read from .github/ISSUE_TEMPLATE.` : 'GitHub returned no template. An empty answer cannot be told apart from a missing contents read.'} /> : null}</CardTitle>
+                <CardDescription>Open an issue from the repository&apos;s own template, filling in the fields it asks for. Templates are read from <code>.github/ISSUE_TEMPLATE</code> on the default branch.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
                 <SelectField label="Repository" value={repository} options={status.repositories.map((entry) => ({ value: entry.fullName, label: entry.fullName }))} onChange={(value) => setRepository(String(value))} />
@@ -92,7 +93,7 @@ export function GithubIssueTemplates({ status }: { status: HostStatus }) {
                         ))}
                     </ul>
                 ) : (
-                    <EmptyState title="No issue template">This repository has no template under <code>.github/ISSUE_TEMPLATE</code>.</EmptyState>
+                    <EmptyState title="No issue template returned">GitHub returned nothing from <code>.github/ISSUE_TEMPLATE</code>. That can also mean the App cannot read the directory; it is not proof that no template exists.</EmptyState>
                 )}
                 <Dialog open={Boolean(chosen)} onOpenChange={(isOpen) => { if (!isOpen) setChosen(null); }}>
                     <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">

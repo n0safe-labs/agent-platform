@@ -69,6 +69,17 @@ export function JiraActions({ status }: { status: HostStatus }) {
             onError: (error) => toast.error(error.message),
         }),
     );
+    if (!status.configured) return (
+        <Card>
+            <CardHeader>
+                <CardTitle className="flex items-center gap-2"><ArrowRightIcon className="size-4" />Ticket actions</CardTitle>
+                <CardDescription>Move a ticket through its Jira workflow, or reply on it as the bot.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Notice tone="info" title="Jira is not connected">Connect the Jira bot account on the Platforms page to read transitions, move tickets and comment.</Notice>
+            </CardContent>
+        </Card>
+    );
     if (!status.scopes.length) return null;
     return (
         <Card>
@@ -140,7 +151,7 @@ export function JiraActions({ status }: { status: HostStatus }) {
                                     <option value="">Move to…</option>
                                     {(transitions.data?.transitions ?? []).map((entry) => <option key={entry.id} value={entry.id}>{entry.name}{entry.to ? ` → ${entry.to}` : ''}</option>)}
                                 </select>
-                            ) : <span className="text-xs text-muted-foreground">No transition available to the bot right now.</span>}
+                            ) : <span className="text-xs text-muted-foreground">No transition was reported for this ticket; the bot may lack the Transition issues permission.</span>}
                         </div>
                         <Textarea aria-label="Comment with the transition" rows={2} value={transitionComment} onChange={(event) => setTransitionComment(event.target.value)} placeholder="Optional comment posted before the move" />
                         <div>

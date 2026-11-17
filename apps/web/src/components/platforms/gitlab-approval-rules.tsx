@@ -4,6 +4,7 @@ import { UsersIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { Field, Notice, SelectField } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
 import type { HostStatus } from './types';
@@ -22,11 +23,12 @@ export function GitlabApprovalRules({ status }: { status: HostStatus }) {
     });
     if (!status.scopes.length) return null;
     const summary = query.data;
+    const unsupported = Boolean(summary && summary.rules.length === 0 && summary.notes.some((note) => /does not expose approval|^Approvals:|^Approval rules:/i.test(note)));
     return (
         <Card>
             <CardHeader>
-                <CardTitle className="flex items-center gap-2"><UsersIcon className="size-4" />Approval rules</CardTitle>
-                <CardDescription>Who has to approve a merge request, who has, and how many approvals are still missing.</CardDescription>
+                <CardTitle className="flex items-center gap-2"><UsersIcon className="size-4" />Approval rules{summary ? <DataSourceBadge source={unsupported ? 'unreported' : 'measured'} detail={unsupported ? 'This GitLab instance did not report approval state. That is not zero approvals.' : 'Read from the GitLab merge-request approvals endpoints.'} /> : null}</CardTitle>
+                <CardDescription>Who has to approve a merge request, who has, and how many approvals are still missing. Approval endpoints are optional on GitLab: a self-managed instance may not expose them at all.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-3">
                 <div className="flex flex-wrap items-end gap-2">
@@ -39,9 +41,13 @@ export function GitlabApprovalRules({ status }: { status: HostStatus }) {
                 </div>
                 {query.isLoading ? <p className="text-sm text-muted-foreground">Reading the rules…</p> : query.isError ? (
                     <Notice tone="warn" title="Could not read the approval rules">{query.error.message}</Notice>
+                ) : summary && unsupported ? (
+                    <Notice tone="warn" title="This GitLab instance does not expose approval state">
+                        Approval state for this merge request was not reported, so the number of approvals is unknown. This is not zero approvals.
+                    </Notice>
                 ) : summary ? (
                     <div className="grid gap-2">
-                        <div className="flex flex-wrap items-center gap-2 text-sm">
+                        <div className="flex flex-wrap items-center gap-2 break-words text-sm">
                             <Badge variant={summary.approvalsLeft === 0 ? 'default' : 'secondary'} className="font-normal">{summary.approvalsLeft === 0 ? 'approved' : `${summary.approvalsLeft} left`}</Badge>
                             <span className="text-xs text-muted-foreground">{summary.approvedBy.length} of {summary.approvalsRequired} required approval{summary.approvalsRequired === 1 ? '' : 's'}</span>
                             {summary.approvedBy.length ? <span className="text-xs text-muted-foreground">by {summary.approvedBy.join(', ')}</span> : null}
