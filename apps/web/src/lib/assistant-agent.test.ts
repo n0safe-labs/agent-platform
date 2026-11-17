@@ -110,7 +110,7 @@ describe('inline progress and the task board', () => {
     it('keeps the limit but never hides blocked or running work behind finished cards', () => {
         const cards = inlineAgentCards([staleDone, freshDone, running, blocked], { now, limit: 2 });
         expect(cards.map((card) => card.jobId)).toEqual(['blocked', 'running']);
-        expect(INLINE_AGENT_FINISHED_MS).toBe(15 * 60_000);
+        expect(INLINE_AGENT_FINISHED_MS).toBe(2 * 60_000);
         expect(inlineAgentCards([], { now })).toEqual([]);
     });
 
