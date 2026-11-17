@@ -59,10 +59,8 @@ export interface AssistantThreadProps {
     /** Messages pinned in this conversation; the chat page owns the storage. */
     pins?: PinnedMessage[] | undefined;
     onTogglePin?: ((message: AssistantMessage) => void) | undefined;
-    /** The conversation's sub-agents, shown inline and summarized in the usage and permission panels. */
+    /** The conversation's sub-agents, shown inline with their own activity. */
     agents?: SubAgent[] | undefined;
-    /** Open the full task board; the chat page owns the sheet. */
-    onOpenBoard?: (() => void) | undefined;
 }
 
 /** A step that never finished (the assistant was stopped or the server restarted) is shown as interrupted, not spinning. */
@@ -110,7 +108,7 @@ function BackgroundFeed({ events, onAsk, onDismiss }: { events: BackgroundEvent[
 }
 
 /** One conversation: the messages, the live work timeline, the composer. Used by the chat page and the side panel. */
-export function AssistantThread({ conversationId, onConversationId, compact = false, context, autoSend, onAutoSent, focusMessageId, focusTick = 0, pins, onTogglePin, agents = [], onOpenBoard }: AssistantThreadProps) {
+export function AssistantThread({ conversationId, onConversationId, compact = false, context, autoSend, onAutoSent, focusMessageId, focusTick = 0, pins, onTogglePin, agents = [] }: AssistantThreadProps) {
     const queryClient = useQueryClient();
     const { isMember, isAdmin } = useAuth();
     const { draft, setDraft, input, fill } = useDraft(conversationId ?? 'new');
@@ -431,7 +429,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                     )}
                 </div>
                 <div ref={scroller} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain scrollbar-thin">
-                    <div ref={content} className={cn('mx-auto grid w-full max-w-[46rem]', compact ? 'gap-4 px-3 py-4' : 'gap-6 px-4 py-6 sm:px-6')} role="log" aria-live="polite" aria-relevant="additions text" aria-busy={busy}>
+                    <div ref={content} className={cn('mx-auto grid w-full min-w-0 max-w-[60rem] overflow-x-hidden', compact ? 'gap-4 px-3 py-4' : 'gap-6 px-4 py-6 sm:px-6')} role="log" aria-live="polite" aria-relevant="additions text" aria-busy={busy}>
                         {loading ? (
                             <div className="grid gap-5" aria-label="Loading the conversation">
                                 <Skeleton className="ml-auto h-9 w-2/5 rounded-2xl" />
@@ -539,7 +537,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
                             );
                         })}
                         <BackgroundFeed events={background} onAsk={(event) => fill(backgroundPrompt(event))} onDismiss={() => setBackground([])} />
-                        <InlineAgentProgress agents={agents} onOpenBoard={onOpenBoard} />
+                        {conversationId ? <InlineAgentProgress agents={agents} conversationId={conversationId} /> : null}
                         {pending ? <UserMessage content={pending} createdAt="" pending /> : null}
                         {waitingForFirstStep ? <AssistantTurn before={<Typing />} /> : null}
                     </div>
@@ -552,7 +550,7 @@ export function AssistantThread({ conversationId, onConversationId, compact = fa
             </div>
 
             <div className={cn('border-t bg-background/80 backdrop-blur', compact ? 'p-3' : 'px-4 py-3 sm:px-6')}>
-                <div className="mx-auto grid max-w-[46rem] gap-2">
+                <div className="mx-auto grid w-full min-w-0 max-w-[60rem] gap-2">
                     {send.isError ? (
                         <Notice tone="err" title="The assistant could not answer">
                             {send.error.message}

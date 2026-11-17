@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ActivityIcon, CornerDownLeftIcon, ExternalLinkIcon, FolderGit2Icon, MessageSquareIcon, SquareIcon } from 'lucide-react';
+import { ActivityIcon, CornerDownLeftIcon, FolderGit2Icon, MessageSquareIcon, SquareIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
 import { StatusBadge } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
 import { MAX_AGENT_TEXT, agentActivity, agentGroup, agentPlace, agentPulse, agentStateLabel, agentSummaryExcerpt, agentTiming, agentTone, validateAgentText, type SubAgent } from '@/lib/assistant-agent';
 import { cn } from '@/lib/utils';
+import { AgentTranscript } from './agent-transcript';
 
 const groupHint: Record<string, string | undefined> = {
     waiting: 'Blocked until you respond.',
@@ -33,7 +33,7 @@ export function AgentCard({ agent, conversationId }: { agent: SubAgent; conversa
     const key = orpc.assistant.agents.queryKey({ input: { conversationId } });
     const store = (updated: SubAgent) =>
         queryClient.setQueryData(key, (old: { agents: SubAgent[] } | undefined) =>
-            old ? { agents: old.agents.map((entry) => (entry.jobId === updated.jobId ? updated : entry)) } : old,
+            old ? { agents: old.agents.map((entry) => (entry.id === updated.id ? updated : entry)) } : old,
         );
     const refresh = () => queryClient.invalidateQueries({ queryKey: key });
 
@@ -43,7 +43,7 @@ export function AgentCard({ agent, conversationId }: { agent: SubAgent; conversa
         setAnswer('');
         setError(null);
         setConfirmStop(false);
-    }, [agent.jobId]);
+    }, [agent.id]);
 
     const sendMessage = useMutation(
         orpc.assistant.messageAgent.mutationOptions({
@@ -85,14 +85,14 @@ export function AgentCard({ agent, conversationId }: { agent: SubAgent; conversa
         if (problem) return setError(problem);
         if (sendMessage.isPending) return;
         setError(null);
-        sendMessage.mutate({ conversationId, jobId: agent.jobId, text: message.trim().slice(0, MAX_AGENT_TEXT) });
+        sendMessage.mutate({ conversationId, agentId: agent.id, text: message.trim().slice(0, MAX_AGENT_TEXT) });
     };
     const submitAnswer = () => {
         const problem = validateAgentText(answer);
         if (problem) return setError(problem);
         if (sendAnswer.isPending) return;
         setError(null);
-        sendAnswer.mutate({ conversationId, jobId: agent.jobId, answer: answer.trim().slice(0, MAX_AGENT_TEXT) });
+        sendAnswer.mutate({ conversationId, agentId: agent.id, answer: answer.trim().slice(0, MAX_AGENT_TEXT) });
     };
 
     const focusAnswer = () => {
@@ -133,6 +133,8 @@ export function AgentCard({ agent, conversationId }: { agent: SubAgent; conversa
             </p>
             {summary ? <p className="mt-1 line-clamp-3 text-xs text-foreground/80">{summary}</p> : null}
             {groupHint[group] ? <p className="mt-1 text-[11px] text-muted-foreground">{groupHint[group]}</p> : null}
+
+            <AgentTranscript conversationId={conversationId} agentId={agent.id} live={group !== 'done'} className="mt-2 rounded-lg border bg-background/60 px-2 py-1.5" />
 
             {question ? (
                 <form
@@ -194,7 +196,6 @@ export function AgentCard({ agent, conversationId }: { agent: SubAgent; conversa
             {error ? <p className="mt-1.5 text-xs text-destructive" role="alert">{error}</p> : null}
 
             <footer className="mt-2 flex flex-wrap items-center gap-1">
-                <Button asChild size="xs" variant="ghost"><Link to="/jobs/$jobId" params={{ jobId: agent.jobId }} aria-label={`Open the job of ${agent.title}`}><ExternalLinkIcon />Open job</Link></Button>
                 {group !== 'done' ? (
                     <Button type="button" size="xs" variant="ghost" aria-expanded={messageOpen} onClick={() => { setMessageOpen((open) => !open); setError(null); requestAnimationFrame(() => messageRef.current?.focus()); }}>
                         <MessageSquareIcon />Message
@@ -207,7 +208,7 @@ export function AgentCard({ agent, conversationId }: { agent: SubAgent; conversa
                     confirmStop ? (
                         <span className="ml-auto flex items-center gap-1">
                             <Button type="button" size="xs" variant="ghost" onClick={() => setConfirmStop(false)}>Keep running</Button>
-                            <Button type="button" size="xs" variant="destructive" disabled={stop.isPending} onClick={() => stop.mutate({ conversationId, jobId: agent.jobId })}>
+                            <Button type="button" size="xs" variant="destructive" disabled={stop.isPending} onClick={() => stop.mutate({ conversationId, agentId: agent.id })}>
                                 <SquareIcon />{stop.isPending ? 'Stopping…' : 'Stop now'}
                             </Button>
                         </span>

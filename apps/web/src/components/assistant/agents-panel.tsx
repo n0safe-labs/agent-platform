@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronRightIcon, GitForkIcon, LayoutGridIcon, PlusIcon, RotateCwIcon, UsersIcon } from 'lucide-react';
+import { GitForkIcon, PlusIcon, RotateCwIcon, UsersIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@n0safe-labs/ui/components/shadcn/sheet';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
@@ -8,7 +8,6 @@ import { EmptyState, Notice } from '@/components/app/kit';
 import { orpc } from '@/lib/api';
 import { AGENT_GROUPS, MAX_AGENT_INSTRUCTION, agentCounts, groupAgents, validateAgentStart, type AgentCounts, type AgentGroup, type AgentStartErrors, type SubAgent } from '@/lib/assistant-agent';
 import { cn } from '@/lib/utils';
-import { SubAgentsBoard } from './agent-board';
 import { AgentCard } from './agent-card';
 
 export interface SubAgentsView {
@@ -19,8 +18,6 @@ export interface SubAgentsView {
     error: string | null;
     refreshing: boolean;
     onRefresh: () => void;
-    /** Open the Kanban board; the chat page owns the sheet so the inline progress can open it too. */
-    onOpenBoard?: (() => void) | undefined;
 }
 
 /** The count and state of a conversation's sub-agents, for the button in the chat header. */
@@ -67,7 +64,7 @@ function NewAgentForm({ conversationId, onStarted, onCancel }: { conversationId:
         orpc.assistant.startAgent.mutationOptions({
             onSuccess: (data) => {
                 queryClient.setQueryData(orpc.assistant.agents.queryKey({ input: { conversationId } }), (old: { agents: SubAgent[] } | undefined) => ({
-                    agents: [data.agent, ...(old?.agents ?? []).filter((entry) => entry.jobId !== data.agent.jobId)],
+                    agents: [data.agent, ...(old?.agents ?? []).filter((entry) => entry.id !== data.agent.id)],
                 }));
                 setInstruction('');
                 setProject('');
@@ -152,7 +149,7 @@ function NewAgentForm({ conversationId, onStarted, onCancel }: { conversationId:
             {errors?.project || errors?.repository ? <p className="text-xs text-destructive" role="alert">{errors.project ?? errors.repository}</p> : null}
             {failure ? <Notice tone="err" title="Could not start the sub-agent">{failure}</Notice> : null}
             <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] text-muted-foreground">It works on its own and reports back here.</p>
+                <p className="text-[11px] text-muted-foreground">Its work appears here as it happens.</p>
                 <span className="flex items-center gap-1">
                     <Button type="button" size="xs" variant="ghost" onClick={onCancel} disabled={start.isPending}>Cancel</Button>
                     <Button type="submit" size="xs" disabled={start.isPending || !instruction.trim()}>
@@ -177,22 +174,17 @@ function AgentGroupSection({ group, agents, conversationId }: { group: AgentGrou
                 {label}
                 <span className="rounded-full bg-muted px-1.5 text-[10px] tabular-nums">{agents.length}</span>
             </h3>
-            {agents.map((agent) => <AgentCard key={agent.jobId} agent={agent} conversationId={conversationId} />)}
+            {agents.map((agent) => <AgentCard key={agent.id} agent={agent} conversationId={conversationId} />)}
         </section>
     );
 }
 
 /** Header, empty state, new-agent form and grouped cards. Shared by the desktop rail and the mobile sheet. */
-function SubAgentsPanel({ view, onCollapse }: { view: SubAgentsView; onCollapse?: (() => void) | undefined }) {
+function SubAgentsPanel({ view }: { view: SubAgentsView }) {
     const [formOpen, setFormOpen] = useState(false);
-    const [boardOpen, setBoardOpen] = useState(false);
     const groups = groupAgents(view.agents);
     const { counts } = view;
     const closeForm = () => setFormOpen(false);
-    const openBoard = () => {
-        if (view.onOpenBoard) view.onOpenBoard();
-        else setBoardOpen(true);
-    };
 
     return (
         <div className="flex h-full min-h-0 flex-col">
@@ -206,17 +198,9 @@ function SubAgentsPanel({ view, onCollapse }: { view: SubAgentsView; onCollapse?
                 <Button type="button" size="icon-xs" variant="ghost" aria-label="Refresh the sub-agents" title="Refresh" onClick={view.onRefresh} disabled={view.loading || view.refreshing}>
                     <RotateCwIcon className={cn(view.refreshing && 'animate-spin')} />
                 </Button>
-                <Button type="button" size="icon-xs" variant="ghost" aria-label="Open the task board" title="Task board" onClick={openBoard}>
-                    <LayoutGridIcon />
-                </Button>
                 <Button type="button" size="xs" variant={formOpen ? 'secondary' : 'outline'} aria-label={formOpen ? 'Close the new sub-agent form' : 'New sub-agent'} aria-expanded={formOpen} title="New sub-agent" onClick={() => setFormOpen((open) => !open)}>
                     <PlusIcon />New
                 </Button>
-                {onCollapse ? (
-                    <Button type="button" size="icon-xs" variant="ghost" aria-label="Collapse the sub-agents rail" title="Collapse" onClick={onCollapse}>
-                        <ChevronRightIcon />
-                    </Button>
-                ) : null}
             </header>
 
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5 scrollbar-thin">
@@ -235,37 +219,13 @@ function SubAgentsPanel({ view, onCollapse }: { view: SubAgentsView; onCollapse?
                             title="No sub-agents yet"
                             action={<Button type="button" size="sm" onClick={() => setFormOpen(true)}><PlusIcon />New sub-agent</Button>}
                         >
-                            A sub-agent is a job this conversation starts: it works on its own in a repository or project and reports back here. Jobs is the full history of all work; this rail only shows the ones tied to this chat.
+                            A sub-agent works on one question inside this chat. Its messages, reasoning and tool calls appear right here as it goes, and it asks only when it is blocked.
                         </EmptyState>
                     ) : null}
                     {AGENT_GROUPS.map((entry) => <AgentGroupSection key={entry.key} group={entry.key} agents={groups[entry.key]} conversationId={view.conversationId} />)}
                 </div>
             </div>
-            {!view.onOpenBoard ? <SubAgentsBoard conversationId={view.conversationId} agents={view.agents} open={boardOpen} onOpenChange={setBoardOpen} /> : null}
         </div>
-    );
-}
-
-/** The desktop rail: collapses to a slim strip that keeps the live count reachable. */
-export function SubAgentsRail({ view, open, onOpenChange }: { view: SubAgentsView; open: boolean; onOpenChange: (open: boolean) => void }) {
-    if (!open) {
-        return (
-            <aside className="hidden w-10 shrink-0 flex-col items-center border-l bg-muted/10 py-2 xl:flex" aria-label="Sub-agents (collapsed)">
-                <Button type="button" size="icon-xs" variant="ghost" aria-label="Expand the sub-agents rail" title="Sub-agents" onClick={() => onOpenChange(true)}>
-                    <UsersIcon />
-                </Button>
-                {view.counts.live ? (
-                    <span className="mt-1 rounded-full bg-info/15 px-1 py-0.5 text-[10px] font-medium text-info tabular-nums" aria-label={`${view.counts.live} live`}>
-                        {view.counts.live}
-                    </span>
-                ) : null}
-            </aside>
-        );
-    }
-    return (
-        <aside className="hidden w-72 shrink-0 flex-col border-l bg-muted/10 xl:flex 2xl:w-80" aria-label="Sub-agents">
-            <SubAgentsPanel view={view} onCollapse={() => onOpenChange(false)} />
-        </aside>
     );
 }
 
@@ -273,7 +233,7 @@ export function SubAgentsRail({ view, open, onOpenChange }: { view: SubAgentsVie
 export function SubAgentsSheet({ view, open, onOpenChange }: { view: SubAgentsView; open: boolean; onOpenChange: (open: boolean) => void }) {
     return (
         <Sheet open={open} onOpenChange={onOpenChange}>
-            <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-md">
+            <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 data-[side=right]:sm:max-w-xl">
                 <SheetHeader className="sr-only">
                     <SheetTitle>Sub-agents</SheetTitle>
                     <SheetDescription>The work this conversation started.</SheetDescription>

@@ -98,19 +98,26 @@ export class AssistantController {
         }));
     }
 
+    @Implement(assistantContract.agentTranscript)
+    agentTranscript() {
+        return implement(assistantContract.agentTranscript).handler(async ({ input }) => ({
+            events: await this.agents.transcript(input.conversationId, input.agentId, actorLabel(), input.limit),
+        }));
+    }
+
     @Implement(assistantContract.messageAgent)
     messageAgent() {
-        return implement(assistantContract.messageAgent).handler(async ({ input }) => ({ agent: await this.agents.message(input.conversationId, input.jobId, input.text, actorLabel()) }));
+        return implement(assistantContract.messageAgent).handler(async ({ input }) => ({ agent: await this.agents.message(input.conversationId, input.agentId, input.text, actorLabel()) }));
     }
 
     @Implement(assistantContract.answerAgent)
     answerAgent() {
-        return implement(assistantContract.answerAgent).handler(async ({ input }) => ({ agent: await this.agents.answer(input.conversationId, input.jobId, input.answer, actorLabel()) }));
+        return implement(assistantContract.answerAgent).handler(async ({ input }) => ({ agent: await this.agents.answer(input.conversationId, input.agentId, input.answer, actorLabel()) }));
     }
 
     @Implement(assistantContract.stopAgent)
     stopAgent() {
-        return implement(assistantContract.stopAgent).handler(async ({ input }) => ({ ok: await this.agents.stop(input.conversationId, input.jobId, input.reason, actorLabel()) }));
+        return implement(assistantContract.stopAgent).handler(async ({ input }) => ({ ok: await this.agents.stop(input.conversationId, input.agentId, input.reason, actorLabel()) }));
     }
 
     @Implement(assistantContract.createJobDraft)

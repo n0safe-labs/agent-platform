@@ -57,7 +57,7 @@ export function usageCost(usage: Pick<TokenUsage, 'inputTokens' | 'outputTokens'
 }
 
 export interface AgentUsageShare {
-    jobId: string;
+    id: string;
     title: string;
     inputTokens: number;
     outputTokens: number;
@@ -68,13 +68,13 @@ export interface AgentUsageShare {
 }
 
 /** Per sub-agent share of the reported usage; agents whose host reported nothing are shown with zero, not hidden. */
-export function agentUsageShares(agents: ReadonlyArray<Pick<SubAgent, 'jobId' | 'title' | 'usage'>>, price: ModelPrice | null): AgentUsageShare[] {
+export function agentUsageShares(agents: ReadonlyArray<Pick<SubAgent, 'id' | 'title' | 'usage'>>, price: ModelPrice | null): AgentUsageShare[] {
     const rows = agents.map((agent) => {
         const usage = agent.usage;
         const inputTokens = usage?.inputTokens ?? 0;
         const outputTokens = usage?.outputTokens ?? 0;
         return {
-            jobId: agent.jobId,
+            id: agent.id,
             title: agent.title,
             inputTokens,
             outputTokens,
@@ -98,7 +98,7 @@ export interface ConversationUsageSummary {
     totalCostUsd: number | null;
 }
 
-export function conversationUsageSummary(messages: ReadonlyArray<UsageMessage>, agents: ReadonlyArray<Pick<SubAgent, 'jobId' | 'title' | 'usage'>>, price: ModelPrice | null): ConversationUsageSummary {
+export function conversationUsageSummary(messages: ReadonlyArray<UsageMessage>, agents: ReadonlyArray<Pick<SubAgent, 'id' | 'title' | 'usage'>>, price: ModelPrice | null): ConversationUsageSummary {
     const assistant = conversationUsage(messages);
     const shares = agentUsageShares(agents, price);
     const agentTokens = shares.reduce((sum, share) => sum + share.tokens, 0);

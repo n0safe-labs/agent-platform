@@ -88,7 +88,7 @@ export function UsageMeter({ conversationId, messages, agents, model }: { conver
                         <p className="font-medium text-foreground">Per sub-agent</p>
                         <ul className="grid gap-1">
                             {summary.agents.map((share) => (
-                                <li key={share.jobId} className="flex items-center justify-between gap-2">
+                                <li key={share.id} className="flex items-center justify-between gap-2">
                                     <span className="min-w-0 flex-1 truncate" title={share.title}>{share.title}</span>
                                     <span className="shrink-0 tabular-nums text-muted-foreground">{compactTokens(share.tokens)} · {share.percent}%{share.costUsd === null ? '' : ` · ${formatCost(share.costUsd, 'USD')}`}</span>
                                 </li>

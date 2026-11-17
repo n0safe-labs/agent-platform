@@ -86,11 +86,10 @@ describe('assistant sub-agents: listing', () => {
         const agents = await b.service.list(CONVERSATION, 'sam');
 
         expect(b.conversationsRepo.assistantAgents).toHaveBeenCalledWith(CONVERSATION);
-        expect(agents.map((agent) => agent.jobId)).toEqual([AGENT_B, AGENT_A]);
+        expect(agents.map((agent) => agent.id)).toEqual([AGENT_B, AGENT_A]);
         expect(agents[0]).toMatchObject({
             state: 'WAITING_FOR_INPUT',
             question: '1. Which branch?\n2. Which environment?',
-            href: `/jobs/${AGENT_B}`,
             lastActivity: { type: 'agent.questions', at: '2026-11-16T09:01:05.000Z' },
         });
         expect(agents[1]).toMatchObject({ summary: 'Root cause: the token expires.\nMore detail.', question: null, lastActivity: { type: 'job.started' } });
@@ -101,6 +100,20 @@ describe('assistant sub-agents: listing', () => {
         const b = build();
         await expect(b.service.list(CONVERSATION, 'kim')).rejects.toThrow(NotFoundException);
         expect(b.conversationsRepo.assistantAgents).not.toHaveBeenCalled();
+    });
+});
+
+describe('assistant sub-agents: transcript', () => {
+    it('returns what one agent did, for the owner only', async () => {
+        const events = [
+            { type: 'agent.tool.call', message: 'Reading the checkout flow', createdAt: '2026-11-16T09:01:01.000Z', payload: { name: 'read_file' } },
+            { type: 'agent.message', message: 'The token is refreshed in checkout.ts', createdAt: '2026-11-16T09:01:02.000Z', payload: null },
+        ];
+        const b = build({ events: { [AGENT_A]: events } });
+
+        await expect(b.service.transcript(CONVERSATION, AGENT_A, 'sam', 50)).resolves.toEqual(events);
+        expect(b.jobsService.getEvents).toHaveBeenCalledWith(AGENT_A, 0, 50, true);
+        await expect(b.service.transcript(CONVERSATION, AGENT_A, 'kim')).rejects.toThrow(NotFoundException);
     });
 });
 
@@ -123,14 +136,14 @@ describe('assistant sub-agents: starting', () => {
                 idempotencyKey: expect.stringMatching(/^[0-9a-f]{48}$/),
             }),
         );
-        expect(agent).toMatchObject({ jobId: AGENT_B, title: 'Checkout token', state: 'QUEUED', href: `/jobs/${AGENT_B}` });
+        expect(agent).toMatchObject({ id: AGENT_B, title: 'Checkout token', state: 'QUEUED' });
     });
 
     it('uses the conversation scope when no project is named, and returns the job that already has the instruction', async () => {
         const existing = job({ id: AGENT_A, originConversationId: CONVERSATION });
         const b = build({ conversations: [{ id: CONVERSATION, owner: 'sam', scope: 'github:N0SAFE/deployer' }], existingKeyJob: existing });
         const agent = await b.service.start(CONVERSATION, 'sam', { instruction: 'same question' });
-        expect(agent.jobId).toBe(AGENT_A);
+        expect(agent.id).toBe(AGENT_A);
         expect(b.reviews.request).not.toHaveBeenCalled();
         expect(b.jobsRepository.patch).not.toHaveBeenCalled();
     });
@@ -201,7 +214,7 @@ describe('the sub-agent tools', () => {
         expect(definition('start_agent')!.description).toMatch(/start_investigation/);
         expect(definition('start_agent')!.description).toMatch(/cannot answer directly/);
         expect(definition('answer_agent')!.description).toMatch(/waiting for input/);
-        expect(definition('message_agent')!.parameters).toMatchObject({ required: ['jobId', 'text'] });
-        expect(definition('stop_agent')!.parameters).toMatchObject({ required: ['jobId'] });
+        expect(definition('message_agent')!.parameters).toMatchObject({ required: ['agentId', 'text'] });
+        expect(definition('stop_agent')!.parameters).toMatchObject({ required: ['agentId'] });
     });
 });

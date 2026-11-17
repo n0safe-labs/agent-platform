@@ -164,6 +164,7 @@ export const SAMPLES: Record<string, SampleRule> = {
     'skills.resolve': { from: [], build: () => ({ projectScope: 'smoke:project' }) },
     'skills.autocomplete': { from: [], build: () => ({ projectScope: 'smoke:project', query: 'release' }) },
     'assistant.agents': { from: ['assistant.conversations'], build: (b) => { const row = first(b['assistant.conversations'], 'conversations'); return row ? all({ conversationId: str(row.id) }) : undefined; } },
+    'assistant.agentTranscript': { from: ['assistant.conversations'], build: (b) => { const row = first(b['assistant.conversations'], 'conversations'); return row ? all({ conversationId: str(row.id), agentId: '00000000-0000-0000-0000-000000000000' }) : undefined; } },
     'promptPreview.forJob': { from: ['agentJobs.list'], build: firstJobId },
     'promptPreview.sections': { from: [], build: () => ({ scope: 'github:smoke/project' }) },
     'runbooks.get': { from: ['runbooks.list'], build: (b) => { const row = first(b['runbooks.list'], 'runbooks'); return row ? all({ scope: str(row.scope), key: str(row.key) }) : undefined; } },

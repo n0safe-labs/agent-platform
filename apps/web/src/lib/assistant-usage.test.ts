@@ -3,7 +3,7 @@ import type { ModelPrice } from '@agent-platform/api-contracts';
 import { CALL_OVERHEAD_TOKENS, agentUsageShares, budgetPressure, conversationUsage, conversationUsageSummary, estimateTokens, usageCost } from './assistant-usage';
 
 const price: ModelPrice = { model: 'test-model', inputPerMillion: 2, outputPerMillion: 10 };
-const agent = (jobId: string, inputTokens: number, outputTokens: number) => ({ jobId, title: jobId, usage: { inputTokens, outputTokens, calls: 1 } });
+const agent = (id: string, inputTokens: number, outputTokens: number) => ({ id, title: id, usage: { inputTokens, outputTokens, calls: 1 } });
 
 describe('usage math', () => {
     it('counts one model call per assistant message and estimates tokens from the text', () => {
@@ -31,11 +31,11 @@ describe('usage math', () => {
 
     it('gives each sub-agent a share of the reported tokens, largest first', () => {
         const shares = agentUsageShares([agent('small', 100, 100), agent('large', 600, 200)], price);
-        expect(shares.map((share) => share.jobId)).toEqual(['large', 'small']);
+        expect(shares.map((share) => share.id)).toEqual(['large', 'small']);
         expect(shares[0]).toMatchObject({ tokens: 800, percent: 80, costUsd: 0.0032 });
         expect(shares[1]).toMatchObject({ tokens: 200, percent: 20 });
         expect(shares.reduce((sum, share) => sum + share.percent, 0)).toBe(100);
-        expect(agentUsageShares([{ jobId: 'quiet', title: 'quiet', usage: null }], price)[0]).toMatchObject({ tokens: 0, percent: 0, costUsd: null });
+        expect(agentUsageShares([{ id: 'quiet', title: 'quiet', usage: null }], price)[0]).toMatchObject({ tokens: 0, percent: 0, costUsd: null });
     });
 
     it('adds the assistant and the sub-agents, and refuses a partial total when a price is missing', () => {

@@ -9,7 +9,6 @@ import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { toast } from '@/components/app/kit';
 import { ArtifactButton } from '@/components/assistant/artifacts';
 import { SubAgentsButton, SubAgentsSheet, subAgentsView } from '@/components/assistant/agents-panel';
-import { SubAgentsBoard } from '@/components/assistant/agent-board';
 import { useSubAgents } from '@/components/assistant/use-sub-agents';
 import { ConversationList } from '@/components/assistant/conversation-list';
 import { PinnedPopover, usePinnedMessages } from '@/components/assistant/pinned';
@@ -73,8 +72,6 @@ function ChatPage() {
     const [drawerOpen, setDrawerOpen] = useState(false);
     // The right rail of sub-agents; the same panel opens as a sheet on a phone.
     const [agentsSheetOpen, setAgentsSheetOpen] = useState(false);
-    // The Kanban board of this conversation's sub-agents; the rail and the inline cards both open it.
-    const [boardOpen, setBoardOpen] = useState(false);
     // What was last read per conversation, so the list can mark the ones with something new.
     const [seen, setSeen] = useState<SeenMap>({});
     // A message to jump to, with a tick so jumping to the same one again still scrolls.
@@ -97,11 +94,7 @@ function ChatPage() {
     const work = useMemo(() => relatedJobs(currentThread.data?.messages ?? []), [currentThread.data]);
     const artifacts = useMemo(() => artifactsFromMessages(currentThread.data?.messages ?? []), [currentThread.data]);
     const subAgents = useSubAgents(conversationId, Boolean(currentThread.data?.conversation.busy));
-    const openBoard = () => {
-        setAgentsSheetOpen(false);
-        setBoardOpen(true);
-    };
-    const agentsView = { ...subAgentsView(conversationId ?? '', subAgents), onOpenBoard: openBoard };
+    const agentsView = subAgentsView(conversationId ?? '', subAgents);
 
     useEffect(() => {
         setTabIds(readTabs());
@@ -350,7 +343,6 @@ function ChatPage() {
                                 pins={pins}
                                 onTogglePin={togglePin}
                                 agents={subAgents.agents}
-                                onOpenBoard={openBoard}
                             />
                         ) : null}
                     </div>
@@ -358,7 +350,6 @@ function ChatPage() {
             </section>
 
             {conversationId ? <SubAgentsSheet view={agentsView} open={agentsSheetOpen} onOpenChange={setAgentsSheetOpen} /> : null}
-            {conversationId ? <SubAgentsBoard conversationId={conversationId} agents={subAgents.agents} open={boardOpen} onOpenChange={setBoardOpen} /> : null}
 
             <Dialog open={renameOpen} onOpenChange={setRenameOpen}>
                 <DialogContent className="sm:max-w-sm">

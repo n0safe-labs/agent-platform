@@ -12,7 +12,7 @@ import { usageFromEvents } from '@/modules/costs/costs.logic';
 
 /** A job the assistant started for one conversation: shown, messageable and answerable from the chat. */
 export interface AssistantAgentView {
-    jobId: string;
+    id: string;
     title: string;
     state: string;
     role: string;
@@ -20,7 +20,6 @@ export interface AssistantAgentView {
     project: string | null;
     createdAt: string;
     updatedAt: string;
-    href: string;
     lastActivity: { type: string; message: string | null; at: string } | null;
     question: string | null;
     summary: string | null;
@@ -166,6 +165,12 @@ export class AssistantAgentsService {
         return true;
     }
 
+    /** The events behind one sub-agent, so the chat can show its live transcript instead of a card linking elsewhere. */
+    async transcript(conversationId: string, agentId: string, actor: string, limit = 300) {
+        const job = await this.agent(conversationId, agentId, actor);
+        return await this.jobs.getEvents(job.id, 0, limit, true);
+    }
+
     /** The project or repository the agent works in: the conversation's scope, or a loose name resolved like find_projects does. */
     private async resolveWork(scope: string | null, projectInput?: string, repositoryInput?: string): Promise<{ platform?: string; scope?: string; repository?: string }> {
         const project = projectInput?.trim();
@@ -214,7 +219,7 @@ export class AssistantAgentsService {
         const visible = events.filter((event) => !isTelemetry(event.type));
         const last = visible.at(-1) ?? null;
         return {
-            jobId: job.id,
+            id: job.id,
             title: job.issueTitle ?? `Investigate: ${job.repositoryFullName}`,
             state: job.state,
             role: job.role,
@@ -222,7 +227,6 @@ export class AssistantAgentsService {
             project: job.sourceScope ?? job.repositoryFullName ?? null,
             createdAt: iso(job.createdAt),
             updatedAt: iso(job.updatedAt),
-            href: `/jobs/${job.id}`,
             lastActivity: last ? { type: last.type, message: last.message?.slice(0, 500) ?? null, at: last.createdAt } : null,
             question: job.state === 'WAITING_FOR_INPUT' ? pendingQuestion(events) : null,
             summary: summaryOf(job),
