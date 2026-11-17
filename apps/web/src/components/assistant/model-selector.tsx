@@ -42,16 +42,16 @@ export function ModelSelector({ storageKey, choice, onChange, effective }: Model
             <PopoverTrigger asChild>
                 <button
                     type="button"
-                    className={cn('inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', warning ? 'border-warning/50 text-warning' : chosen ? 'border-primary/40 bg-primary/5' : 'text-muted-foreground')}
+                    className={cn('inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', warning ? 'border-warning/50 text-warning' : chosen ? 'border-primary/40 bg-primary/5' : 'text-muted-foreground')}
                     aria-label="Provider, model and harness for this conversation"
                     title={warning ?? 'Provider, model and harness for this conversation'}
                 >
                     <CpuIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{choiceLabel(choice, effective)}</span>
+                    <span className="min-w-0 truncate">{choiceLabel(choice, effective)}</span>
                     {warning ? <AlertTriangleIcon className="size-3 shrink-0" aria-hidden="true" /> : null}
                 </button>
             </PopoverTrigger>
-            <PopoverContent align="start" className="grid w-80 gap-3 p-3">
+            <PopoverContent align="start" className="grid w-80 max-w-[calc(100vw-2rem)] gap-3 p-3">
                 <div className="grid gap-1">
                     <label className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase" htmlFor={`${storageKey}-provider`}>Provider</label>
                     <select

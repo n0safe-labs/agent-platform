@@ -57,9 +57,9 @@ function ScopePicker({ places, value, onChange }: { places: Place[]; value: stri
     return (
         <Popover open={open} onOpenChange={(next) => { setOpen(next); if (!next) setFilter(''); }}>
             <PopoverTrigger asChild>
-                <button type="button" className={cn('inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', chosen ? 'border-primary/40 bg-primary/5 text-foreground' : 'text-muted-foreground')} aria-label={chosen ? `Project: ${chosen.label}. Change` : 'Pick a project (optional)'}>
+                <button type="button" className={cn('inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', chosen ? 'border-primary/40 bg-primary/5 text-foreground' : 'text-muted-foreground')} aria-label={chosen ? `Project: ${chosen.label}. Change` : 'Pick a project (optional)'}>
                     <FolderGit2Icon className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{chosen ? chosen.label : 'No project'}</span>
+                    <span className="min-w-0 truncate">{chosen ? chosen.label : 'No project'}</span>
                     <ChevronsUpDownIcon className="size-3 shrink-0 opacity-60" aria-hidden="true" />
                 </button>
             </PopoverTrigger>
@@ -293,7 +293,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
     };
 
     return (
-        <div className="grid gap-2">
+        <div className="grid min-w-0 gap-2">
             {attachments.length ? (
                 <ul className="flex flex-wrap gap-1.5" aria-label="Attached files">
                     {attachments.map((file) => (
@@ -328,7 +328,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                 </div>
             ) : null}
             <form
-                className={cn('relative rounded-2xl border bg-card shadow-xs transition-shadow focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40', !ready && 'opacity-70', dragging && 'border-info ring-2 ring-info/30')}
+                className={cn('relative min-w-0 overflow-hidden rounded-2xl border bg-card shadow-xs transition-shadow focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40', !ready && 'opacity-70', dragging && 'border-info ring-2 ring-info/30')}
                 onSubmit={(event) => {
                     event.preventDefault();
                     send();
@@ -472,7 +472,7 @@ export function Composer({ draft, setDraft, inputRef, fill, onSubmit, ready, bus
                         }
                     }}
                 />
-                <div className="flex items-center gap-2 px-2.5 pb-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2 px-2.5 pb-2">
                     <input
                         ref={fileInput}
                         type="file"
