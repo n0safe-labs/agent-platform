@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCwIcon, WifiIcon, WifiOffIcon } from 'lucide-react';
+import { RefreshCwIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
-import { StatusBadge } from '@/components/app/kit';
+import { ConnectionBadge, type ConnectionState } from '@/components/app/data-source';
 import { useNow } from '@/components/session/use-job-session';
 import { apiBaseUrl } from '@/lib/api';
 
@@ -68,19 +68,24 @@ export function useJobStreamMonitor(jobId: string, live: boolean): { status: Str
     return { status, lastEventAt };
 }
 
-const TONE: Record<StreamStatus, 'ok' | 'warn' | 'err' | 'plain'> = { connected: 'ok', connecting: 'warn', reconnecting: 'warn', stale: 'err', offline: 'err', complete: 'plain' };
+const STATE: Record<StreamStatus, ConnectionState> = {
+    connecting: 'connecting',
+    connected: 'connected',
+    reconnecting: 'reconnecting',
+    stale: 'stale',
+    offline: 'offline',
+    complete: 'finished',
+};
 
 /**
  * The header's live-connection chip: connected, reconnecting, stale or finished, how long ago the last event arrived,
- * and a manual refresh for when someone does not trust the stream.
+ * and a manual refresh for when someone does not trust the stream. The shared badge never says “live” for a stale
+ * stream.
  */
 export function LiveConnection({ jobId, live, onRefresh }: { jobId: string; live: boolean; onRefresh: () => Promise<unknown> | void }) {
     const { status, lastEventAt } = useJobStreamMonitor(jobId, live);
     const now = useNow(live);
     const [refreshing, setRefreshing] = useState(false);
-    const age = lastEventAt ? Math.max(0, Math.round((now - lastEventAt) / 1000)) : null;
-    const label = status === 'connected' ? 'Live' : status === 'connecting' ? 'Connecting' : status === 'reconnecting' ? 'Reconnecting' : status === 'stale' ? 'Stream stale' : status === 'offline' ? 'Offline' : 'Finished';
-    const Icon = status === 'offline' ? WifiOffIcon : WifiIcon;
 
     const refresh = async () => {
         setRefreshing(true);
@@ -92,11 +97,9 @@ export function LiveConnection({ jobId, live, onRefresh }: { jobId: string; live
     };
 
     return (
-        <span className="inline-flex items-center gap-1.5" title={age !== null ? `Last event ${age}s ago` : 'No event received yet'}>
-            <StatusBadge tone={TONE[status]} pulse={status === 'connecting' || status === 'reconnecting'}>
-                <Icon className="size-3" aria-hidden="true" />{label}
-            </StatusBadge>
-            <span className="text-[11px] text-muted-foreground tabular-nums">{age === null ? 'no events yet' : `event ${age}s ago`}</span>
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
+            <ConnectionBadge state={STATE[status]} lastEventAt={lastEventAt === null ? null : new Date(lastEventAt).toISOString()} now={now} />
+            {lastEventAt === null ? <span className="text-[11px] text-muted-foreground">no events yet</span> : null}
             <Button size="xs" variant="ghost" disabled={refreshing} onClick={() => void refresh()} title="Fetch the job, its events and its sub-agents again">
                 <RefreshCwIcon className={refreshing ? 'animate-spin' : undefined} />Refresh
             </Button>

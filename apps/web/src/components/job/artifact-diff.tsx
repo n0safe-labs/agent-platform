@@ -51,12 +51,12 @@ export function ArtifactDiff({ jobId }: { jobId: string }) {
     };
 
     return (
-        <section className="grid gap-2">
-            <h3 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground [&_svg]:size-3.5">
+        <section className="grid min-w-0 gap-2">
+            <h3 className="flex min-w-0 items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground [&_svg]:size-3.5">
                 <FileDiffIcon />Changes
-                <span className="font-normal normal-case tracking-normal">· {stats.total} file{stats.total === 1 ? '' : 's'} <span className="text-success">+{stats.additions}</span> <span className="text-destructive">−{stats.deletions}</span>{stats.truncated ? ' · patch truncated' : ''}</span>
+                <span className="min-w-0 font-normal normal-case tracking-normal">· {stats.total} file{stats.total === 1 ? '' : 's'} <span className="text-success">+{stats.additions}</span> <span className="text-destructive">−{stats.deletions}</span>{stats.truncated ? ' · patch truncated' : ''}</span>
             </h3>
-            <ul className="grid gap-0.5 rounded-md border p-1">
+            <ul className="grid min-w-0 gap-0.5 rounded-md border p-1">
                 {files.map((file) => (
                     <li key={file.path}>
                         <div className="flex min-w-0 items-center gap-1">

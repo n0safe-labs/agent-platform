@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { GaugeIcon } from 'lucide-react';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { EmptyState } from '@/components/app/kit';
 import type { Session } from '@/lib/session';
 import { cn } from '@/lib/utils';
@@ -42,18 +43,21 @@ export function AgentContextBudget({ session }: { session: Session }) {
     if (!budget) return <EmptyState icon={<GaugeIcon />} title="No context accounting yet">Once the run gets close to its context budget, the sections and the pruning preview show up here.</EmptyState>;
     return (
         <div className="grid gap-3">
-            <div className="flex items-baseline justify-between gap-2 text-sm">
-                <h3 className="font-medium">{tokens(budget.total)} / {budget.budgetTokens ? tokens(budget.budgetTokens) : '—'} tokens</h3>
+            <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                <h3 className="flex flex-wrap items-center gap-1.5 font-medium">
+                    {tokens(budget.total)} / {budget.budgetTokens ? tokens(budget.budgetTokens) : '—'} tokens
+                    <DataSourceBadge source="measured" detail="Accounted by the native compactor." />
+                </h3>
                 <span className={cn('text-xs', budget.pctOfBudget >= 0.9 ? 'text-warning' : 'text-muted-foreground')}>{percent(budget.pctOfBudget)} of budget</span>
             </div>
             <dl className="grid gap-1.5" aria-label="Context sections">
                 {budget.sections.map((section) => (
-                    <div key={section.name} className="grid grid-cols-[5rem_1fr_4rem] items-center gap-2 text-xs">
-                        <dt className={cn('capitalize', budget.largest === section.name && 'font-medium')}>{section.name}</dt>
+                    <div key={section.name} className="grid min-w-0 grid-cols-[4rem_minmax(0,1fr)_3.5rem] items-center gap-2 text-xs sm:grid-cols-[5rem_1fr_4rem]">
+                        <dt className={cn('truncate capitalize', budget.largest === section.name && 'font-medium')} title={section.name}>{section.name}</dt>
                         <dd className="h-2 overflow-hidden rounded-full bg-muted" aria-label={`${section.name}: ${percent(section.pct)}`}>
                             <div className={cn('h-full rounded-full', budget.largest === section.name ? 'bg-primary' : 'bg-muted-foreground/40')} style={{ width: `${Math.max(1, Math.round(section.pct * 100))}%` }} />
                         </dd>
-                        <dd className="text-right tabular-nums text-muted-foreground">{tokens(section.tokens)} · {percent(section.pct)}</dd>
+                        <dd className="whitespace-nowrap text-right tabular-nums text-muted-foreground">{tokens(section.tokens)} · {percent(section.pct)}</dd>
                     </div>
                 ))}
             </dl>

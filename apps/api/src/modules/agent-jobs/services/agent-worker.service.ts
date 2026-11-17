@@ -404,6 +404,8 @@ export class AgentWorkerService {
             const native = launch.runtime === 'native-agent';
             let harnessPrompt = '';
             let harnessMaxSteps: number | null = null;
+            let harnessMaxTokens: number | null = null;
+            let harnessMaxMinutes: number | null = null;
             let harnessCapabilities: HarnessResolvedCapabilities | null = null;
             // How the run's tools are named and which it gets: the harness decides, the role can only narrow it.
             const toolEnv: Record<string, string> = {};
@@ -491,6 +493,8 @@ export class AgentWorkerService {
                     const allowed = profile.toolAllowlist.filter((name) => /^[a-z][a-z0-9_]*$/.test(name));
                     if (allowed.length) toolEnv.AGENT_TOOLS = allowed.join(',');
                     if (profile.budgets.maxSteps) harnessMaxSteps = profile.budgets.maxSteps;
+                    if (profile.budgets.maxTokens) harnessMaxTokens = profile.budgets.maxTokens;
+                    if (profile.budgets.maxMinutes) harnessMaxMinutes = profile.budgets.maxMinutes;
                     const contract = this.harnessExecutor.buildCompletionContract(profile);
                     const checks = contract.checks.map((check) => `- ${check.kind}: ${check.value}`).join('\n');
                     if (checks) harnessPrompt += `\n\n## Completion contract\n${checks}`;
@@ -735,6 +739,8 @@ export class AgentWorkerService {
                     AGENT_AUTONOMY: autonomy,
                     ...(effortPlan.phases.length ? { AGENT_PHASES: effortPlan.phases.join(',') } : {}),
                     AGENT_MAX_STEPS: String(Math.min(500, Math.max(5, (harnessMaxSteps ?? config?.maxSteps ?? 200) + granted.steps))),
+                    ...(harnessMaxTokens ? { AGENT_TOKEN_BUDGET: String(harnessMaxTokens) } : {}),
+                    ...(harnessMaxMinutes ? { AGENT_TIME_BUDGET_SECONDS: String(harnessMaxMinutes * 60) } : {}),
                     AGENT_CONTEXT_REQUESTS: '1',
                     ...(native ? { AGENT_CHECKPOINT_DIR: CHECKPOINT_DIR } : {}),
                     ...(resume ? { AGENT_RESUME_CHECKPOINT: resume, AGENT_RESUME: '1' } : {}),

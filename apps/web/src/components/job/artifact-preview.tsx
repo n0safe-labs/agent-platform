@@ -3,6 +3,7 @@ import { DownloadIcon, EyeIcon, FileTextIcon, ImageIcon, TriangleAlertIcon } fro
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
+import { EmptyState } from '@/components/app/kit';
 import { apiBaseUrl } from '@/lib/api';
 import {
     artifactPreviewMime,
@@ -43,6 +44,7 @@ export function ArtifactPreviewPanel({ jobId }: { jobId: string }) {
     const [error, setError] = useState<string | null>(null);
     const [preview, setPreview] = useState<Preview | null>(null);
     const [busy, setBusy] = useState<string | null>(null);
+    const [attempt, setAttempt] = useState(0);
 
     useEffect(() => {
         let alive = true;
@@ -60,7 +62,7 @@ export function ArtifactPreviewPanel({ jobId }: { jobId: string }) {
                 }
             });
         return () => { alive = false; };
-    }, [jobId]);
+    }, [jobId, attempt]);
 
     useEffect(() => () => { if (preview?.imageUrl) URL.revokeObjectURL(preview.imageUrl); }, [preview]);
 
@@ -91,7 +93,15 @@ export function ArtifactPreviewPanel({ jobId }: { jobId: string }) {
     };
 
     if (!artifacts?.length) {
-        return error ? <p className="text-xs text-muted-foreground">{error}</p> : <p className="text-sm text-muted-foreground">No artifacts were attached to this job.</p>;
+        return (
+            <EmptyState
+                icon={<FileTextIcon />}
+                title={error ? 'Could not load the artifacts' : 'Not configured'}
+                action={<Button size="xs" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Check again</Button>}
+            >
+                {error ?? 'No artifacts were attached to this job. Reports the agent or an operator attached show up here with a preview and a download.'}
+            </EmptyState>
+        );
     }
 
     return (

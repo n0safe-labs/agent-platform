@@ -3,29 +3,23 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
 import { Notice } from '@/components/app/kit';
-import { CostChip } from '@/components/costs/cost-chip';
+import type { ConnectionState } from '@/components/app/data-source';
 import { ArtifactPreviewPanel } from '@/components/job/artifact-preview';
 import { ChecksPanel } from '@/components/job/checks-panel';
-import { DependencyGraphPanel } from '@/components/job/dependency-graph';
 import { EventNotes } from '@/components/job/event-notes';
-import { ExportBundle } from '@/components/job/export-bundle';
-import { FlowPanel } from '@/components/job/flow-panel';
+import { JobChangesTab, JobCompareTab, JobCostTab, JobDetailsTab } from '@/components/job/job-detail-tabs';
 import { JobHeader } from '@/components/job/job-header';
-import { JobSubscriptions } from '@/components/job/job-subscriptions';
+import { JobActions } from '@/components/job/quick-actions';
 import { JobTabBar } from '@/components/job/job-tabs';
-import { JobTemplateAction } from '@/components/job/job-template-dialog';
 import { JobTimeline } from '@/components/job/job-timeline';
-import { LiveConnection } from '@/components/job/live-connection';
-import { CrossAgentTracePanel } from '@/components/job/observability-panels';
-import { QuickActions } from '@/components/job/quick-actions';
+import { useJobStreamMonitor } from '@/components/job/live-connection';
 import { Rail, RAIL_TABS, useRailCounts, type RailTab } from '@/components/job/rail';
 import { RetrySchedule } from '@/components/job/retry-schedule';
-import { ReviewFilesPanel } from '@/components/job/review-files-panel';
 import { useJobShortcuts } from '@/components/job/use-shortcuts';
 import { useInbox } from '@/components/session/hitl';
 import { Transcript } from '@/components/session/transcript';
 import { useTranscriptController } from '@/components/session/transcript-controller';
-import { useJobSession, useNow, type JobDetail } from '@/components/session/use-job-session';
+import { useJobSession, type JobDetail } from '@/components/session/use-job-session';
 import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
 import { deriveFiles } from '@/lib/job-view';
@@ -34,7 +28,6 @@ import type { JobEvent } from '@/lib/session';
 import { anchorForEvent } from '@/lib/job-search';
 import { tabCount, tabForKey, tabFromSearch, tabSearch, type JobTab } from '@/lib/job-tabs';
 import { timelineFiltersFromSearch, timelineSearch, type TimelineSearch } from '@/lib/job-timeline';
-import { TERMINAL_STATES } from '@/lib/format';
 import { checkOutcomes } from '@/components/job/compare/model';
 import { cn } from '@/lib/utils';
 
@@ -62,7 +55,7 @@ const readCollapsed = () => {
         return false;
     }
 };
-/** The last tab the person used, so switching between jobs keeps the same lens. */
+/** The last rail tab the person used, so switching between jobs keeps the same lens. */
 const readRailTab = (): RailTab => {
     try {
         const stored = window.localStorage.getItem(RAIL_TAB_KEY);
@@ -74,9 +67,12 @@ const readRailTab = (): RailTab => {
 
 type MobileView = 'session' | RailTab;
 
+/** The stream's "complete" is the header badge's "finished"; the rest line up one to one. */
+const connectionOf = (status: ReturnType<typeof useJobStreamMonitor>['status']): ConnectionState => (status === 'complete' ? 'finished' : status);
+
 /**
- * The job page: a calm header with quick actions, the session transcript as the main column and a sticky right rail (overview,
- * plan, files, activity, sub-agents, extension panels). On narrow screens the rail becomes a bottom tab bar.
+ * The job page: one header (outcome, state, repository, duration, cost, one primary action), one tab strip for the run and
+ * its evidence, and the transcript as the main column. The rail keeps only the supplementary panels the tabs do not own.
  */
 function JobDetailPage() {
     const { jobId } = Route.useParams();
@@ -84,13 +80,14 @@ function JobDetailPage() {
     const { tab: searchTab, event: searchEvent, at: searchAt, tool: searchTool } = search;
     const timelineFilters = timelineFiltersFromSearch(search);
     const navigate = useNavigate();
-    const tab = searchTab ?? 'overview';
+    const tab = searchTab ?? 'session';
+    // A tab change is a history entry, so Back and Forward walk the lenses (and the browser's back button matches).
     const goTab = (next: JobTab) => {
         if (next === tab) return;
-        void navigate({ to: '/jobs/$jobId', params: { jobId }, search: tabSearch(next), replace: true });
+        void navigate({ to: '/jobs/$jobId', params: { jobId }, search: tabSearch(next) });
     };
     const changeTimeline = (next: ReturnType<typeof timelineFiltersFromSearch>) => {
-        void navigate({ to: '/jobs/$jobId', params: { jobId }, search: { ...tabSearch('logs'), ...timelineSearch(next) }, replace: true });
+        void navigate({ to: '/jobs/$jobId', params: { jobId }, search: { ...tabSearch('logs'), ...timelineSearch(next) } });
     };
     const { canWrite } = useAuth();
     const [mounted, setMounted] = useState(false);
@@ -119,12 +116,13 @@ function JobDetailPage() {
 
     const data = useJobSession(jobId, mounted);
     const { jobQuery, eventsQuery, session, sessionLive, accessRequests, parent, events, children } = data;
+    // Real stream health for the header badge: the session hook does not expose it, the monitor watches the same SSE.
+    const stream = useJobStreamMonitor(jobId, data.live);
     const refreshAll = async () => {
         await Promise.all([jobQuery.refetch(), eventsQuery.refetch()]);
     };
     const controller = useTranscriptController(session, sessionLive);
     const inbox = useInbox(jobId, accessRequests);
-    const now = useNow(data.live || children.some((child) => !TERMINAL_STATES.includes(child.state)));
     const jumpedTo = useRef<string | null>(null);
 
     // A global search opens this page with the event it matched; once the transcript has rows, open that row.
@@ -138,7 +136,7 @@ function JobDetailPage() {
         controller.jumpTo(domId);
     }, [searchEvent, searchTool, searchAt, session.items, controller]);
 
-    // 1-5 switch the job's lens without stealing keys from a field the person is typing in.
+    // 1-8 switch the job's lens without stealing keys from a field the person is typing in.
     useEffect(() => {
         const onKey = (event: KeyboardEvent) => {
             if (event.defaultPrevented) return;
@@ -147,7 +145,7 @@ function JobDetailPage() {
             const next = tabForKey(event.key, event.ctrlKey, event.metaKey, event.altKey);
             if (!next) return;
             event.preventDefault();
-            if (next !== tab) void navigate({ to: '/jobs/$jobId', params: { jobId }, search: tabSearch(next), replace: true });
+            if (next !== tab) void navigate({ to: '/jobs/$jobId', params: { jobId }, search: tabSearch(next) });
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
@@ -155,7 +153,8 @@ function JobDetailPage() {
 
     const showSession = () => {
         setMobileView('session');
-        transcriptBox.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        if (tab !== 'session') goTab('session');
+        setTimeout(() => transcriptBox.current?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 0);
     };
     const toggleEventPin = (event: JobEvent) => {
         setPins((current) => (current.some((pin) => pin.eventId === event.id) ? unpinEvent(jobId, event.id) : pinEvent(jobId, event)));
@@ -195,45 +194,63 @@ function JobDetailPage() {
     jobRef.current = job;
 
     const waitingForAccess = job.state === 'WAITING_FOR_INPUT' && accessRequests.some((request) => request.status === 'pending');
-    const onTab = (tab: RailTab) => {
-        setRailTab(tab);
-        setMobileView(tab);
+    const onTab = (next: RailTab) => {
+        setRailTab(next);
+        setMobileView(next);
         try {
-            window.localStorage.setItem(RAIL_TAB_KEY, tab);
+            window.localStorage.setItem(RAIL_TAB_KEY, next);
         } catch {
             // Remembering the lens is a convenience.
         }
     };
 
     const tabCounts = {
-        overview: '' as const,
-        flow: tabCount(children.length),
-        files: tabCount(deriveFiles(session).changed.length),
-        checks: tabCount(checkOutcomes(job).length + 2),
+        session: '' as const,
+        changes: tabCount(deriveFiles(session).changed.length),
+        checks: tabCount(checkOutcomes(job).length),
         logs: tabCount(events.length),
+        artifacts: '' as const,
+        cost: '' as const,
+        compare: '' as const,
+        details: '' as const,
     };
 
-    // One screen: the header stays put and only the transcript and the rail scroll inside their own cards.
+    // One screen: the header stays put and only the current tab's content scrolls inside its own card.
     return (
         <div className="flex h-[calc(100dvh-5rem)] flex-col gap-3 overflow-hidden md:h-[calc(100dvh-4rem)]">
             <JobHeader
                 job={job}
                 parent={parent}
                 session={session}
-                events={events}
                 sessionLive={sessionLive}
                 subAgents={children}
-                onOpenSubAgents={() => onTab('agents')}
-                belowTitle={<div className="flex flex-wrap items-center gap-2"><CostChip jobId={job.id} /><LiveConnection jobId={job.id} live={data.live} onRefresh={refreshAll} /></div>}
-                actions={<><JobTemplateAction job={job} canWrite={canWrite} /><ExportBundle job={job} session={session} /><JobSubscriptions job={job} /><QuickActions job={job} session={session} canWrite={canWrite} controller={controller} tellOpen={tellOpen} onTellOpenChange={setTellOpen} helpOpen={helpOpen} onHelpOpenChange={setHelpOpen} /></>}
+                connection={{ state: connectionOf(stream.status), lastEventAt: stream.lastEventAt ? new Date(stream.lastEventAt).toISOString() : null }}
+                onOpenSubAgents={() => { if (collapsed) setCollapsed(false); onTab('agents'); }}
+                actions={
+                    <JobActions
+                        job={job}
+                        session={session}
+                        canWrite={canWrite}
+                        controller={controller}
+                        pendingApprovals={inbox.pending.length}
+                        onOpenSession={showSession}
+                        onOpenInbox={() => { if (collapsed) setCollapsed(false); onTab('inbox'); }}
+                        onOpenTab={goTab}
+                        onRefresh={refreshAll}
+                        tellOpen={tellOpen}
+                        onTellOpenChange={setTellOpen}
+                        helpOpen={helpOpen}
+                        onHelpOpenChange={setHelpOpen}
+                    />
+                }
             />
 
             <JobTabBar tab={tab} onTab={goTab} counts={tabCounts} />
 
             {waitingForAccess ? (
-                <Notice tone="warn" title="The agent needs access to more repositories">An administrator must decide before it continues. The requests are in the transcript and under Activity.</Notice>
+                <Notice tone="warn" title="The agent needs access to more repositories">An administrator must decide before it continues. The requests are in the session and under Inbox.</Notice>
             ) : job.state === 'WAITING_FOR_INPUT' ? (
-                <Notice tone="warn" title="The agent needs more information">Answer in the session below and the job continues with a fresh worker.</Notice>
+                <Notice tone="warn" title="The agent needs more information">Answer in the session and the job continues with a fresh worker.</Notice>
             ) : null}
             <RetrySchedule job={job} canWrite={canWrite} />
             {eventsQuery.isError ? (
@@ -242,40 +259,39 @@ function JobDetailPage() {
                 </Notice>
             ) : null}
 
-            {tab === 'overview' ? (
+            {tab === 'session' ? (
                 <div className={cn('grid min-h-0 flex-1 gap-4', collapsed ? 'lg:grid-cols-[minmax(0,1fr)_3rem]' : 'lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_26rem]')}>
                     <div ref={transcriptBox} className={cn('min-h-0 min-w-0', mobileView !== 'session' && 'max-lg:hidden')}>
                         <Transcript job={job} session={session} live={sessionLive} accessRequests={accessRequests} controller={controller} loading={eventsQuery.isLoading} className="h-full min-h-0" />
                     </div>
                     <div className={cn('min-h-0 min-w-0', mobileView === 'session' && 'max-lg:hidden')}>
-                        <Rail job={job} data={data} controller={controller} tab={railTab} onTab={onTab} collapsed={collapsed} onCollapsed={setCollapsed} onOpenSession={showSession} onTell={() => setTellOpen(true)} />
+                        <Rail job={job} data={data} controller={controller} tab={railTab} onTab={onTab} collapsed={collapsed} onCollapsed={setCollapsed} />
                     </div>
                 </div>
             ) : (
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 scrollbar-thin">
-                    {tab === 'flow' ? (
-                        <div className="grid gap-6 pb-4">
-                            <DependencyGraphPanel jobId={job.id} />
-                            <CrossAgentTracePanel jobId={job.id} />
-                            <FlowPanel job={job} session={session} live={sessionLive} now={now} controller={controller} events={events} />
-                        </div>
-                    ) : tab === 'files' ? (
-                        <div className="grid gap-6 pb-4">
-                            <ReviewFilesPanel job={job} session={session} controller={controller} />
-                            <ArtifactPreviewPanel jobId={job.id} />
-                        </div>
+                    {tab === 'changes' ? (
+                        <JobChangesTab job={job} session={session} controller={controller} />
                     ) : tab === 'checks' ? (
                         <div className="pb-4"><ChecksPanel job={job} session={session} /></div>
-                    ) : (
+                    ) : tab === 'logs' ? (
                         <div className="grid gap-4 pb-4">
                             <EventNotes jobId={job.id} events={events} pins={pins} onChange={setPins} />
                             <JobTimeline events={events} filters={timelineFilters} onChange={changeTimeline} pinnedIds={new Set(pins.map((pin) => pin.eventId))} onTogglePin={toggleEventPin} />
                         </div>
+                    ) : tab === 'artifacts' ? (
+                        <div className="pb-4"><ArtifactPreviewPanel jobId={job.id} /></div>
+                    ) : tab === 'cost' ? (
+                        <JobCostTab job={job} session={session} canWrite={canWrite} />
+                    ) : tab === 'compare' ? (
+                        <JobCompareTab job={job} parent={parent} />
+                    ) : (
+                        <JobDetailsTab job={job} session={session} />
                     )}
                 </div>
             )}
 
-            {tab === 'overview' ? <MobileBar view={mobileView} onView={(view) => (view === 'session' ? setMobileView('session') : onTab(view))} job={job} data={data} /> : null}
+            {tab === 'session' ? <MobileBar view={mobileView} onView={(view) => (view === 'session' ? setMobileView('session') : onTab(view))} job={job} data={data} /> : null}
         </div>
     );
 }
@@ -299,7 +315,7 @@ function MobileBar({ view, onView, job, data }: { view: MobileView; onView: (vie
                     >
                         {entry.icon ? <entry.icon className="size-4" aria-hidden="true" /> : <span className="size-4 text-center text-sm leading-4" aria-hidden="true">≡</span>}
                         <span className="max-w-full truncate">{entry.label}</span>
-                        {count ? <span className={cn('absolute right-1/4 top-0.5 min-w-4 rounded-full px-1 text-center text-[9px] tabular-nums', entry.id === 'session' || entry.id === 'activity' ? 'bg-destructive text-white' : 'bg-secondary text-secondary-foreground')}>{count}</span> : null}
+                        {count ? <span className={cn('absolute right-1/4 top-0.5 min-w-4 rounded-full px-1 text-center text-[9px] tabular-nums', entry.id === 'session' ? 'bg-destructive text-white' : 'bg-secondary text-secondary-foreground')}>{count}</span> : null}
                     </button>
                 );
             })}

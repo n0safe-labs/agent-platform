@@ -1,28 +1,22 @@
-import { Link } from '@tanstack/react-router';
-import { ActivityIcon, BugIcon, GitForkIcon, InboxIcon, ListChecksIcon, FilesIcon, LayoutPanelLeftIcon, PanelRightCloseIcon, PanelRightOpenIcon, PuzzleIcon, ScrollTextIcon, WorkflowIcon } from 'lucide-react';
+import { BugIcon, GitForkIcon, InboxIcon, ListChecksIcon, PanelRightCloseIcon, PanelRightOpenIcon, PuzzleIcon, ScrollTextIcon, WorkflowIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@n0safe-labs/ui/components/shadcn/tabs';
 import { ChildSession } from '@/components/session-chat';
-import { JobOutcome } from '@/components/job-outcome';
 import { InboxPanel, PairModePanel, ReviewCommentsPanel, RunPanel, useInbox } from '@/components/session/hitl';
 import { SubAgentsPanel } from '@/components/session/subagents';
 import type { TranscriptController } from '@/components/session/transcript-controller';
 import { useNow, type JobDetail, type JobSessionData } from '@/components/session/use-job-session';
-import { KeyValue } from '@/components/app/kit';
-import { derivePlan, deriveFiles } from '@/lib/job-view';
+import { derivePlan } from '@/lib/job-view';
 import { useAuth } from '@/lib/auth';
-import { TERMINAL_STATES, relativeTime, TRIGGER_LABEL } from '@/lib/format';
+import { TERMINAL_STATES } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { ActivityPanel } from './activity-panel';
 import { AgentTree } from './agent-tree';
-import { CommandCenter } from './command-center';
 import { DiscussedInAssistant } from './discussed';
 import { DiffAnnotationsPanel } from './diff-review';
 import { JobBulkActions } from './job-bulk-actions';
 import { JobPrivateNote } from './job-pin';
 import { ExtensionPanels, useJobPanels } from './extension-panels';
-import { ReviewFilesPanel } from './review-files-panel';
 import { FlowPanel } from './flow-panel';
 import { MemoryCitations } from './memory-citations';
 import { JobDock } from './job-dock';
@@ -35,15 +29,13 @@ import { AgentDryRun, AgentSelfCritique, hasDryRun, hasSelfCritique } from './ag
 import { BranchPanel, CostBreakerPanel, CrossAgentTracePanel, FailureAutopsyPanel, JobDependenciesPanel } from './observability-panels';
 import { Tip } from './tip';
 
-export type RailTab = 'overview' | 'inbox' | 'flow' | 'plan' | 'files' | 'activity' | 'agents' | 'panels' | 'debug';
+export type RailTab = 'overview' | 'inbox' | 'flow' | 'plan' | 'agents' | 'panels' | 'debug';
 
-export const RAIL_TABS: Array<{ id: RailTab; label: string; icon: typeof ActivityIcon }> = [
-    { id: 'overview', label: 'Overview', icon: ScrollTextIcon },
+export const RAIL_TABS: Array<{ id: RailTab; label: string; icon: typeof InboxIcon }> = [
+    { id: 'overview', label: 'More', icon: ScrollTextIcon },
     { id: 'inbox', label: 'Inbox', icon: InboxIcon },
     { id: 'flow', label: 'Flow', icon: WorkflowIcon },
     { id: 'plan', label: 'Plan', icon: ListChecksIcon },
-    { id: 'files', label: 'Files', icon: FilesIcon },
-    { id: 'activity', label: 'Activity', icon: ActivityIcon },
     { id: 'agents', label: 'Sub-agents', icon: GitForkIcon },
     { id: 'panels', label: 'Panels', icon: PuzzleIcon },
     { id: 'debug', label: 'Debug', icon: BugIcon },
@@ -53,7 +45,6 @@ export const RAIL_TABS: Array<{ id: RailTab; label: string; icon: typeof Activit
 export function useRailCounts(job: JobDetail, data: JobSessionData) {
     const panels = useJobPanels();
     const plan = derivePlan(data.session);
-    const files = deriveFiles(data.session);
     const inbox = useInbox(job.id, data.accessRequests);
     return {
         panels: panels.data ?? [],
@@ -62,8 +53,6 @@ export function useRailCounts(job: JobDetail, data: JobSessionData) {
             inbox: inbox.pending.length || '',
             flow: '',
             plan: plan ? `${plan.done}/${plan.total}` : '',
-            files: files.changed.length || '',
-            activity: data.accessRequests.filter((request) => request.status === 'pending').length || '',
             agents: data.children.length || '',
             panels: panels.data?.length || '',
             debug: '',
@@ -73,24 +62,11 @@ export function useRailCounts(job: JobDetail, data: JobSessionData) {
     };
 }
 
-function Details({ job }: { job: JobDetail }) {
-    const items: Array<[string, React.ReactNode]> = [
-        ['Started', relativeTime(job.startedAt ?? job.createdAt)],
-        ['Started by', `${job.triggerActor ?? '—'} · ${TRIGGER_LABEL[job.trigger] ?? job.trigger}`],
-        ['Repository', job.repositoryFullName],
-        ['Base', job.baseRef ? <code key="base">{job.baseRef}{job.baseSha ? `@${job.baseSha.slice(0, 7)}` : ''}</code> : '—'],
-    ];
-    if (job.originConversationId) {
-        items.push(['Started from', <Link key="conversation" to="/chat" search={{ c: job.originConversationId }} className="underline underline-offset-4">Assistant conversation</Link>]);
-    }
-    return <KeyValue items={items} />;
-}
-
 /**
- * The right rail: overview, plan, files, activity, sub-agents and extension panels. Sticky and collapsible on wide screens; on
- * narrow screens its tab strip is hidden and the page's bottom bar picks the tab instead.
+ * The right rail: the supplementary panels that do not belong to the run's evidence tabs (inbox, plan, agents, extensions,
+ * a true debugger). The run itself and the evidence live in the page's own tabs, so the rail no longer repeats them.
  */
-export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed, onOpenSession, onTell, className }: {
+export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed, className }: {
     job: JobDetail;
     data: JobSessionData;
     controller: TranscriptController;
@@ -98,8 +74,6 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
     onTab: (tab: RailTab) => void;
     collapsed: boolean;
     onCollapsed: (value: boolean) => void;
-    onOpenSession: () => void;
-    onTell: () => void;
     className?: string;
 }) {
     const { session, events, accessRequests, children, sessionLive, live } = data;
@@ -137,7 +111,7 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                         {tabs.map((entry) => (
                             <TabsTrigger key={entry.id} value={entry.id} className="flex-none gap-1 px-2.5">
                                 {entry.label}
-                                {counts[entry.id] ? <Badge variant={entry.id === 'activity' ? 'destructive' : 'secondary'} className="h-4 min-w-4 px-1 text-[10px]">{counts[entry.id]}</Badge> : null}
+                                {counts[entry.id] ? <Badge variant={entry.id === 'inbox' ? 'destructive' : 'secondary'} className="h-4 min-w-4 px-1 text-[10px]">{counts[entry.id]}</Badge> : null}
                             </TabsTrigger>
                         ))}
                     </TabsList>
@@ -145,9 +119,7 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 scrollbar-thin">
                     <TabsContent value="overview" className="grid gap-5">
-                        <CommandCenter job={job} data={data} onOpenSession={onOpenSession} />
                         {hasEscalation ? <AgentNeedsHelp session={session} /> : null}
-                        <JobOutcome job={job} session={session} live={sessionLive} onOpenSession={onOpenSession} onTell={onTell} />
                         {hasPlanGraph ? <AgentPlanGraph job={job} session={session} controller={controller} /> : null}
                         {hasContextBudget ? <AgentContextBudget session={session} /> : null}
                         {hasRuntimeLimits ? <AgentRuntimeLimits session={session} /> : null}
@@ -163,10 +135,6 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                         <MemoryCitations jobId={job.id} />
                         <FailureAutopsyPanel jobId={job.id} state={job.state} />
                         <CostBreakerPanel jobId={job.id} state={job.state} canWrite={canWrite} />
-                        <details className="rounded-md border px-3 py-2 text-sm">
-                            <summary className="flex cursor-pointer items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground"><LayoutPanelLeftIcon className="size-3.5" />Details</summary>
-                            <div className="pt-2"><Details job={job} /></div>
-                        </details>
                         <DiscussedInAssistant jobId={job.id} />
                     </TabsContent>
                     <TabsContent value="inbox">
@@ -184,8 +152,6 @@ export function Rail({ job, data, controller, tab, onTab, collapsed, onCollapsed
                         </div>
                     </TabsContent>
                     <TabsContent value="plan"><PlanPanel job={job} session={session} controller={controller} /></TabsContent>
-                    <TabsContent value="files"><ReviewFilesPanel session={session} job={job} controller={controller} /></TabsContent>
-                    <TabsContent value="activity"><ActivityPanel job={job} session={session} events={events} requests={accessRequests} now={now} /></TabsContent>
                     <TabsContent value="agents">
                         <div className="grid gap-5">
                             <JobDependenciesPanel jobId={job.id} canWrite={canWrite} />

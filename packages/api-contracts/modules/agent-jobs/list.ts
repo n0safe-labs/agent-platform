@@ -6,6 +6,19 @@ import {
     agentJobSummarySchema,
 } from './schemas';
 
+/** What the queue view was computed from, so the client can say where its estimate came from. */
+export const agentJobQueueSummarySchema = z.object({
+    /** Median duration of the recent successful runs, or null when none is known yet. */
+    observedMedianDurationMs: z.number().nullable(),
+    activeCount: z.number().int().nonnegative(),
+    queuedCount: z.number().int().nonnegative(),
+    /** Slots the queue drains through (global max minus what is running), never below 1. */
+    freeSlots: z.number().int().nonnegative(),
+    generatedAt: z.string(),
+});
+
+export type AgentJobQueueSummary = z.infer<typeof agentJobQueueSummarySchema>;
+
 export const agentJobListInput = z.object({
     repositoryFullName: z.string().optional(),
     projectId: z.string().uuid().optional(),
@@ -28,6 +41,8 @@ export const agentJobListOutput = z.object({
     limit: z.number(),
     offset: z.number(),
     hasMore: z.boolean(),
+    /** Present when the request asked for the queue (queued jobs): where those positions came from. */
+    queue: agentJobQueueSummarySchema.optional(),
 });
 
 export const agentJobListContract = oc

@@ -18,6 +18,7 @@ const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 10
 export function ArtifactPanel({ jobId }: { jobId: string }) {
     const [artifacts, setArtifacts] = useState<Artifact[] | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [attempt, setAttempt] = useState(0);
 
     useEffect(() => {
         let alive = true;
@@ -37,21 +38,29 @@ export function ArtifactPanel({ jobId }: { jobId: string }) {
         return () => {
             alive = false;
         };
-    }, [jobId]);
+    }, [jobId, attempt]);
 
-    if (!artifacts?.length) return error ? <p className="text-xs text-muted-foreground">{error}</p> : null;
+    if (error) {
+        return (
+            <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-md border border-warning/40 bg-warning/5 px-2 py-1.5 text-xs text-muted-foreground">
+                <span className="min-w-0 flex-1">{error}</span>
+                <Button size="xs" variant="outline" onClick={() => setAttempt((value) => value + 1)}>Retry</Button>
+            </div>
+        );
+    }
+    if (!artifacts?.length) return null;
 
     return (
-        <section className="grid gap-2">
+        <section className="grid min-w-0 gap-2">
             <h3 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground [&_svg]:size-3.5">
                 <FileTextIcon />Artifacts
             </h3>
             <ul className="grid gap-1 rounded-md border p-2">
                 {artifacts.map((artifact) => (
-                    <li key={artifact.name} className="flex min-w-0 items-center gap-2 text-sm">
+                    <li key={artifact.name} className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
                         <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                         <span className="min-w-0 flex-1 truncate font-mono text-xs" title={artifact.name}>{artifact.name}</span>
-                        <Badge variant="outline" className="font-normal">{artifact.kind.replace('_', ' ')}</Badge>
+                        <Badge variant="outline" className="shrink-0 font-normal">{artifact.kind.replace('_', ' ')}</Badge>
                         <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{size(artifact.bytes)}{artifact.truncated ? ' · cut' : ''}</span>
                         <Button asChild size="xs" variant="outline">
                             <a href={`${apiBaseUrl}/agent-jobs/${jobId}/artifacts/${encodeURIComponent(artifact.name)}`} download={artifact.name}>

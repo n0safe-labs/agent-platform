@@ -15,6 +15,7 @@ import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { EmptyState, Notice, SelectField, StatusBadge, toast } from '@/components/app/kit';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { useStoredCheckpoints } from '@/components/job/checkpoints';
 import type { JobDetail } from '@/components/session/use-job-session';
 import { orpc } from '@/lib/api';
@@ -38,6 +39,7 @@ import {
     type FailureAutopsy,
 } from '@/lib/job-observability';
 import { cn } from '@/lib/utils';
+import { eventLabel } from './event-label';
 
 const BAR_TONE: Record<string, string> = {
     model: 'bg-info',
@@ -64,9 +66,10 @@ export function CrossAgentTracePanel({ jobId }: { jobId: string }) {
         <section className="grid gap-3" aria-label="Cross-agent trace">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="text-sm font-medium">Trace</h3>
-                <p className="text-[11px] text-muted-foreground tabular-nums">
+                <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
                     {duration(trace.durationMs)} · {trace.agents.length} agent{trace.agents.length === 1 ? '' : 's'} · {trace.waterfall.spans.length} spans
                     {trace.errors ? ` · ${trace.errors} error${trace.errors === 1 ? '' : 's'}` : ''}
+                    <DataSourceBadge source="measured" detail="Spans recorded by the runtime for this job and its sub-agents." />
                 </p>
             </div>
             {trace.agents.map((agent) => {
@@ -124,7 +127,10 @@ export function FailureAutopsyPanel({ jobId, state }: { jobId: string; state: st
                 <ShieldAlertIcon className="size-4 text-destructive" aria-hidden="true" />
                 <h3 className="text-sm font-medium">Autopsy</h3>
                 <Badge variant="outline" className="border-destructive/30 bg-destructive/10 text-destructive">{autopsy.label}</Badge>
-                <span className="ml-auto text-[11px] text-muted-foreground tabular-nums" title="Classification confidence">{Math.round(autopsy.confidence * 100)}% confident</span>
+                <span className="ml-auto flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums" title="Classification confidence">
+                    {Math.round(autopsy.confidence * 100)}% confident
+                    <DataSourceBadge source="estimated" detail="Classified from the failure evidence; not a measurement." />
+                </span>
             </div>
             <div className="h-1 overflow-hidden rounded-full bg-muted">
                 <div className="h-full bg-destructive" style={{ width: `${Math.round(autopsy.confidence * 100)}%` }} />
@@ -302,11 +308,14 @@ export function CostBreakerPanel({ jobId, state, canWrite }: { jobId: string; st
                 <StatusBadge tone={status.decision.level === 'hard' ? 'err' : status.decision.level === 'soft' ? 'warn' : 'ok'}>
                     {status.decision.level === 'hard' ? 'Hard limit' : status.decision.level === 'soft' ? 'Soft limit' : 'Within limits'}
                 </StatusBadge>
-                <span className="ml-auto text-xs text-muted-foreground tabular-nums">${status.spentUsd.toFixed(status.spentUsd < 0.01 ? 4 : 2)} spent</span>
+                <span className="ml-auto flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                    ${status.spentUsd.toFixed(status.spentUsd < 0.01 ? 4 : 2)} spent
+                    <DataSourceBadge source="measured" detail="Spend recorded by the platform for this job." />
+                </span>
             </div>
-            <p className="text-[11px] text-muted-foreground">
-                {status.decision.message}
-                {status.project.budgetUsd !== null ? ` Project: $${status.project.spentUsd.toFixed(2)} of $${status.project.budgetUsd.toFixed(2)} (${status.project.action === 'block' ? 'blocks' : 'notify only'}).` : ' No project budget.'}
+            <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span>{status.decision.message}{status.project.budgetUsd !== null ? ` Project: $${status.project.spentUsd.toFixed(2)} of $${status.project.budgetUsd.toFixed(2)} (${status.project.action === 'block' ? 'blocks' : 'notify only'}).` : ' Project budget not reported.'}</span>
+                {status.project.budgetUsd === null ? <DataSourceBadge source="unreported" detail="No project budget was configured; this is not a zero budget." /> : null}
             </p>
             {canWrite ? (
                 <form key={`${status.jobLimits?.softUsd ?? ''}-${status.jobLimits?.hardUsd ?? ''}`} onSubmit={(event) => void save(event)} className="flex flex-wrap items-end gap-2 border-t pt-2">
@@ -369,7 +378,7 @@ export function BranchPanel({ job, events }: { job: JobDetail; events: readonly 
                         {recent.map((event) => (
                             <div key={`${event.seq}-${event.type}`} className="flex items-center gap-2 text-xs">
                                 <span className="w-10 shrink-0 text-right font-mono text-[10px] text-muted-foreground">#{event.seq}</span>
-                                <span className="min-w-0 flex-1 truncate" title={event.message ?? event.type}>{event.type}</span>
+                                <span className="min-w-0 flex-1 truncate" title={event.type}>{eventLabel(event.type, event.level)}</span>
                                 <Button type="button" size="xs" variant="ghost" disabled={Boolean(busy)} onClick={() => void branch({ eventSeq: event.seq })}>Branch here</Button>
                             </div>
                         ))}

@@ -55,6 +55,30 @@ export const agentJobEventSchema = z.object({
     createdAt: z.string(),
 });
 
+/** Why the scheduler cannot claim a queued job right now. A label is ready to show; the code is stable. */
+export const agentJobQueueBlockerSchema = z.object({
+    code: z.enum(['paused', 'retry-scheduled', 'attempts-exhausted', 'admission', 'quota']),
+    label: z.string(),
+});
+
+/**
+ * The scheduler's own view of one queued job. Position and wait are estimates computed on the server from its counts
+ * and the observed run time: the queue changes between reads, so neither is a promise.
+ */
+export const agentJobQueuePlaceSchema = z.object({
+    /** 1-based place in the scheduler's claim order. */
+    position: z.number().int().positive(),
+    blockers: z.array(agentJobQueueBlockerSchema),
+    /** When the scheduler may claim this job again (a backoff), or null. */
+    nextAttemptAt: z.string().nullable(),
+    /** Null when no run duration has been observed yet. */
+    estimatedWaitMs: z.number().nullable(),
+    estimatedStartAt: z.string().nullable(),
+});
+
+export type AgentJobQueueBlocker = z.infer<typeof agentJobQueueBlockerSchema>;
+export type AgentJobQueuePlace = z.infer<typeof agentJobQueuePlaceSchema>;
+
 export const agentJobSummarySchema = z.object({
     id: z.string(),
     state: agentJobStateSchema,
@@ -99,6 +123,8 @@ export const agentJobSummarySchema = z.object({
     durationMs: z.number().nullable(),
     /** Why a job in WAITING_FOR_INPUT waits: a person's answer, or an administrator's decision on repository access. Null otherwise. */
     waitingFor: z.enum(['answer', 'access']).nullable(),
+    /** Server-computed queue place; present on queued jobs when the server could compute one. */
+    queue: agentJobQueuePlaceSchema.optional(),
 });
 
 export const agentJobDetailSchema = agentJobSummarySchema.extend({

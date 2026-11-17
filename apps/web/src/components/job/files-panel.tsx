@@ -28,7 +28,7 @@ function FileRow({ file, kind, open, onToggle, controller, children }: { file: F
                     {kind === 'changed' ? <FilePenLineIcon className="size-3.5 shrink-0 text-warning" aria-hidden="true" /> : <FileIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
                     <code className={cn('min-w-0 flex-1 truncate', file.deleted && 'text-destructive line-through')} dir="rtl"><bdi>{file.path}</bdi></code>
                     {file.deleted ? <Badge variant="destructive" className="shrink-0">deleted</Badge> : file.moved ? <Badge variant="secondary" className="shrink-0">moved</Badge> : null}
-                    <span className="shrink-0 text-muted-foreground tabular-nums">{counts}</span>
+                    <span className="hidden shrink-0 text-muted-foreground tabular-nums sm:inline">{counts}</span>
                 </button>
                 <Button size="icon-sm" variant="ghost" className="shrink-0" aria-label={`Jump to the call for ${file.path}`} title="Jump to the call" onClick={jump}>
                     <ArrowUpRightIcon />

@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { GanttChartIcon } from 'lucide-react';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { EmptyState } from '@/components/app/kit';
 import type { TranscriptController } from '@/components/session/transcript-controller';
 import { duration } from '@/lib/format';
@@ -23,11 +24,12 @@ export function WaterfallPanel({ session, live, now, controller }: { session: Pi
     }
     const toolCount = model.rows.filter((row) => row.kind === 'tool').reduce((sum, row) => sum + row.spans.length, 0);
     return (
-        <section className="grid gap-2" aria-label="Session timeline">
+        <section className="grid min-w-0 gap-2" aria-label="Session timeline">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="text-sm font-medium">Timeline</h3>
-                <p className="text-[11px] text-muted-foreground">
+                <p className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                     {duration(model.total)} · {session.turns.length} turn{session.turns.length === 1 ? '' : 's'} · {toolCount} tool call{toolCount === 1 ? '' : 's'}
+                    <DataSourceBadge source="measured" detail="Built from the recorded turn and tool spans." />
                 </p>
             </div>
             <div className="grid gap-1">

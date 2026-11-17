@@ -65,6 +65,25 @@ describe('wait estimate', () => {
         expect(queue[0]?.estimatedStartAt).toBe(new Date(now + 60_000).toISOString());
     });
 
+    it('uses the server place when the list endpoint computed one', () => {
+        const place = {
+            position: 7,
+            blockers: [{ code: 'quota' as const, label: 'project "github:acme/app" is at its concurrency limit (1/1)' }],
+            nextAttemptAt: null,
+            estimatedWaitMs: 700_000,
+            estimatedStartAt: '2026-01-01T12:11:40.000Z',
+        };
+        const [entry] = buildQueue([job('a', { queue: place })], { now, activeCount: 2, medianDurationMs: 60_000 });
+        expect(entry).toMatchObject({ position: 7, estimatedWaitMs: 700_000, estimatedStartAt: place.estimatedStartAt, source: 'server' });
+        expect(entry?.blockers.map((blocker) => blocker.code)).toEqual(['quota']);
+    });
+
+    it('marks the browser derivation when no server place is present', () => {
+        const [entry] = buildQueue([job('a')], { now, medianDurationMs: 60_000 });
+        expect(entry?.source).toBe('derived');
+        expect(entry?.position).toBe(1);
+    });
+
     it('never promises a start before a scheduled retry or while a person holds the job', () => {
         const retryAt = '2026-01-01T12:30:00.000Z';
         const [scheduled] = buildQueue([job('a', { nextAttemptAt: retryAt })], { now, medianDurationMs: 10_000 });

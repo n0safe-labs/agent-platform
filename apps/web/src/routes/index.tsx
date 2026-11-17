@@ -1,21 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
-import type { InferContractRouterOutputs } from '@orpc/contract';
+import type { InferContractRouterInputs, InferContractRouterOutputs } from '@orpc/contract';
 import type { AppContract } from '@agent-platform/api-contracts';
-import { BellIcon, BookmarkIcon, ChevronRightIcon, DownloadIcon, ExternalLinkIcon, GitForkIcon, InboxIcon, LinkIcon, MoreHorizontalIcon, PinIcon, SearchIcon, SparklesIcon, XIcon } from 'lucide-react';
-import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
+import { BellIcon, BookmarkIcon, DownloadIcon, InboxIcon, PinIcon, SearchIcon, SparklesIcon, XIcon } from 'lucide-react';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
-import { Checkbox } from '@n0safe-labs/ui/components/shadcn/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@n0safe-labs/ui/components/shadcn/dialog';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@n0safe-labs/ui/components/shadcn/dropdown-menu';
 import { Input } from '@n0safe-labs/ui/components/shadcn/input';
 import { Skeleton } from '@n0safe-labs/ui/components/shadcn/skeleton';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@n0safe-labs/ui/components/shadcn/table';
 import { ToggleGroup, ToggleGroupItem } from '@n0safe-labs/ui/components/shadcn/toggle-group';
-import { EmptyState, Field, LoadingButton, Notice, PageHeader, SelectField, Stat, StatusBadge, UserAvatar, toast } from '@/components/app/kit';
+import { EmptyState, Field, LoadingButton, Notice, PageHeader, SelectField, StatusBadge, UserAvatar, toast } from '@/components/app/kit';
 import { BatchDashboard } from '@/components/job/batch-dashboard';
+import { DensityToggle } from '@/components/job/density-toggle';
+import { JobsTable, type JobRow as JobSummary } from '@/components/job/job-row';
 import { TeamSavedViews } from '@/components/job/team-saved-views';
 import { useJobPins } from '@/components/job/job-pin';
 import { ListBulkActions } from '@/components/job/list-bulk-actions';
@@ -24,14 +22,30 @@ import { SessionSearchDialog } from '@/components/job/session-search';
 import { orpc, invalidateRouters } from '@/lib/api';
 import { jobQuestion, openAssistant } from '@/lib/assistant';
 import { useAuth } from '@/lib/auth';
+import { readJobDensity, writeJobDensity, type JobDensity } from '@/lib/job-density';
 import { byRole, jobsToCsv, readSavedViews, readViewMode, toggleAll, toggleId, writeSavedViews, writeViewMode, type JobViewMode, type SavedView } from '@/lib/job-list';
 import { nestJobs, type JobTreeRow } from '@/lib/job-tree';
 import { pinnedOnly } from '@/lib/job-pins';
 import { announceWatchChange, onWatchChange, readWatched, unwatchJob, writeWatched, type WatchedJob } from '@/lib/job-watch';
-import { FAILURE_LABEL, ROLE_LABEL, STATE_META, stateMeta, TERMINAL_STATES, TRIGGER_LABEL, duration, relativeTime } from '@/lib/format';
+import { ROLE_LABEL, STATE_META, relativeTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
+type JobRow = InferContractRouterOutputs<AppContract>['agentJobs']['list']['jobs'][number];
+
+/** Filters, search, sort and density live in the URL so a link reopens the same table. */
+export type JobsSearch = { q?: string; state?: string; repository?: string; role?: string; sort?: 'updatedAt'; density?: JobDensity };
+
+const pageText = (value: unknown, max: number): string | undefined => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined);
+
 export const Route = createFileRoute('/')({
+    validateSearch: (search: Record<string, unknown>): JobsSearch => ({
+        q: pageText(search.q, 120),
+        state: typeof search.state === 'string' && STATE_META[search.state] ? search.state : undefined,
+        repository: pageText(search.repository, 200),
+        role: typeof search.role === 'string' && ROLE_LABEL[search.role] ? search.role : undefined,
+        sort: search.sort === 'updatedAt' ? 'updatedAt' : undefined,
+        density: search.density === 'compact' ? 'compact' : undefined,
+    }),
     head: () => ({ meta: [{ title: 'Jobs · Agent Platform' }] }),
     component: JobsPage,
 });
@@ -45,19 +59,18 @@ const ROLE_OPTIONS = Object.entries(ROLE_LABEL).map(([value, label]) => ({ value
 
 const PAGE_SIZE = 25;
 
-type JobRow = InferContractRouterOutputs<AppContract>['agentJobs']['list']['jobs'][number];
-
 function JobsPage() {
     const [mounted, setMounted] = useState(false);
     useEffect(() => setMounted(true), []);
     const { canWrite, isMember, status } = useAuth();
     const navigate = useNavigate();
-    const [state, setState] = useState('');
-    const [repository, setRepository] = useState('');
-    const [role, setRole] = useState('');
-    const [search, setSearch] = useState('');
-    const [query, setQuery] = useState('');
-    const [sort, setSort] = useState<'createdAt' | 'updatedAt'>('createdAt');
+    const searchParams = Route.useSearch();
+    const state = searchParams.state ?? '';
+    const repository = searchParams.repository ?? '';
+    const role = searchParams.role ?? '';
+    const sort = searchParams.sort ?? 'createdAt';
+    const query = searchParams.q ?? '';
+    const [search, setSearch] = useState(query);
     const [offset, setOffset] = useState(0);
     const [selected, setSelected] = useState<string[]>([]);
     const [assignOpen, setAssignOpen] = useState(false);
@@ -68,20 +81,34 @@ function JobsPage() {
     const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
     const [sessionSearchOpen, setSessionSearchOpen] = useState(false);
     const [pinnedView, setPinnedView] = useState(false);
+    const [storedDensity, setStoredDensity] = useState<JobDensity>('comfortable');
+    const [queueOpen, setQueueOpen] = useState(false);
+    const density = searchParams.density ?? storedDensity;
     const jobPins = useJobPins(status?.user?.login);
     const pins = jobPins.pins;
 
+    // One writer for the URL: it merges, so an unknown param someone else put there survives.
+    const updateSearch = (next: Partial<JobsSearch>) => void navigate({ to: '/', search: (previous) => ({ ...previous, ...next }), replace: true });
+
     useEffect(() => setSaved(readSavedViews()), []);
     useEffect(() => setMode(readViewMode()), []);
+    useEffect(() => setStoredDensity(readJobDensity()), []);
     useEffect(() => {
         const sync = () => setWatched(readWatched());
         sync();
         return onWatchChange(sync);
     }, []);
+    // The URL wins when it changes (a saved view, a link, the back button); typing keeps its own input state.
     useEffect(() => {
-        const id = window.setTimeout(() => setQuery(search.trim()), 250);
+        setSearch((current) => (current.trim() === query ? current : query));
+    }, [query]);
+    useEffect(() => {
+        const next = search.trim();
+        if (next === query) return;
+        const id = window.setTimeout(() => updateSearch({ q: next || undefined }), 250);
         return () => window.clearTimeout(id);
-    }, [search]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- updateSearch only forwards to the stable navigate
+    }, [search, query]);
 
     const ready = mounted && isMember;
     // There is no primary platform: the bots are those of every enabled platform, and the filter lists the configured projects.
@@ -90,24 +117,14 @@ function JobsPage() {
     const bots = (host.data?.platforms ?? []).flatMap((platform) => (platform.enabled && platform.bot ? [{ platform: platform.name, ...platform.bot }] : []));
     const health = useQuery({ ...orpc.agentJobs.runtimeHealth.queryOptions({ input: {} }), enabled: ready, refetchInterval: 30_000 });
 
-    const filters = { ...(state ? { state: state as never } : {}), ...(repository ? { repositoryFullName: repository } : {}), ...(query ? { query } : {}), sortBy: sort };
+    const filters: InferContractRouterInputs<AppContract>['agentJobs']['list'] = { ...(state ? { state: state as never } : {}), ...(repository ? { repositoryFullName: repository } : {}), ...(query ? { query } : {}), sortBy: sort };
     // Live updates arrive over SSE (`/agent-events/stream`); the interval is only a safety net.
     const jobs = useQuery({
         ...orpc.agentJobs.list.queryOptions({ input: { ...filters, limit: PAGE_SIZE, offset } }),
         enabled: ready,
         refetchInterval: 30_000,
     });
-    const recent = useQuery({ ...orpc.agentJobs.list.queryOptions({ input: { limit: 100 } }), enabled: ready, refetchInterval: 60_000 });
-
-    const stats = useMemo(() => {
-        const all = recent.data?.jobs ?? [];
-        return {
-            active: all.filter((job) => !TERMINAL_STATES.includes(job.state) && job.state !== 'QUEUED').length,
-            queued: all.filter((job) => job.state === 'QUEUED').length,
-            succeeded: all.filter((job) => job.state === 'SUCCEEDED').length,
-            failed: all.filter((job) => job.state === 'FAILED' || job.state === 'TIMED_OUT').length,
-        };
-    }, [recent.data]);
+    const recent = useQuery({ ...orpc.agentJobs.list.queryOptions({ input: { limit: 100 } }), refetchInterval: 60_000 });
 
     // Sub-agents per parent, from the jobs already loaded (no extra request): a parent far outside them may undercount.
     const childCounts = useMemo(() => {
@@ -124,7 +141,7 @@ function JobsPage() {
     const roleShown = byRole(jobs.data?.jobs ?? [], role);
     const shown = pinnedView ? pinnedOnly(roleShown, pins) : roleShown;
     // Tree mode nests children under the parents on this page; filters, sort and pagination still decide the rows.
-    const rows: JobTreeRow<JobRow>[] = mode === 'tree'
+    const rows: JobTreeRow<JobSummary>[] = mode === 'tree'
         ? nestJobs(shown, collapsed)
         : shown.map((job) => ({ job, depth: 0, childCount: 0, parentOutside: false }));
     const filtered = Boolean(state || repository || query || role || pinnedView);
@@ -132,24 +149,37 @@ function JobsPage() {
         setMode(next);
         writeViewMode(next);
     };
+    const changeDensity = (next: JobDensity) => {
+        setStoredDensity(next);
+        writeJobDensity(next);
+        updateSearch({ density: next });
+    };
     const toggleCollapse = (id: string) => setCollapsed((current) => {
         const next = new Set(current);
         if (next.has(id)) next.delete(id);
         else next.add(id);
         return next;
     });
+    const clearFilters = () => {
+        setSearch('');
+        setPinnedView(false);
+        setOffset(0);
+        updateSearch({ q: undefined, state: undefined, repository: undefined, role: undefined });
+    };
 
     // A different filter or page makes the previous ticks meaningless.
     useEffect(() => setSelected([]), [state, repository, role, query, sort, offset, pinnedView]);
 
     const applySaved = (entry: SavedView) => {
-        setState(entry.state);
-        setRepository(entry.repository);
-        setRole(entry.role);
         setSearch(entry.query);
-        setQuery(entry.query);
-        setSort(entry.sort);
         setOffset(0);
+        updateSearch({
+            state: entry.state || undefined,
+            repository: entry.repository || undefined,
+            role: entry.role || undefined,
+            q: entry.query.trim() || undefined,
+            sort: entry.sort === 'updatedAt' ? 'updatedAt' : undefined,
+        });
     };
     const persistSaved = (next: SavedView[]) => {
         setSaved(next);
@@ -176,7 +206,7 @@ function JobsPage() {
     const recentById = new Map((recent.data?.jobs ?? []).map((job) => [job.id, job] as const));
 
     return (
-        <div className="grid gap-6">
+        <div className="grid gap-4">
             <PageHeader
                 title="Jobs"
                 description={bots.length ? `Everything ${bots.map((bot) => bot.handle).join(', ')} ${bots.length > 1 ? 'are' : 'is'} working on, or has worked on.` : 'Work the bot picks up from your platforms shows up here.'}
@@ -229,8 +259,8 @@ function JobsPage() {
                     <span className="flex items-center gap-1 text-xs text-muted-foreground"><BellIcon className="size-3.5" aria-hidden="true" />Watching</span>
                     {watched.map((entry) => {
                         const live = recentById.get(entry.id);
-                        const state = live?.state ?? entry.state;
-                        const meta = state ? stateMeta({ state }) : null;
+                        const liveState = live?.state ?? entry.state;
+                        const meta = liveState ? STATE_META[liveState] : null;
                         return (
                             <span key={entry.id} className="inline-flex items-center gap-1 rounded-full border bg-card py-1 pr-1 pl-2.5 text-xs shadow-xs">
                                 <Link to="/jobs/$jobId" params={{ jobId: entry.id }} className="max-w-48 truncate font-medium hover:underline" title={entry.title}>
@@ -266,20 +296,18 @@ function JobsPage() {
                 </Notice>
             ) : null}
 
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <Stat label="Active now" value={stats.active} tone="info" />
-                <Stat label="Queued" value={stats.queued} />
-                <Stat label="Succeeded (recent)" value={stats.succeeded} tone="ok" />
-                <Stat label="Failed (recent)" value={stats.failed} tone="err" />
-            </div>
-
-            <QueueConsole />
+            <details className="rounded-lg border bg-card/40" open={queueOpen} onToggle={(event) => setQueueOpen(event.currentTarget.open)}>
+                <summary className="cursor-pointer px-3 py-2 text-sm text-muted-foreground select-none">
+                    Queue console <span className="text-xs">· claim order, holds and priorities</span>
+                </summary>
+                {queueOpen ? <div className="border-t p-2"><QueueConsole /></div> : null}
+            </details>
 
             <Card>
                 <CardHeader>
-                    <CardTitle>All jobs</CardTitle>
+                    <CardTitle>Jobs</CardTitle>
                     <CardDescription>{role ? `${shown.length} on this page · ` : ''}{total} total</CardDescription>
-                    <CardAction className="flex flex-wrap gap-2">
+                    <CardAction className="flex flex-wrap items-center gap-2">
                         <div className="relative">
                             <SearchIcon className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
                             <Input
@@ -290,7 +318,7 @@ function JobsPage() {
                                 className="h-8 w-52 pr-7 pl-7 text-sm"
                             />
                             {search ? (
-                                <button type="button" className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-muted" aria-label="Clear the search" onClick={() => { setSearch(''); setQuery(''); setOffset(0); }}>
+                                <button type="button" className="absolute top-1/2 right-1.5 grid size-5 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:bg-muted" aria-label="Clear the search" onClick={() => { setSearch(''); setOffset(0); updateSearch({ q: undefined }); }}>
                                     <XIcon className="size-3.5" />
                                 </button>
                             ) : null}
@@ -301,7 +329,7 @@ function JobsPage() {
                             value={state}
                             options={STATE_OPTIONS}
                             clearLabel="All states"
-                            onChange={(value) => { setState(value); setOffset(0); }}
+                            onChange={(value) => { updateSearch({ state: value || undefined }); setOffset(0); }}
                         />
                         <SelectField
                             small
@@ -309,7 +337,7 @@ function JobsPage() {
                             value={repository}
                             options={repositories.map((repo) => ({ value: repo.fullName, label: repo.fullName }))}
                             clearLabel="All repositories"
-                            onChange={(value) => { setRepository(value); setOffset(0); }}
+                            onChange={(value) => { updateSearch({ repository: value || undefined }); setOffset(0); }}
                         />
                         <SelectField
                             small
@@ -317,15 +345,16 @@ function JobsPage() {
                             value={role}
                             options={ROLE_OPTIONS}
                             clearLabel="All roles"
-                            onChange={(value) => { setRole(value); setOffset(0); }}
+                            onChange={(value) => { updateSearch({ role: value || undefined }); setOffset(0); }}
                         />
                         <SelectField
                             small
                             className="w-36"
                             value={sort}
                             options={[{ value: 'createdAt', label: 'Newest first' }, { value: 'updatedAt', label: 'Recently updated' }]}
-                            onChange={(value) => { setSort((value || 'createdAt') as 'createdAt' | 'updatedAt'); setOffset(0); }}
+                            onChange={(value) => { updateSearch({ sort: value === 'updatedAt' ? 'updatedAt' : undefined }); setOffset(0); }}
                         />
+                        <DensityToggle value={density} onChange={changeDensity} />
                         <ToggleGroup type="single" variant="outline" value={mode} onValueChange={(value) => value && changeMode(value as JobViewMode)} aria-label="List layout">
                             <ToggleGroupItem value="tree" className="h-8 px-2 text-xs" title="Nest sub-agents under their parent">Tree</ToggleGroupItem>
                             <ToggleGroupItem value="flat" className="h-8 px-2 text-xs" title="One row per job">Flat</ToggleGroupItem>
@@ -351,8 +380,12 @@ function JobsPage() {
                             {jobs.error.message} <Button size="xs" variant="outline" onClick={() => void jobs.refetch()}>Retry</Button>
                         </Notice>
                     ) : !shown.length ? (
-                        <EmptyState icon={<InboxIcon />} title={filtered ? 'No jobs match these filters' : 'No jobs yet'}>
-                            {filtered ? 'Try clearing a filter.' : bots.length ? `Mention ${bots[0].handle} on an item, apply its label, or use Assign work.` : 'Once a bot exists, mentions, labels and assignments create jobs.'}
+                        <EmptyState
+                            icon={<InboxIcon />}
+                            title={filtered ? 'No job matches these filters' : 'No runs yet'}
+                            action={filtered ? <Button size="sm" variant="outline" onClick={clearFilters}>Clear filters</Button> : undefined}
+                        >
+                            {filtered ? 'Clear the search and filters to see every run again.' : bots.length ? `Mention ${bots[0].handle} on an item, apply its label, or use Assign work.` : 'Once a bot exists, mentions, labels and assignments create jobs.'}
                         </EmptyState>
                     ) : (
                         <>
@@ -366,6 +399,7 @@ function JobsPage() {
                             <JobsTable
                                 rows={rows}
                                 tree={mode === 'tree'}
+                                density={density}
                                 collapsed={collapsed}
                                 onToggleCollapse={toggleCollapse}
                                 childCounts={childCounts}
@@ -395,183 +429,6 @@ function JobsPage() {
             {assignOpen ? <AssignWorkDialog onClose={() => setAssignOpen(false)} /> : null}
             <SessionSearchDialog open={sessionSearchOpen} onOpenChange={setSessionSearchOpen} repositories={repositories.map((repo) => repo.fullName)} />
         </div>
-    );
-}
-
-function JobsTable({ rows, tree, collapsed, onToggleCollapse, childCounts, watchedIds, pinnedIds, onTogglePin, selected, allSelected, someSelected, onToggle, onToggleAll }: {
-    rows: JobTreeRow<JobRow>[];
-    tree: boolean;
-    collapsed: Set<string>;
-    onToggleCollapse: (id: string) => void;
-    childCounts: Map<string, number>;
-    watchedIds: Set<string>;
-    pinnedIds: Set<string>;
-    onTogglePin: (job: JobRow) => void;
-    selected: string[];
-    allSelected: boolean;
-    someSelected: boolean;
-    onToggle: (id: string) => void;
-    onToggleAll: () => void;
-}) {
-    const navigate = useNavigate();
-    return (
-        <Table>
-            <TableHeader>
-                <TableRow>
-                    <TableHead className="w-10">
-                        <Checkbox
-                            checked={allSelected ? true : someSelected ? 'indeterminate' : false}
-                            onCheckedChange={onToggleAll}
-                            aria-label="Select all shown jobs"
-                        />
-                    </TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Work</TableHead>
-                    <TableHead>Role</TableHead>
-                    <TableHead>Started by</TableHead>
-                    <TableHead>When</TableHead>
-                    <TableHead>Took</TableHead>
-                    <TableHead className="w-10"><span className="sr-only">Actions</span></TableHead>
-                </TableRow>
-            </TableHeader>
-            <TableBody>
-                {rows.map((row) => {
-                    const job = row.job;
-                    const meta = stateMeta(job);
-                    const open = () => void navigate({ to: '/jobs/$jobId', params: { jobId: job.id } });
-                    const failed = job.state === 'FAILED' || job.state === 'TIMED_OUT';
-                    const isCollapsed = collapsed.has(job.id);
-                    const count = tree ? row.childCount : (childCounts.get(job.id) ?? 0);
-                    return (
-                        <TableRow
-                            key={job.id}
-                            className="cursor-pointer"
-                            // A clickable row must also be reachable and openable from the keyboard.
-                            tabIndex={0}
-                            role="link"
-                            onClick={open}
-                            onKeyDown={(event) => {
-                                if (event.key === 'Enter' || event.key === ' ') {
-                                    event.preventDefault();
-                                    open();
-                                }
-                            }}
-                        >
-                            <TableCell
-                                className="align-top"
-                                // Ticking a box must not open the job.
-                                onClick={(event) => event.stopPropagation()}
-                                onKeyDown={(event) => event.stopPropagation()}
-                            >
-                                <Checkbox
-                                    checked={selected.includes(job.id)}
-                                    onCheckedChange={() => onToggle(job.id)}
-                                    aria-label={`Select ${job.issueTitle ?? job.sourceRef}`}
-                                />
-                            </TableCell>
-                            <TableCell className="align-top">
-                                <StatusBadge tone={meta.tone === 'accent' ? 'info' : meta.tone} pulse={meta.live}>{meta.label}</StatusBadge>
-                                {failed ? (
-                                    <p className="mt-1 max-w-[28ch] truncate text-xs text-muted-foreground" title={job.failureMessage ?? undefined}>
-                                        {job.failureMessage ?? FAILURE_LABEL[job.failureKind ?? ''] ?? 'Failed'}
-                                    </p>
-                                ) : null}
-                            </TableCell>
-                            <TableCell className="max-w-[40ch] whitespace-normal align-top">
-                                <div style={{ paddingLeft: row.depth * 16 }}>
-                                    <div className="flex items-center gap-2">
-                                        {tree && count ? (
-                                            <Button
-                                                size="icon-sm"
-                                                variant="ghost"
-                                                className="size-5 shrink-0"
-                                                aria-label={isCollapsed ? `Expand sub-agents of ${job.issueTitle ?? job.sourceRef}` : `Collapse sub-agents of ${job.issueTitle ?? job.sourceRef}`}
-                                                aria-expanded={!isCollapsed}
-                                                onClick={(event) => { event.stopPropagation(); onToggleCollapse(job.id); }}
-                                                onKeyDown={(event) => event.stopPropagation()}
-                                            >
-                                                <ChevronRightIcon className={cn('size-3.5 transition-transform', !isCollapsed && 'rotate-90')} />
-                                            </Button>
-                                        ) : null}
-                                        <p className="flex min-w-0 flex-1 items-center gap-2 font-medium">
-                                            <span className="truncate">{job.issueTitle ?? `${job.targetType === 'pull_request' ? 'Pull request' : 'Issue'} ${job.sourceRef}`}</span>
-                                            {watchedIds.has(job.id) ? <BellIcon className="size-3.5 shrink-0 text-info" aria-label="Watched" /> : null}
-                                            {pinnedIds.has(job.id) ? <PinIcon className="size-3.5 shrink-0 text-warning" aria-label="Pinned" /> : null}
-                                            {job.parentJobId && !row.parentOutside ? <Badge variant="secondary" className="shrink-0 gap-1 font-normal"><GitForkIcon className="size-3" />Sub-agent</Badge> : null}
-                                            {row.parentOutside && job.parentJobId ? (
-                                                <Link
-                                                    to="/jobs/$jobId"
-                                                    params={{ jobId: job.parentJobId }}
-                                                    className="shrink-0 rounded-full border border-warning/50 bg-warning/10 px-2 py-0.5 text-[11px] font-normal text-warning hover:underline"
-                                                    title={`Parent job ${job.parentJobId}`}
-                                                    onClick={(event) => event.stopPropagation()}
-                                                    onKeyDown={(event) => event.stopPropagation()}
-                                                >
-                                                    Parent outside this page
-                                                </Link>
-                                            ) : null}
-                                            {count ? <Badge variant="outline" className="shrink-0 font-normal" title="Sub-agents it started">{count} sub-agent{count === 1 ? '' : 's'}</Badge> : null}
-                                        </p>
-                                    </div>
-                                    <p className="truncate text-xs text-muted-foreground" title={`${job.sourceRef}${job.agentProvider ? ` · ${job.agentProvider} ${job.agentModel ?? ''}` : ''}`}>
-                                        {job.sourceRef}{job.targetType === 'pull_request' ? ' · pull/merge request' : ''}
-                                        {job.agentProvider ? ` · ${job.agentProvider}${job.agentModel ? ` ${job.agentModel}` : ''}` : ''}
-                                        {job.sourcePlugin !== job.codePlugin || job.sourceScope !== job.repositoryFullName ? ` → code in ${job.codePlugin}: ${job.repositoryFullName}` : ''}
-                                    </p>
-                                </div>
-                            </TableCell>
-                            <TableCell className="align-top"><Badge variant="secondary">{ROLE_LABEL[job.role] ?? job.role}</Badge></TableCell>
-                            <TableCell className="align-top">
-                                <div className="flex items-center gap-2">
-                                    {/* The actor can come from any platform (a Jira display name is not a GitHub login). */}
-                                    {job.triggerActor && job.triggerActor !== 'setup' && !job.triggerActor.startsWith('token:') ? <UserAvatar name={job.triggerActor} className="size-6" /> : null}
-                                    <div>
-                                        <p>{job.triggerActor ?? '—'}</p>
-                                        <p className="text-xs text-muted-foreground">{TRIGGER_LABEL[job.trigger] ?? job.trigger}</p>
-                                    </div>
-                                </div>
-                            </TableCell>
-                            <TableCell className="align-top" title={job.createdAt}>{relativeTime(job.startedAt ?? job.createdAt)}</TableCell>
-                            <TableCell className="align-top" title={job.startedAt ?? undefined}>
-                                {job.durationMs !== null
-                                    ? duration(job.durationMs)
-                                    : job.startedAt && !TERMINAL_STATES.includes(job.state)
-                                      ? duration(Date.now() - new Date(job.startedAt).getTime())
-                                      : '—'}
-                            </TableCell>
-                            <TableCell className="align-top">
-                                <DropdownMenu>
-                                    <DropdownMenuTrigger asChild>
-                                        <Button
-                                            size="icon-sm"
-                                            variant="ghost"
-                                            aria-label={`Actions for ${job.issueTitle ?? job.sourceRef}`}
-                                            onClick={(event) => event.stopPropagation()}
-                                            onKeyDown={(event) => event.stopPropagation()}
-                                        >
-                                            <MoreHorizontalIcon />
-                                        </Button>
-                                    </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="end" className="w-52">
-                                        <DropdownMenuItem onSelect={open}><ExternalLinkIcon />Open job</DropdownMenuItem>
-                                        <DropdownMenuItem onSelect={() => openAssistant({ prompt: jobQuestion(job) })}>
-                                            <SparklesIcon />Ask assistant
-                                        </DropdownMenuItem>
-                                        <DropdownMenuItem onSelect={() => onTogglePin(job)}>
-                                            <PinIcon />{pinnedIds.has(job.id) ? 'Unpin' : 'Pin'} this job
-                                        </DropdownMenuItem>
-                                        <DropdownMenuSeparator />
-                                        <DropdownMenuItem onSelect={() => void navigator.clipboard?.writeText(`${window.location.origin}/jobs/${job.id}`).then(() => toast.success('Link copied'), () => toast.error('Could not copy the link'))}>
-                                            <LinkIcon />Copy link
-                                        </DropdownMenuItem>
-                                    </DropdownMenuContent>
-                                </DropdownMenu>
-                            </TableCell>
-                        </TableRow>
-                    );
-                })}
-            </TableBody>
-        </Table>
     );
 }
 

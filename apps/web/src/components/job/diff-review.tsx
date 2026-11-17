@@ -53,7 +53,7 @@ function CommentRow({ jobId, annotation, onChanged, selected, onSelect }: { jobI
         <li className={cn('grid gap-1 rounded-md border bg-card p-2 text-xs', annotation.resolved && 'opacity-60')}>
             <div className="flex flex-wrap items-center gap-2">
                 {onSelect ? <Checkbox checked={selected ?? false} onCheckedChange={onSelect} aria-label={`Select the comment on ${annotation.file} ${range}`} /> : null}
-                <Badge variant={annotation.resolved ? 'secondary' : 'outline'} className="font-mono font-normal">{annotation.file}:{range}</Badge>
+                <Badge variant={annotation.resolved ? 'secondary' : 'outline'} className="max-w-full truncate font-mono font-normal" title={`${annotation.file}:${range}`}>{annotation.file}:{range}</Badge>
                 <RelTime iso={annotation.createdAt} />
                 <span className="ml-auto flex gap-0.5">
                     <Button
@@ -194,7 +194,7 @@ export function ReviewDiff({ jobId, path }: { jobId: string; path: string }) {
 
     return (
         <div className="grid gap-2">
-            <div className="overflow-auto rounded-md border bg-muted/20" style={{ maxHeight: 420 }}>
+            <div className="min-w-0 max-w-full overflow-auto rounded-md border bg-muted/20" style={{ maxHeight: 420 }}>
                 <div className="min-w-full font-mono text-[11px] leading-[1.55]" role="group" aria-label={`Patch for ${path}`}>
                     {lines.map((line, index) => {
                         const selected = from !== null && to !== null && index >= from && index <= to;

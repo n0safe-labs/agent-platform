@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentJobsService } from './agent-jobs.service';
+import { agentJobListOutput, agentJobSummarySchema } from '@agent-platform/api-contracts';
+import { AgentJobsService, buildServerQueue, estimatedWaitMs, medianRunDurationMs, type QueueViewJob } from './agent-jobs.service';
 
 function createService() {
     const jobsRepository = {
@@ -9,6 +10,9 @@ function createService() {
         transition: vi.fn(),
         patch: vi.fn(),
         list: vi.fn(),
+        listInStates: vi.fn(),
+        schedulingCounts: vi.fn(),
+        listFinishedSince: vi.fn(),
     };
     const configsRepository = { findByScope: vi.fn().mockResolvedValue(null) };
     const events = { record: vi.fn().mockResolvedValue({}), history: vi.fn().mockResolvedValue([]) };
@@ -428,5 +432,208 @@ describe('AgentJobsService', () => {
             expect(result).toMatchObject({ spawned: false, reason: expect.stringMatching(/cannot start sub-agents/) });
             expect(ctx.jobsRepository.createIfAbsent).not.toHaveBeenCalled();
         });
+    });
+});
+
+describe('server queue view', () => {
+    const now = Date.parse('2026-01-01T12:00:00.000Z');
+    const counts = (overrides: Partial<Parameters<typeof buildServerQueue>[0]['counts']> = {}) => ({
+        active: 0,
+        queued: 3,
+        byProject: [],
+        activeByUser: {},
+        activeByModel: {},
+        ...overrides,
+    });
+    const queued = (id: string, overrides: Partial<QueueViewJob> = {}): QueueViewJob => ({
+        id,
+        priority: 0,
+        createdAt: new Date('2026-01-01T10:00:00.000Z'),
+        sourcePlugin: 'github',
+        sourceScope: 'acme/app',
+        repositoryFullName: 'acme/app',
+        paused: false,
+        attempts: 0,
+        maxAttempts: 3,
+        ...overrides,
+    });
+
+    it('measures the median from finished runs and ignores unusable ones', () => {
+        expect(medianRunDurationMs([])).toBeNull();
+        expect(medianRunDurationMs([{ startedAt: '2026-01-01T10:00:00Z', finishedAt: null }])).toBeNull();
+        expect(
+            medianRunDurationMs([
+                { startedAt: '2026-01-01T10:00:00Z', finishedAt: '2026-01-01T10:01:00Z' },
+                { startedAt: '2026-01-01T10:00:00Z', finishedAt: '2026-01-01T10:03:00Z' },
+                { startedAt: '2026-01-01T10:00:00Z', finishedAt: '2026-01-01T10:02:00Z' },
+            ]),
+        ).toBe(120_000);
+    });
+
+    it('estimates the wait over the free slots and refuses to invent one without a median', () => {
+        expect(estimatedWaitMs(3, 2, 60_000)).toBe(120_000);
+        expect(estimatedWaitMs(1, 0, 60_000)).toBe(60_000);
+        expect(estimatedWaitMs(4, 2, null)).toBeNull();
+    });
+
+    it('reports position in claim order, blockers and a wait, never as exact facts', () => {
+        const view = buildServerQueue({
+            jobs: [
+                queued('c1', { sourceScope: 'acme/third' }),
+                queued('a1'),
+                queued('b1', { sourceScope: 'acme/other' }),
+                queued('held', { paused: true }),
+            ],
+            counts: counts({ queued: 4 }),
+            globalMax: 4,
+            now,
+            medianDurationMs: 60_000,
+        });
+        expect(view.entries.map((entry) => entry.jobId)).toEqual(['a1', 'b1', 'c1', 'held']);
+        expect(view.entries.map((entry) => entry.position)).toEqual([1, 2, 3, 4]);
+        expect(view.entries[0]?.estimatedWaitMs).toBe(60_000);
+        expect(view.freeSlots).toBe(4);
+        const held = view.entries.find((entry) => entry.jobId === 'held')!;
+        expect(held.blockers.map((blocker) => blocker.code)).toEqual(['paused']);
+        expect(held.estimatedWaitMs).toBeNull();
+    });
+
+    it('names a retry that is not due yet and clamps the start to it', () => {
+        const retryAt = '2026-01-01T12:30:00.000Z';
+        const [entry] = buildServerQueue({
+            jobs: [queued('a', { nextAttemptAt: new Date(retryAt) })],
+            counts: counts({ queued: 1, active: 1 }),
+            globalMax: 4,
+            now,
+            medianDurationMs: 60_000,
+        }).entries;
+        expect(entry?.blockers.map((blocker) => blocker.code)).toEqual(['retry-scheduled']);
+        expect(entry?.nextAttemptAt).toBe(retryAt);
+        expect(entry?.estimatedStartAt).toBe(retryAt);
+    });
+
+    it('names exhausted attempts and an admission refusal from the queue cap', () => {
+        const [exhausted] = buildServerQueue({
+            jobs: [queued('a', { attempts: 3, maxAttempts: 3 })],
+            counts: counts({ queued: 1 }),
+            globalMax: 4,
+            now,
+            medianDurationMs: 60_000,
+        }).entries;
+        expect(exhausted?.blockers.map((blocker) => blocker.code)).toEqual(['attempts-exhausted']);
+
+        const [refused] = buildServerQueue({
+            jobs: [queued('b')],
+            counts: counts({ queued: 2 }),
+            globalMax: 4,
+            now,
+            medianDurationMs: 60_000,
+            environment: { AGENT_MAX_QUEUE: '2' },
+        }).entries;
+        expect(refused?.blockers.map((blocker) => blocker.code)).toEqual(['admission']);
+        expect(refused?.blockers[0]?.label).toContain('Queue is full');
+    });
+
+    it('names the project concurrency limit as a quota blocker', () => {
+        const [entry] = buildServerQueue({
+            jobs: [queued('a')],
+            counts: counts({ queued: 1, active: 1, byProject: [{ project: 'github:acme/app', active: 1, queued: 0 }] }),
+            globalMax: 4,
+            now,
+            medianDurationMs: 60_000,
+            configFor: () => ({ maxConcurrentJobs: 1, agentModel: null }),
+        }).entries;
+        expect(entry?.blockers.map((blocker) => blocker.code)).toEqual(['quota']);
+        expect(entry?.blockers[0]?.label).toContain('concurrency limit');
+    });
+
+    it('reads the durable queue, the counts and the recent runs for the console', async () => {
+        const { service, jobsRepository, configsRepository } = createService();
+        jobsRepository.listInStates.mockResolvedValue([
+            {
+                ...baseJob,
+                id: 'job-queue-1',
+                state: 'QUEUED',
+                priority: 0,
+                paused: false,
+                attempts: 0,
+                maxAttempts: 3,
+                sourcePlugin: 'github',
+                sourceScope: 'acme/app',
+                repositoryFullName: 'acme/app',
+                createdAt: new Date('2026-01-01T10:00:00.000Z'),
+            },
+        ]);
+        jobsRepository.schedulingCounts.mockResolvedValue({ active: 0, queued: 1, byProject: [], activeByUser: {}, activeByModel: {} });
+        jobsRepository.listFinishedSince.mockResolvedValue([
+            { startedAt: new Date('2026-01-01T10:00:00.000Z'), finishedAt: new Date('2026-01-01T10:02:00.000Z') },
+        ]);
+        configsRepository.findByScope.mockResolvedValue({ maxConcurrentJobs: 2, agentModel: null });
+
+        const view = await service.queueView({ globalMax: 4, now });
+
+        expect(view.entries).toHaveLength(1);
+        expect(view.entries[0]).toMatchObject({ jobId: 'job-queue-1', position: 1, estimatedWaitMs: 120_000 });
+        expect(view.observedMedianDurationMs).toBe(120_000);
+        expect(view.freeSlots).toBe(4);
+        expect(configsRepository.findByScope).toHaveBeenCalledWith('github', 'acme/app');
+    });
+});
+
+describe('queue contract', () => {
+    const summary = {
+        id: 'job-1',
+        state: 'QUEUED' as const,
+        trigger: 'manual' as const,
+        triggerActor: null,
+        role: 'issue_solver' as const,
+        targetType: 'issue' as const,
+        parentJobId: null,
+        originConversationId: null,
+        repositoryFullName: 'acme/app',
+        sourcePlugin: 'github',
+        sourceScope: 'acme/app',
+        sourceRef: 'acme/app#7',
+        codePlugin: 'github',
+        issueNumber: 7,
+        issueTitle: 'Fix it',
+        issueUrl: null,
+        baseRef: null,
+        agentProvider: 'copilot',
+        agentModel: null,
+        workerId: null,
+        attempts: 0,
+        maxAttempts: 3,
+        branchName: null,
+        pullRequestUrl: null,
+        failureKind: null,
+        failureMessage: null,
+        createdAt: '2026-01-01T10:00:00.000Z',
+        startedAt: null,
+        finishedAt: null,
+        durationMs: null,
+        waitingFor: null,
+    };
+
+    it('keeps the queue place optional so existing clients and responses still validate', () => {
+        expect(agentJobSummarySchema.parse(summary).queue).toBeUndefined();
+        const place = {
+            position: 2,
+            blockers: [{ code: 'quota', label: 'project "github:acme/app" is at its concurrency limit (1/1)' }],
+            nextAttemptAt: null,
+            estimatedWaitMs: 120_000,
+            estimatedStartAt: '2026-01-01T12:02:00.000Z',
+        };
+        const listed = agentJobListOutput.parse({ jobs: [{ ...summary, queue: place }], total: 1, limit: 20, offset: 0, hasMore: false, queue: { observedMedianDurationMs: 60_000, activeCount: 1, queuedCount: 1, freeSlots: 3, generatedAt: '2026-01-01T12:00:00.000Z' } });
+        expect(listed.jobs[0]?.queue?.position).toBe(2);
+        expect(listed.queue?.freeSlots).toBe(3);
+    });
+
+    it('rejects an unknown blocker code rather than widening the vocabulary silently', () => {
+        const parsed = agentJobSummarySchema.safeParse({
+            ...summary,
+            queue: { position: 1, blockers: [{ code: 'vibes', label: '?' }], nextAttemptAt: null, estimatedWaitMs: null, estimatedStartAt: null },
+        });
+        expect(parsed.success).toBe(false);
     });
 });

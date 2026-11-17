@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addSavedView, byRole, cancellable, describeSavedView, jobsToCsv, removeSavedView, retryable, toggleAll, toggleId, type JobListRow, type SavedView } from './job-list';
+import { addSavedView, byRole, cancellable, costView, describeSavedView, jobOutcome, jobsToCsv, nextAction, removeSavedView, retryable, toggleAll, toggleId, type JobListRow, type SavedView } from './job-list';
 
 const row = (overrides: Partial<JobListRow> = {}): JobListRow => ({
     id: 'job-1',
@@ -74,6 +74,39 @@ describe('selection', () => {
         expect(toggleAll([], ['a', 'b'])).toEqual(['a', 'b']);
         expect(toggleAll(['a', 'b', 'c'], ['a', 'b'])).toEqual(['c']);
         expect(toggleAll(['c'], ['a', 'b'])).toEqual(['c', 'a', 'b']);
+    });
+});
+
+describe('next action', () => {
+    it('picks the one action that unblocks the job', () => {
+        expect(nextAction({ state: 'WAITING_FOR_INPUT', waitingFor: 'answer' })).toEqual({ kind: 'answer', label: 'Answer' });
+        expect(nextAction({ state: 'WAITING_FOR_INPUT', waitingFor: 'access' })).toEqual({ kind: 'approve', label: 'Approve' });
+        expect(nextAction({ state: 'WAITING_FOR_INPUT' })).toEqual({ kind: 'answer', label: 'Answer' });
+        expect(nextAction({ state: 'FAILED' })).toEqual({ kind: 'retry', label: 'Retry' });
+        expect(nextAction({ state: 'TIMED_OUT' })).toEqual({ kind: 'retry', label: 'Retry' });
+        expect(nextAction({ state: 'CANCELLED' })).toEqual({ kind: 'retry', label: 'Retry' });
+        expect(nextAction({ state: 'SUCCEEDED', pullRequestUrl: 'https://example.test/pr/1' })).toEqual({ kind: 'open_pr', label: 'Open PR' });
+        expect(nextAction({ state: 'SUCCEEDED' })).toBeNull();
+        expect(nextAction({ state: 'RUNNING' })).toEqual({ kind: 'stop', label: 'Stop' });
+        expect(nextAction({ state: 'QUEUED' })).toEqual({ kind: 'stop', label: 'Stop' });
+    });
+
+    it('names the outcome in one line, without inventing one', () => {
+        expect(jobOutcome({ state: 'FAILED', failureKind: 'timeout' })).toBe('Timed out');
+        expect(jobOutcome({ state: 'FAILED', failureKind: null, failureMessage: '  boom ' })).toBe('boom');
+        expect(jobOutcome({ state: 'WAITING_FOR_INPUT', waitingFor: 'access' })).toBe('Needs an approval');
+        expect(jobOutcome({ state: 'WAITING_FOR_INPUT', waitingFor: 'answer' })).toBe('Needs an answer');
+        expect(jobOutcome({ state: 'SUCCEEDED', pullRequestUrl: 'https://example.test/pr/1' })).toBe('Pull request ready');
+        expect(jobOutcome({ state: 'CANCELLED' })).toBe('Stopped');
+        expect(jobOutcome({ state: 'RUNNING' })).toBeNull();
+    });
+
+    it('never turns an unpriced or unreported job into zero', () => {
+        expect(costView({ priced: true, costUsd: 0.042 })).toEqual({ source: 'measured', costUsd: 0.042 });
+        expect(costView({ priced: true, costUsd: 0 })).toEqual({ source: 'measured', costUsd: 0 });
+        expect(costView({ priced: false, costUsd: null })).toEqual({ source: 'unreported', costUsd: null });
+        expect(costView({ priced: true, costUsd: null })).toEqual({ source: 'unreported', costUsd: null });
+        expect(costView(null)).toEqual({ source: 'unreported', costUsd: null });
     });
 });
 

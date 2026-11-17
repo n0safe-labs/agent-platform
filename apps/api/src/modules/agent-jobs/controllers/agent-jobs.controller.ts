@@ -78,12 +78,40 @@ export class AgentJobsController {
                 sortBy: input.sortBy,
                 sortOrder: input.sortOrder,
             });
+            // A queue read gets the scheduler's own positions, blockers and wait estimate; nothing else pays for it.
+            const queue = input.state === 'QUEUED' ? await this.jobsService.queueView({ globalMax: this.env.get('AGENT_GLOBAL_MAX_CONCURRENT') }) : null;
+            const places = new Map((queue?.entries ?? []).map((entry) => [entry.jobId, entry]));
             return {
-                jobs: (await this.withWaiting(jobs)).map((job) => adaptAgentJob(job, this.refOf)),
+                jobs: (await this.withWaiting(jobs)).map((job) => {
+                    const view = adaptAgentJob(job, this.refOf);
+                    const place = places.get(job.id);
+                    if (!place) return view;
+                    return {
+                        ...view,
+                        queue: {
+                            position: place.position,
+                            blockers: place.blockers,
+                            nextAttemptAt: place.nextAttemptAt,
+                            estimatedWaitMs: place.estimatedWaitMs,
+                            estimatedStartAt: place.estimatedStartAt,
+                        },
+                    };
+                }),
                 total,
                 limit: input.limit,
                 offset: input.offset,
                 hasMore: input.offset + jobs.length < total,
+                ...(queue
+                    ? {
+                          queue: {
+                              observedMedianDurationMs: queue.observedMedianDurationMs,
+                              activeCount: queue.activeCount,
+                              queuedCount: queue.queuedCount,
+                              freeSlots: queue.freeSlots,
+                              generatedAt: queue.generatedAt,
+                          },
+                      }
+                    : {}),
             };
         });
     }

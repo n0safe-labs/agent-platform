@@ -6,6 +6,7 @@ import { toast } from '@/components/app/kit';
 import { pinEvent, setEventPinNote, unpinEvent, type EventPin } from '@/lib/job-event-notes';
 import type { JobEvent } from '@/lib/session';
 import { cn } from '@/lib/utils';
+import { eventLabel } from './event-label';
 
 /**
  * The pinned events of one job and the note attached to each. Pinning happens on the timeline rows; this panel is
@@ -65,9 +66,9 @@ export function EventNotes({ jobId, events, pins, onChange, className }: {
                         const event = events.find((entry) => entry.id === pin.eventId);
                         return (
                             <li key={pin.eventId} className="grid gap-1.5 rounded-md border bg-card px-2.5 py-2">
-                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                                     <span className="tabular-nums">#{pin.seq}</span>
-                                    <span className="font-mono">{pin.type}</span>
+                                    <span className="min-w-0 truncate" title={pin.type}>{eventLabel(pin.type)}</span>
                                     <time dateTime={pin.at} className="ml-auto tabular-nums">{new Date(pin.at).toLocaleTimeString()}</time>
                                     {!event ? <span className="text-warning">not in this page of events</span> : null}
                                 </div>

@@ -18,7 +18,7 @@ const TONE: Record<DiffLineKind, string> = {
 export function DiffView({ patch, truncated = false }: { patch: string; truncated?: boolean }) {
     const lines = useMemo(() => diffLines(patch), [patch]);
     return (
-        <div className="overflow-auto rounded-md border bg-muted/20" style={{ maxHeight: 320 }}>
+        <div className="min-w-0 max-w-full overflow-auto rounded-md border bg-muted/20" style={{ maxHeight: 320 }}>
             <pre className="min-w-full font-mono text-[11px] leading-[1.55]">
                 {lines.map((line, index) => (
                     <span key={index} className={cn('block whitespace-pre px-2', TONE[line.kind])}>

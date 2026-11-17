@@ -1,10 +1,11 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { parseQuestionForm, renderAnswers, validateAnswers } from '@agent-platform/api-contracts';
-import { AgentJobsRepository, type AgentJob, type AgentJobListParams } from '../repositories/agent-jobs.repository';
+import { AgentJobsRepository, type AgentJob, type AgentJobListParams, type SchedulingCounts } from '../repositories/agent-jobs.repository';
 import { AgentRepositoryConfigsRepository } from '../repositories/agent-repository-configs.repository';
 import { AgentJobEventsService } from './agent-job-events.service';
 import { AGENT_JOB_STATES, canTransition, isTerminal, type AgentJobState } from '../interfaces/agent-job-state';
+import { canAdmit, orderClaimable, quotaLimitsFrom, quotaRequestFor, type QuotaEnvironment } from '../scheduling/scheduler-policy';
 import { assertInScope } from '../utils/scope';
 import type { AgentRole } from '../utils/roles';
 import { isAgentRole } from '../utils/roles';
@@ -24,7 +25,6 @@ export type AgentJobTriggerName =
     | 'pull_request'
     | 'sub_agent'
     | 'ci_fix';
-
 export interface LinkedRef {
     repositoryFullName: string;
     number: number;
@@ -88,6 +88,137 @@ export interface SpawnSubAgentInput {
     role?: AgentRole;
     prompt?: string;
     title?: string;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Server queue view (pure): position in the claim order, why a job cannot start yet, and a wait estimate.
+// ---------------------------------------------------------------------------------------------------------------
+
+export type ServerQueueBlockerCode = 'paused' | 'retry-scheduled' | 'attempts-exhausted' | 'admission' | 'quota';
+
+export interface ServerQueueBlocker {
+    code: ServerQueueBlockerCode;
+    label: string;
+}
+
+export interface ServerQueueEntry {
+    jobId: string;
+    /** 1-based place in the claim order: an estimate, because the queue changes between reads. */
+    position: number;
+    blockers: ServerQueueBlocker[];
+    nextAttemptAt: string | null;
+    estimatedWaitMs: number | null;
+    estimatedStartAt: string | null;
+}
+
+export interface ServerQueueView {
+    entries: ServerQueueEntry[];
+    observedMedianDurationMs: number | null;
+    activeCount: number;
+    queuedCount: number;
+    freeSlots: number;
+    generatedAt: string;
+}
+
+export interface QueueViewJob {
+    id: string;
+    priority?: number;
+    createdAt?: Date | number;
+    sourcePlugin?: string | null;
+    sourceScope?: string | null;
+    repositoryFullName: string;
+    paused?: boolean | null;
+    attempts: number;
+    maxAttempts: number;
+    nextAttemptAt?: Date | string | null;
+    triggerActor?: string | null;
+    agentModel?: string | null;
+}
+
+export interface QueueViewInput {
+    jobs: readonly QueueViewJob[];
+    counts: SchedulingCounts;
+    globalMax: number;
+    now: number;
+    medianDurationMs: number | null;
+    /** Quota env (the scheduler reads the same process env). */
+    environment?: QuotaEnvironment;
+    /** The project's own concurrency and default model, keyed the same way the scheduler finds them. */
+    configFor?: (job: QueueViewJob) => { maxConcurrentJobs?: number | null; agentModel?: string | null } | null;
+}
+
+const timeOf = (value: Date | number | string | null | undefined): number | null => {
+    if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.getTime() : null;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (typeof value === 'string') {
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : null;
+    }
+    return null;
+};
+
+/** Median duration of the runs a caller handed in, or null when none has a usable start and finish. */
+export function medianRunDurationMs(jobs: ReadonlyArray<{ startedAt?: Date | string | null; finishedAt?: Date | string | null }>): number | null {
+    const durations = jobs
+        .flatMap((job) => {
+            const start = timeOf(job.startedAt);
+            const end = timeOf(job.finishedAt);
+            return start !== null && end !== null && end > start ? [end - start] : [];
+        })
+        .sort((a, b) => a - b);
+    if (!durations.length) return null;
+    const middle = Math.floor(durations.length / 2);
+    return durations.length % 2 ? durations[middle]! : Math.round((durations[middle - 1]! + durations[middle]!) / 2);
+}
+
+/** Coarse wait: the place divided by the slots the queue drains through, times the observed run duration. */
+export function estimatedWaitMs(position: number, freeSlots: number, medianDurationMs: number | null): number | null {
+    if (medianDurationMs === null || medianDurationMs <= 0) return null;
+    const slots = Math.max(1, Math.trunc(freeSlots));
+    return Math.ceil(Math.max(1, Math.trunc(position)) / slots) * medianDurationMs;
+}
+
+/**
+ * The queue as the server sees it. Claim order is the scheduler's own (`orderClaimable`), blockers are the same
+ * refusals admission makes, and the wait is an estimate from observed run durations, never a promise.
+ */
+export function buildServerQueue(input: QueueViewInput): ServerQueueView {
+    const { jobs, counts, now } = input;
+    const environment = input.environment ?? {};
+    const freeSlots = Math.max(1, Math.trunc(input.globalMax) - counts.active);
+    const entries = orderClaimable<QueueViewJob>(jobs).map((job, index) => {
+        const position = index + 1;
+        const config = input.configFor?.(job) ?? null;
+        const next = timeOf(job.nextAttemptAt);
+        const blockers: ServerQueueBlocker[] = [];
+        if (job.paused === true) blockers.push({ code: 'paused', label: 'On hold by a person' });
+        if (next !== null && next > now) blockers.push({ code: 'retry-scheduled', label: 'Waiting for its next attempt' });
+        if (job.maxAttempts > 0 && job.attempts >= job.maxAttempts) blockers.push({ code: 'attempts-exhausted', label: `Used all ${job.maxAttempts} attempts` });
+        const decision = canAdmit(quotaLimitsFrom(environment, config?.maxConcurrentJobs ?? 1), quotaRequestFor(job, config?.agentModel), counts);
+        if (!decision.admit) {
+            blockers.push({ code: decision.reason === 'queue-full' ? 'admission' : 'quota', label: decision.detail });
+        }
+        const blocked = blockers.some((blocker) => blocker.code === 'paused' || blocker.code === 'attempts-exhausted');
+        const wait = blocked ? null : estimatedWaitMs(position, freeSlots, input.medianDurationMs);
+        const retryReadyAt = next !== null && next > now ? next : null;
+        const startAt = wait !== null ? Math.max(now + wait, retryReadyAt ?? 0) : retryReadyAt;
+        return {
+            jobId: job.id,
+            position,
+            blockers,
+            nextAttemptAt: next === null ? null : new Date(next).toISOString(),
+            estimatedWaitMs: wait,
+            estimatedStartAt: startAt === null ? null : new Date(startAt).toISOString(),
+        };
+    });
+    return {
+        entries,
+        observedMedianDurationMs: input.medianDurationMs,
+        activeCount: counts.active,
+        queuedCount: counts.queued,
+        freeSlots,
+        generatedAt: new Date(now).toISOString(),
+    };
 }
 
 @Injectable()
@@ -250,6 +381,39 @@ export class AgentJobsService {
 
     async list(params: AgentJobListParams): Promise<{ jobs: AgentJob[]; total: number }> {
         return await this.jobsRepository.list(params);
+    }
+
+    /**
+     * The server's queue view for the console: every queued job in claim order with its blockers and an estimated wait.
+     * Recomputed per call from the durable queue, the concurrency counts and the recent successful run durations.
+     */
+    async queueView(input: { globalMax: number; now?: number }): Promise<ServerQueueView> {
+        const now = input.now ?? Date.now();
+        const [jobs, counts, recent] = await Promise.all([
+            this.jobsRepository.listInStates(['QUEUED'], 500),
+            this.jobsRepository.schedulingCounts(),
+            this.jobsRepository.listFinishedSince(new Date(now - 7 * 24 * 3600 * 1000), 200),
+        ]);
+        const scopes = new Map<string, { sourcePlugin: string; scope: string }>();
+        for (const job of jobs) {
+            const scope = job.sourceScope ?? job.repositoryFullName;
+            scopes.set(`${job.sourcePlugin}:${scope}`, { sourcePlugin: job.sourcePlugin, scope });
+        }
+        const configs = new Map<string, { maxConcurrentJobs?: number | null; agentModel?: string | null } | null>();
+        await Promise.all(
+            [...scopes.entries()].map(async ([key, where]) => {
+                configs.set(key, await this.configsRepository.findByScope(where.sourcePlugin, where.scope).catch(() => null));
+            }),
+        );
+        return buildServerQueue({
+            jobs,
+            counts,
+            globalMax: input.globalMax,
+            now,
+            medianDurationMs: medianRunDurationMs(recent),
+            environment: process.env,
+            configFor: (job) => configs.get(`${job.sourcePlugin}:${job.sourceScope ?? job.repositoryFullName}`) ?? null,
+        });
     }
 
     async getEvents(jobId: string, afterSeq = 0, limit = 200, tail = false) {

@@ -1,22 +1,23 @@
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
-import { CoinsIcon, FileDiffIcon, GitBranchIcon, GitForkIcon, HistoryIcon, TimerIcon, TriangleAlertIcon, UserIcon, WrenchIcon } from 'lucide-react';
+import { BoxesIcon, ExternalLinkIcon, FileDiffIcon, GitBranchIcon, GitForkIcon, HistoryIcon, MessageSquareTextIcon, TimerIcon, TriangleAlertIcon } from 'lucide-react';
 import { Breadcrumb, BreadcrumbItem, BreadcrumbLink, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator } from '@n0safe-labs/ui/components/shadcn/breadcrumb';
-import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
+import { ConnectionBadge, type ConnectionState } from '@/components/app/data-source';
+import { CostChip } from '@/components/costs/cost-chip';
 import { StatusBadge } from '@/components/app/kit';
 import { childStats } from '@/components/session/subagents';
-import { compactNumber, elapsedMs, toTone, useJobCost } from '@/components/session/summary';
+import { elapsedMs, toTone } from '@/components/session/summary';
 import { useNow, type JobDetail } from '@/components/session/use-job-session';
-import { deriveEffort, headerChips, stepProgress } from '@/lib/job-view';
-import { duration, ROLE_LABEL, stateMeta, TERMINAL_STATES, TRIGGER_LABEL } from '@/lib/format';
-import { changeTotals, type JobEvent, type Session } from '@/lib/session';
+import { stepProgress } from '@/lib/job-view';
+import { duration, FAILURE_LABEL, stateMeta, TERMINAL_STATES } from '@/lib/format';
+import { changeTotals, type Session } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { LastCheckpoint } from './checkpoints';
 import { useRepoConfig } from './use-repo-config';
 
 function Meta({ icon, title, children, tone }: { icon: ReactNode; title?: string; children: ReactNode; tone?: 'err' }) {
     return (
-        <span className={cn('inline-flex items-center gap-1.5 whitespace-nowrap', tone === 'err' && 'text-destructive')} title={title}>
+        <span className={cn('inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap', tone === 'err' && 'text-destructive')} title={title}>
             <span className="text-muted-foreground [&_svg]:size-3.5" aria-hidden="true">{icon}</span>
             {children}
         </span>
@@ -48,18 +49,19 @@ function StepBar({ used, max, ratio, indeterminate, basis }: ReturnType<typeof s
 }
 
 /**
- * The calm, dense top of the page: where this job sits, what state it is in, who runs it, how long, how far, and what it cost.
- * Everything optional is hidden when the events do not carry it (never a zero for an unknown).
+ * The one header: the outcome (what changed, the draft pull request, the branch) before anything else, then the state, the
+ * repository, how long, what it cost, and how the page is connected. The actions node carries exactly one primary action and
+ * an overflow menu; everything else lives there. Members the events do not carry are hidden, never shown as zero.
  */
-export function JobHeader({ job, parent, session, events, sessionLive, subAgents, actions, belowTitle, onOpenSubAgents }: {
+export function JobHeader({ job, parent, session, sessionLive, subAgents, connection, actions, onOpenSubAgents }: {
     job: JobDetail;
     parent: JobDetail | null;
     session: Session;
-    events: JobEvent[];
     sessionLive: boolean;
     subAgents: JobDetail[];
+    /** Real stream health from the page's SSE monitor; absent means the header shows no connection claim. */
+    connection?: { state: ConnectionState; lastEventAt: string | null } | undefined;
     actions: ReactNode;
-    belowTitle?: ReactNode;
     /** The header's sub-task count opens the rail's sub-agents tab. */
     onOpenSubAgents?: () => void;
 }) {
@@ -67,20 +69,17 @@ export function JobHeader({ job, parent, session, events, sessionLive, subAgents
     const now = useNow(live);
     const meta = stateMeta(job);
     const { config } = useRepoConfig(job);
-    const cost = useJobCost(job, session.usage);
-    const effort = deriveEffort(events);
-    const chips = headerChips(job, ROLE_LABEL[job.role] ?? job.role, effort);
     const steps = stepProgress(session, config?.maxSteps, sessionLive || live);
     const took = elapsedMs(job, now);
     const totals = changeTotals(session.changes);
     const stats = childStats(subAgents);
     const title = job.issueTitle ?? `${job.targetType === 'pull_request' ? 'Pull request' : 'Issue'} ${job.sourceRef}`;
-    // The request and the code can be on different platforms (a Jira ticket solved in a GitHub repository).
-    const split = job.sourcePlugin !== job.codePlugin || job.sourceScope !== job.repositoryFullName;
-    const usage = session.usage;
+    const waiting = job.state === 'WAITING_FOR_INPUT';
+    const failed = job.state === 'FAILED' || job.state === 'TIMED_OUT' || job.state === 'CANCELLED';
+    const failureLabel = FAILURE_LABEL[job.failureKind ?? ''] ?? (job.state === 'CANCELLED' ? 'Cancelled' : 'The run did not finish');
 
     return (
-        <header className="grid gap-3">
+        <header className="grid gap-2.5">
             <Breadcrumb>
                 <BreadcrumbList>
                     <BreadcrumbItem><BreadcrumbLink asChild><Link to="/">Jobs</Link></BreadcrumbLink></BreadcrumbItem>
@@ -95,51 +94,71 @@ export function JobHeader({ job, parent, session, events, sessionLive, subAgents
                 </BreadcrumbList>
             </Breadcrumb>
 
-            <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
-                <div className="min-w-0 flex-1 basis-72 space-y-1.5">
-                    <h1 className="text-xl font-semibold leading-tight tracking-tight sm:text-2xl">{title}</h1>
-                    <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between lg:gap-4">
+                <div className="grid min-w-0 gap-1.5">
+                    <h1 className="min-w-0 text-xl font-semibold leading-tight tracking-tight sm:text-2xl">{title}</h1>
+
+                    {/* Outcome first: what the run produced, before its machine state. */}
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
+                        {failed ? (
+                            <span className="inline-flex items-center gap-1.5 font-medium text-destructive">
+                                <TriangleAlertIcon className="size-4" aria-hidden="true" />{failureLabel}
+                            </span>
+                        ) : null}
+                        {waiting ? (
+                            <span className="inline-flex items-center gap-1.5 font-medium">
+                                <MessageSquareTextIcon className="size-4 text-warning" aria-hidden="true" />{job.waitingFor === 'access' ? 'Waiting for repository access' : 'Waiting for your answer'}
+                            </span>
+                        ) : null}
+                        {totals.files ? (
+                            <span className="inline-flex items-center gap-1.5">
+                                <FileDiffIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                                <strong className="font-medium">{totals.files} file{totals.files === 1 ? '' : 's'} changed</strong>
+                                <span className="text-success tabular-nums">+{totals.additions}</span>
+                                <span className="text-destructive tabular-nums">−{totals.deletions}</span>
+                            </span>
+                        ) : null}
+                        {job.pullRequestUrl ? (
+                            <a href={job.pullRequestUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+                                <GitForkIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />Draft pull request<ExternalLinkIcon className="size-3" aria-hidden="true" />
+                            </a>
+                        ) : null}
+                        {job.branchName ? (
+                            <span className="inline-flex min-w-0 items-center gap-1.5">
+                                <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                                <code className="max-w-56 truncate text-xs" title={job.branchName}>{job.branchName}</code>
+                            </span>
+                        ) : null}
+                        {!failed && !waiting && !live && !totals.files && !job.pullRequestUrl ? (
+                            <span className="text-muted-foreground">Finished without code changes</span>
+                        ) : null}
+                    </div>
+
+                    {/* State, then where it ran, how long, what it cost, and how fresh the page is. */}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
                         <StatusBadge tone={toTone(meta.tone)} pulse={meta.live}>{meta.label}</StatusBadge>
-                        {job.paused ? <Badge variant="outline" className="border-warning/40 font-normal text-warning">{job.state === 'QUEUED' ? 'Paused' : 'Pause requested'}</Badge> : null}
-                        {chips.map((chip) => (
-                            <Badge key={chip.id} variant={chip.id === 'role' ? 'secondary' : 'outline'} title={chip.title} className="font-normal">{chip.label}</Badge>
-                        ))}
-                        <Badge variant="outline" className="font-normal">{job.sourcePlugin}</Badge>
-                        {parent ? <Badge variant="secondary" className="font-normal">Sub-agent</Badge> : null}
-                        {/* COST SLOT: the costs builder puts <CostChip jobId={job.id} /> from components/costs/cost-chip.tsx here once it exists. */}
-                        {belowTitle}
+                        {job.paused ? <span className="text-warning">{job.state === 'QUEUED' ? 'Paused' : 'Pause requested'}</span> : null}
+                        {connection ? <ConnectionBadge state={connection.state} lastEventAt={connection.lastEventAt} now={now} /> : null}
+                        <Meta icon={<BoxesIcon />} title="Repository"><span className="max-w-[60vw] truncate lg:max-w-80">{job.codePlugin}: {job.repositoryFullName}</span></Meta>
+                        <Meta icon={<TimerIcon />} title="Elapsed time">{took !== null ? duration(took) : 'Not started'}{live && took !== null ? <span className="text-muted-foreground"> so far</span> : null}</Meta>
+                        <CostChip jobId={job.id} />
+                        {stats.total ? (
+                            onOpenSubAgents ? (
+                                <button type="button" className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" title="Open the sub-agents tab" onClick={onOpenSubAgents}>
+                                    <span className="text-muted-foreground [&_svg]:size-3.5" aria-hidden="true"><GitForkIcon /></span>
+                                    {stats.done} of {stats.total} sub-tasks done
+                                </button>
+                            ) : (
+                                <Meta icon={<GitForkIcon />}>{stats.done} of {stats.total} sub-tasks done</Meta>
+                            )
+                        ) : null}
+                        <LastCheckpoint jobId={job.id} live={live} />
+                        <Link to="/time-travel" search={{ jobId: job.id }} className="inline-flex items-center gap-1.5 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" title="Replay this run step by step">
+                            <HistoryIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />Time travel
+                        </Link>
                     </div>
                 </div>
-                {actions}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-                <Meta icon={<TimerIcon />} title="Elapsed time">{took !== null ? duration(took) : '—'}{live ? <span className="text-muted-foreground"> so far</span> : null}</Meta>
-                <Meta icon={<UserIcon />} title="Who started it">{job.triggerActor ?? 'Automatic'} <span className="text-muted-foreground">· {TRIGGER_LABEL[job.trigger] ?? job.trigger}</span></Meta>
-                {job.branchName ? <Meta icon={<GitBranchIcon />} title={job.baseRef ? `Base ${job.baseRef}${job.baseSha ? `@${job.baseSha.slice(0, 7)}` : ''}` : 'Branch'}><code className="max-w-56 truncate">{job.branchName}</code></Meta> : null}
-                {usage ? (
-                    <Meta icon={<CoinsIcon />} title={`Prompt ${usage.promptTokens} · completion ${usage.completionTokens} · total ${usage.totalTokens}${usage.requests ? ` · ${usage.requests} model calls` : ''}`}>
-                        {compactNumber(usage.totalTokens)} tokens{cost ? <span className="font-medium" title="Estimated from the prices your operator configured"> · ≈ {cost}</span> : null}
-                    </Meta>
-                ) : null}
-                {session.toolCount ? <Meta icon={<WrenchIcon />}>{session.toolCount} tool call{session.toolCount === 1 ? '' : 's'}</Meta> : null}
-                {session.toolErrors ? <Meta icon={<TriangleAlertIcon />} tone="err">{session.toolErrors} failed</Meta> : null}
-                {totals.files ? <Meta icon={<FileDiffIcon />}>{totals.files} file{totals.files === 1 ? '' : 's'} <span className="text-success">+{totals.additions}</span> <span className="text-destructive">−{totals.deletions}</span></Meta> : null}
-                {stats.total ? (
-                    onOpenSubAgents ? (
-                        <button type="button" className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" title="Open the sub-agents tab" onClick={onOpenSubAgents}>
-                            <span className="text-muted-foreground [&_svg]:size-3.5" aria-hidden="true"><GitForkIcon /></span>
-                            {stats.done} of {stats.total} sub-tasks done
-                        </button>
-                    ) : (
-                        <Meta icon={<GitForkIcon />}>{stats.done} of {stats.total} sub-tasks done</Meta>
-                    )
-                ) : null}
-                {split ? <span className="text-muted-foreground">code in <strong className="font-medium text-foreground">{job.codePlugin}: {job.repositoryFullName}</strong></span> : null}
-                <LastCheckpoint jobId={job.id} live={live} />
-                <Link to="/time-travel" search={{ jobId: job.id }} className="inline-flex items-center gap-1.5 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50" title="Replay this run step by step">
-                    <HistoryIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />Time travel
-                </Link>
+                <div className="flex shrink-0 items-center gap-2 max-lg:w-full">{actions}</div>
             </div>
 
             <StepBar {...steps} />

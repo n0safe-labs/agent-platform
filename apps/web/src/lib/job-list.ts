@@ -3,7 +3,7 @@
  * Pure so the page (and these helpers) stay testable without a browser or a server.
  */
 
-import { ROLE_LABEL, STATE_META, TERMINAL_STATES } from './format';
+import { FAILURE_LABEL, ROLE_LABEL, STATE_META, TERMINAL_STATES } from './format';
 
 export interface JobListRow {
     id: string;
@@ -134,6 +134,51 @@ export function byRole<T extends Pick<JobListRow, 'role'>>(rows: T[], role: stri
 /** Retry makes a fresh run from a finished job; cancel only means something before it finishes. */
 export const retryable = (row: Pick<JobListRow, 'state'>): boolean => TERMINAL_STATES.includes(row.state);
 export const cancellable = (row: Pick<JobListRow, 'state'>): boolean => !TERMINAL_STATES.includes(row.state);
+
+/** The one thing a person can do next, in the order that unblocks the most work: answer, approve, retry, open, stop. */
+export type JobNextActionKind = 'retry' | 'answer' | 'approve' | 'open_pr' | 'stop';
+
+export interface JobNextAction {
+    kind: JobNextActionKind;
+    label: string;
+}
+
+/** The fields an outcome or a next action reads; the summary already carries all of them. */
+export interface JobSignal {
+    state: string;
+    waitingFor?: string | null;
+    pullRequestUrl?: string | null;
+    failureKind?: string | null;
+    failureMessage?: string | null;
+}
+
+export function nextAction(job: JobSignal): JobNextAction | null {
+    if (job.state === 'WAITING_FOR_INPUT') {
+        return job.waitingFor === 'access' ? { kind: 'approve', label: 'Approve' } : { kind: 'answer', label: 'Answer' };
+    }
+    if (job.state === 'FAILED' || job.state === 'TIMED_OUT' || job.state === 'CANCELLED') return { kind: 'retry', label: 'Retry' };
+    if (job.state === 'SUCCEEDED') return job.pullRequestUrl ? { kind: 'open_pr', label: 'Open PR' } : null;
+    return TERMINAL_STATES.includes(job.state) ? null : { kind: 'stop', label: 'Stop' };
+}
+
+/** The short outcome line under the title: why it stopped, what it waits on, or what it produced. */
+export function jobOutcome(job: JobSignal): string | null {
+    if (job.state === 'FAILED' || job.state === 'TIMED_OUT') return FAILURE_LABEL[job.failureKind ?? ''] ?? job.failureMessage?.trim() ?? null;
+    if (job.state === 'WAITING_FOR_INPUT') return job.waitingFor === 'access' ? 'Needs an approval' : 'Needs an answer';
+    if (job.state === 'SUCCEEDED' && job.pullRequestUrl) return 'Pull request ready';
+    if (job.state === 'CANCELLED') return 'Stopped';
+    return null;
+}
+
+/** Measured money, or the honest absence of it: an unpriced or unreported job is never a zero. */
+export interface CostView {
+    source: 'measured' | 'unreported';
+    costUsd: number | null;
+}
+
+export function costView(cost: { costUsd: number | null; priced: boolean } | null | undefined): CostView {
+    return cost && cost.priced && cost.costUsd !== null ? { source: 'measured', costUsd: cost.costUsd } : { source: 'unreported', costUsd: null };
+}
 
 export function toggleId(ids: string[], id: string): string[] {
     return ids.includes(id) ? ids.filter((entry) => entry !== id) : [...ids, id];

@@ -7,6 +7,7 @@ import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@n0safe-labs/ui/components/shadcn/card';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@n0safe-labs/ui/components/shadcn/dropdown-menu';
 import { EmptyState, toast } from '@/components/app/kit';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { invalidateRouters, orpc } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { duration, TERMINAL_STATES } from '@/lib/format';
@@ -51,16 +52,21 @@ export function QueueConsole() {
     const priority = useMutation(orpc.agentJobs.setPriority.mutationOptions({ onSuccess: (_data, variables) => { toast.success(`Priority ${variables.priority}`); refresh(); }, onError: (error) => toast.error(error.message) }));
 
     const rows = queued.data?.jobs ?? [];
-    const activeCount = (recent.data?.jobs ?? []).filter((job) => !TERMINAL_STATES.includes(job.state) && job.state !== 'QUEUED').length;
-    const median = medianDurationMs(recent.data?.jobs ?? []);
+    const activeCount = queued.data?.queue?.activeCount ?? (recent.data?.jobs ?? []).filter((job) => !TERMINAL_STATES.includes(job.state) && job.state !== 'QUEUED').length;
+    const median = queued.data?.queue?.observedMedianDurationMs ?? medianDurationMs(recent.data?.jobs ?? []);
     const entries = useMemo(() => buildQueue(rows, { now, activeCount, medianDurationMs: median, scheduledRetries: schedules }), [rows, now, activeCount, median, schedules]);
+    const serverQueue = queued.data?.queue;
 
     return (
         <Card>
             <CardHeader>
                 <CardTitle className="flex items-center gap-2"><ClockIcon className="size-4" aria-hidden="true" />Queue console</CardTitle>
                 <CardDescription>
-                    {queued.isLoading ? 'Loading the queue…' : entries.length ? `${entries.length} queued · ${activeCount} running · estimate from observed runs` : 'Nothing is waiting for a slot.'}
+                    {queued.isLoading
+                        ? 'Loading the queue…'
+                        : entries.length
+                          ? `${entries.length} queued · ${activeCount} running · ${serverQueue ? 'positions and wait estimated by the server' : 'positions and wait estimated here'} from observed runs`
+                          : 'Nothing is waiting for a slot.'}
                 </CardDescription>
             </CardHeader>
             <CardContent>
@@ -76,7 +82,7 @@ export function QueueConsole() {
                             const scheduled = schedules[job.id];
                             return (
                                 <li key={job.id} className="grid items-center gap-2 rounded-md border bg-card px-2.5 py-2 sm:grid-cols-[2.25rem_minmax(0,1fr)_auto]" >
-                                    <span className={cn('grid size-7 place-items-center rounded-full text-xs font-semibold tabular-nums', entry.position === 1 ? 'bg-info/15 text-info' : 'bg-muted text-muted-foreground')} aria-label={`Position ${entry.position}`}>
+                                    <span className={cn('grid size-7 place-items-center rounded-full text-xs font-semibold tabular-nums', entry.position === 1 ? 'bg-info/15 text-info' : 'bg-muted text-muted-foreground')} aria-label={`Estimated position ${entry.position}`} title={`Estimated position ${entry.position} in the claim order`}>
                                         {entry.position}
                                     </span>
                                     <div className="min-w-0">
@@ -87,16 +93,26 @@ export function QueueConsole() {
                                             {current ? <Badge variant="outline" className="font-normal tabular-nums">{current > 0 ? `+${current}` : current} priority</Badge> : null}
                                             {job.paused ? <Badge variant="outline" className="border-warning/40 font-normal text-warning">Held</Badge> : null}
                                             {entry.blockers.filter((blocker) => blocker.code !== 'paused').map((blocker) => (
-                                                <Badge key={blocker.code} variant="secondary" className="font-normal">{blocker.label}</Badge>
+                                                <Badge key={`${blocker.code}-${blocker.label}`} variant="secondary" className="font-normal">{blocker.label}</Badge>
                                             ))}
                                             {!job.paused && entry.blockers.length === 0 ? <Badge variant="outline" className="border-success/40 font-normal text-success">Ready</Badge> : null}
                                             {scheduled ? <Badge variant="outline" className="gap-1 font-normal"><PinIcon className="size-3" />Retry scheduled</Badge> : null}
                                         </div>
-                                        <p className="truncate text-xs text-muted-foreground" title={job.sourceRef}>
-                                            {job.sourceRef} · {job.repositoryFullName}
-                                            {entry.estimatedWaitMs !== null ? ` · about ${duration(entry.estimatedWaitMs)} wait` : ' · wait unknown'}
-                                            {entry.estimatedStartAt ? ` · starts ~${new Date(entry.estimatedStartAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}` : ''}
-                                            {job.nextAttemptAt && Date.parse(job.nextAttemptAt) > now ? ` · server retry ${new Date(job.nextAttemptAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}` : ''}
+                                        <p className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground" title={job.sourceRef}>
+                                            <span className="truncate">{job.sourceRef} · {job.repositoryFullName}</span>
+                                            <span className="inline-flex items-center gap-1">
+                                                Estimated position {entry.position}
+                                                <DataSourceBadge source="estimated" detail="The scheduler's claim order; the queue changes between reads, so this is not a promise." />
+                                            </span>
+                                            <span className="inline-flex items-center gap-1">
+                                                {entry.estimatedWaitMs !== null ? `Estimated wait ${duration(entry.estimatedWaitMs)}` : 'Estimated wait unknown'}
+                                                <DataSourceBadge
+                                                    source={entry.estimatedWaitMs !== null ? 'estimated' : 'unreported'}
+                                                    detail={entry.source === 'server' ? 'Computed by the server from the queue and the observed median run time; not a promise.' : 'Computed in this browser from the queue and observed runs until the server sends its own estimate.'}
+                                                />
+                                            </span>
+                                            {entry.estimatedStartAt ? <span>· estimated start ~{new Date(entry.estimatedStartAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span> : ''}
+                                            {job.nextAttemptAt && Date.parse(job.nextAttemptAt) > now ? <span>· server retry {new Date(job.nextAttemptAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span> : ''}
                                         </p>
                                     </div>
                                     <div className="flex items-center gap-1 justify-self-end">

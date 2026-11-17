@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { ScanSearchIcon, ShieldAlertIcon } from 'lucide-react';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { EmptyState } from '@/components/app/kit';
 import type { Session } from '@/lib/session';
 import { cn } from '@/lib/utils';
@@ -38,7 +39,10 @@ export function AgentSelfCritique({ session }: { session: Session }) {
         <div className="grid gap-2">
             <div className="flex flex-wrap items-baseline gap-2">
                 <h3 className="text-sm font-medium">Critic verdict: {critique.verdict}</h3>
-                <span className="text-xs text-muted-foreground">{critique.diffChars} diff chars over {critique.changed} file{critique.changed === 1 ? '' : 's'} · {critique.mode}</span>
+                <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    {critique.diffChars} diff chars over {critique.changed} file{critique.changed === 1 ? '' : 's'} · {critique.mode}
+                    <DataSourceBadge source="measured" detail="Reported by the critic pass." />
+                </span>
             </div>
             {critique.summary ? <p className="text-xs text-muted-foreground">{critique.summary}</p> : null}
             {critique.issues.length ? (
@@ -64,10 +68,13 @@ export function AgentDryRun({ session }: { session: Session }) {
         <div className="grid gap-2">
             <div className="flex flex-wrap items-baseline gap-2">
                 <h3 className="text-sm font-medium">{preview.tool}</h3>
-                <span className={cn('text-xs', preview.risk === 'high' ? 'text-destructive' : preview.risk === 'medium' ? 'text-warning' : 'text-muted-foreground')}>risk: {preview.risk}</span>
+                <span className={cn('flex items-center gap-1 text-xs', preview.risk === 'high' ? 'text-destructive' : preview.risk === 'medium' ? 'text-warning' : 'text-muted-foreground')}>
+                    risk: {preview.risk}
+                    <DataSourceBadge source="estimated" detail="Risk is inferred from the call, not measured." />
+                </span>
             </div>
-            {preview.files.length ? <ul className="grid gap-0.5 text-xs" aria-label="Affected files">{preview.files.map((file) => <li key={file}><code>{file}</code></li>)}</ul> : null}
-            {preview.commands.length ? <ul className="grid gap-0.5 text-xs" aria-label="Affected commands">{preview.commands.map((command) => <li key={command}><code>{command}</code></li>)}</ul> : null}
+            {preview.files.length ? <ul className="grid gap-0.5 text-xs" aria-label="Affected files">{preview.files.map((file) => <li key={file} className="break-all"><code title={file}>{file}</code></li>)}</ul> : null}
+            {preview.commands.length ? <ul className="grid gap-0.5 text-xs" aria-label="Affected commands">{preview.commands.map((command) => <li key={command} className="break-all"><code title={command}>{command}</code></li>)}</ul> : null}
             {preview.reasons.length ? <p className="text-xs text-muted-foreground">{preview.reasons.join('; ')}.</p> : null}
         </div>
     );

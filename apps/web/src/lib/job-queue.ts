@@ -17,11 +17,22 @@ export type QueueJob = {
     repositoryFullName: string;
     issueTitle?: string | null;
     sourceRef: string;
+    /** The server's own place, when the list endpoint computed one. */
+    queue?: ServerQueuePlace | null;
 };
 
 export type QueueBlocker = {
-    code: 'paused' | 'retry-scheduled' | 'attempts-exhausted';
+    code: 'paused' | 'retry-scheduled' | 'attempts-exhausted' | 'admission' | 'quota';
     label: string;
+};
+
+/** One queued job as the scheduler describes it. Position and wait are estimates; the queue changes between reads. */
+export type ServerQueuePlace = {
+    position: number;
+    blockers: QueueBlocker[];
+    nextAttemptAt: string | null;
+    estimatedWaitMs: number | null;
+    estimatedStartAt: string | null;
 };
 
 export type QueueEntry = {
@@ -34,6 +45,8 @@ export type QueueEntry = {
     /** Null when no duration has been observed yet. */
     estimatedWaitMs: number | null;
     estimatedStartAt: string | null;
+    /** server: the API computed it; derived: this module's fallback (no server place was provided). */
+    source: 'server' | 'derived';
 };
 
 export const projectKey = (job: Pick<QueueJob, 'sourcePlugin' | 'sourceScope' | 'repositoryFullName'>): string =>
@@ -104,14 +117,28 @@ export type QueueOptions = {
 };
 
 /**
- * The queue in claim order with positions, blockers and a wait estimate. The estimate is deliberately coarse: slots ×
- * observed duration. Unknown durations, or a job a person is holding, mean no estimate rather than a made-up number.
+ * The queue in claim order with positions, blockers and a wait estimate. When the server supplied a place for a job,
+ * that is used as-is (it knows the real counts); otherwise the fallback is slots × observed duration. Either way the
+ * number is an estimate, and unknown durations, or a job a person is holding, mean no estimate rather than a made-up one.
  */
 export function buildQueue<T extends QueueJob>(jobs: readonly T[], options: QueueOptions = {}): QueueEntry[] {
     const now = options.now ?? Date.now();
     const slots = Math.max(1, Math.trunc(options.activeCount ?? 1));
     const duration = typeof options.medianDurationMs === 'number' && options.medianDurationMs > 0 ? options.medianDurationMs : null;
     return orderQueued(jobs).map((job, index) => {
+        if (job.queue) {
+            const place = job.queue;
+            const next = timeOf(place.nextAttemptAt);
+            return {
+                job,
+                position: Number.isInteger(place.position) && place.position > 0 ? place.position : index + 1,
+                blockers: place.blockers,
+                readyAt: Math.max(now, next ?? now),
+                estimatedWaitMs: place.estimatedWaitMs,
+                estimatedStartAt: place.estimatedStartAt,
+                source: 'server' as const,
+            };
+        }
         const position = index + 1;
         const blockers = admissionBlockers(job, now, options.scheduledRetries?.[job.id]);
         const retryAt = timeOf(job.nextAttemptAt) ?? timeOf(options.scheduledRetries?.[job.id]);
@@ -119,6 +146,6 @@ export function buildQueue<T extends QueueJob>(jobs: readonly T[], options: Queu
         const blocked = blockers.some((blocker) => blocker.code === 'paused' || blocker.code === 'attempts-exhausted');
         const waitMs = duration === null || blocked ? null : Math.ceil(position / slots) * duration;
         const startAt = waitMs === null ? (retryAt !== null && retryAt > now ? new Date(retryAt).toISOString() : null) : new Date(Math.max(now + waitMs, readyAt)).toISOString();
-        return { job, position, blockers, readyAt, estimatedWaitMs: waitMs, estimatedStartAt: startAt };
+        return { job, position, blockers, readyAt, estimatedWaitMs: waitMs, estimatedStartAt: startAt, source: 'derived' as const };
     });
 }
