@@ -15,12 +15,28 @@ export const harnessModelPriceSchema = z.object({
 export type HarnessModelPrice = z.infer<typeof harnessModelPriceSchema>;
 export type HarnessModelPriceInput = z.input<typeof harnessModelPriceSchema>;
 
-export const harnessCostHistorySchema = z.object({
+/** A recorded median for one phase. Empty phases keep the estimate for that phase. */
+export const harnessCostPhaseHistorySchema = z.object({
+    phaseId: z.string(),
     jobs: z.number().int().nonnegative().default(0),
     medianDurationMs: z.number().nonnegative().nullable().default(null),
     medianCostUsd: z.number().nonnegative().nullable().default(null),
 });
+export type HarnessCostPhaseHistory = z.infer<typeof harnessCostPhaseHistorySchema>;
+
+export const harnessCostHistorySchema = z.object({
+    jobs: z.number().int().nonnegative().default(0),
+    medianDurationMs: z.number().nonnegative().nullable().default(null),
+    medianCostUsd: z.number().nonnegative().nullable().default(null),
+    phases: z.array(harnessCostPhaseHistorySchema).default([]),
+});
 export type HarnessCostHistory = z.infer<typeof harnessCostHistorySchema>;
+
+/** Where one number came from: a recorded median, or the price/time estimate. */
+export type HarnessCostValueSource = 'measured' | 'estimated';
+export type HarnessCostAggregateSource = HarnessCostValueSource | 'mixed';
+export type HarnessCostTimeSource = 'history' | 'throughput';
+export type HarnessCostAggregateTimeSource = HarnessCostTimeSource | 'mixed';
 
 export interface HarnessModelPhaseSimulation {
     phaseId: string;
@@ -28,6 +44,8 @@ export interface HarnessModelPhaseSimulation {
     costUsd: number;
     minutes: number;
     totalTokens: number;
+    costSource: HarnessCostValueSource;
+    timeSource: 'history' | 'throughput';
 }
 
 export interface HarnessModelSimulation {
@@ -36,8 +54,10 @@ export interface HarnessModelSimulation {
     price: { inputUsdPerMillion: number; outputUsdPerMillion: number; tokensPerSecond: number };
     phases: HarnessModelPhaseSimulation[];
     totals: { steps: number; totalTokens: number; costUsd: number; minutes: number };
-    /** `history` when the run duration came from stored medians, `throughput` otherwise. */
-    timeSource: 'history' | 'throughput';
+    /** `measured` when every phase cost is a recorded median, `estimated` from the prices, `mixed` when both. */
+    costSource: HarnessCostAggregateSource;
+    /** `history` when every phase duration came from stored medians, `throughput` otherwise, `mixed` for both. */
+    timeSource: HarnessCostAggregateTimeSource;
     /** Percentage change against the first requested model. */
     delta: { costPct: number; timePct: number };
     cheapest: boolean;
@@ -69,6 +89,8 @@ export const harnessModelPhaseSimulationSchema = z.object({
     costUsd: z.number(),
     minutes: z.number(),
     totalTokens: z.number(),
+    costSource: z.enum(['measured', 'estimated']),
+    timeSource: z.enum(['history', 'throughput']),
 });
 
 export const harnessModelSimulationSchema = z.object({
@@ -77,7 +99,8 @@ export const harnessModelSimulationSchema = z.object({
     price: z.object({ inputUsdPerMillion: z.number(), outputUsdPerMillion: z.number(), tokensPerSecond: z.number() }),
     phases: z.array(harnessModelPhaseSimulationSchema),
     totals: z.object({ steps: z.number(), totalTokens: z.number(), costUsd: z.number(), minutes: z.number() }),
-    timeSource: z.enum(['history', 'throughput']),
+    costSource: z.enum(['measured', 'estimated', 'mixed']),
+    timeSource: z.enum(['history', 'throughput', 'mixed']),
     delta: z.object({ costPct: z.number(), timePct: z.number() }),
     cheapest: z.boolean(),
     fastest: z.boolean(),
@@ -153,6 +176,34 @@ export function simulateHarnessCosts(input: HarnessCostSimulationInput): Harness
             baselineAssumptions = estimate.assumptions;
         }
         const time = minutesFor(estimate, model.tokensPerSecond, history);
+        // Recorded medians describe the harness that actually ran, so they price the first (baseline) model only.
+        const recorded = index === 0 ? new Map(history.phases.map((phase) => [phase.phaseId, phase])) : new Map();
+        const phases = estimate.phases.map((phase, phaseIndex) => {
+            const measured = recorded.get(phase.phaseId);
+            const measuredCost = measured?.medianCostUsd ?? null;
+            const measuredMinutes = measured?.medianDurationMs === null || measured?.medianDurationMs === undefined ? null : round(measured.medianDurationMs / 60_000, 3);
+            return {
+                phaseId: phase.phaseId,
+                name: phase.name,
+                costUsd: measuredCost ?? phase.costUsd,
+                minutes: measuredMinutes ?? time.phases[phaseIndex] ?? 0,
+                totalTokens: phase.totalTokens,
+                costSource: (measuredCost === null ? 'estimated' : 'measured') as HarnessCostValueSource,
+                timeSource: (measuredMinutes === null ? time.source : 'history') as 'history' | 'throughput',
+            };
+        });
+        const costSource =
+            phases.every((phase) => phase.costSource === 'measured')
+                ? 'measured'
+                : phases.every((phase) => phase.costSource === 'estimated')
+                  ? 'estimated'
+                  : 'mixed';
+        const timeSource =
+            phases.every((phase) => phase.timeSource === 'history')
+                ? 'history'
+                : phases.every((phase) => phase.timeSource === 'throughput')
+                  ? 'throughput'
+                  : 'mixed';
         return {
             model: model.model,
             provider: model.provider,
@@ -161,20 +212,15 @@ export function simulateHarnessCosts(input: HarnessCostSimulationInput): Harness
                 outputUsdPerMillion: model.outputUsdPerMillion,
                 tokensPerSecond: model.tokensPerSecond,
             },
-            phases: estimate.phases.map((phase, phaseIndex) => ({
-                phaseId: phase.phaseId,
-                name: phase.name,
-                costUsd: phase.costUsd,
-                minutes: time.phases[phaseIndex] ?? 0,
-                totalTokens: phase.totalTokens,
-            })),
+            phases,
             totals: {
                 steps: estimate.totals.steps,
                 totalTokens: estimate.totals.totalTokens,
-                costUsd: estimate.totals.costUsd,
-                minutes: time.total,
+                costUsd: round(phases.reduce((sum, phase) => sum + phase.costUsd, 0)),
+                minutes: round(phases.reduce((sum, phase) => sum + phase.minutes, 0), 3),
             },
-            timeSource: time.source,
+            costSource,
+            timeSource,
             delta: { costPct: 0, timePct: 0 },
             cheapest: false,
             fastest: false,
@@ -195,6 +241,10 @@ export function simulateHarnessCosts(input: HarnessCostSimulationInput): Harness
         notes.push('No duration and cost history yet; time is estimated from the model throughput.');
     }
     if (history.jobs > 0 && history.medianCostUsd === null) notes.push('Runs are recorded but none carries a cost, so the cost history is empty.');
+    if (history.phases.length > 0) {
+        notes.push('Recorded per-phase medians price the baseline model; the other models are estimated from the prices you supplied.');
+    }
+    notes.push('Prices are yours, not a provider invoice; a total without a measured median is an estimate, never a measured cost.');
 
     const historyDelta =
         history.medianCostUsd === null || history.medianDurationMs === null

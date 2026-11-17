@@ -5,6 +5,7 @@ import { evaluateHarnessCondition, resolvePhaseCapabilities, simulateHarness, ty
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { Field, Notice, StatusBadge, toast } from '@/components/app/kit';
 import { parseJsonObject } from '@/lib/studio';
 import { IssueList, ResultBlock } from './panels';
@@ -366,12 +367,14 @@ interface HealthReport {
     grade: 'healthy' | 'fair' | 'at_risk' | 'critical';
     reasons: string[];
     trend: { direction: 'up' | 'down' | 'flat'; delta: number; points: number[] };
+    components: Array<{ id: 'lint' | 'conformance' | 'usage' | 'canary' | 'coverage'; label: string; score: number; reasons: string[] }>;
 }
 
 interface HealthEntry {
     document: { key: string; version: number };
     health: HealthReport;
     lint: { ok: boolean; errors: number; warnings: number };
+    usage: { jobs: number; lastUsedAt: string | null };
 }
 
 const healthTone = (grade: HealthReport['grade']) => (grade === 'healthy' ? 'ok' : grade === 'fair' ? 'warn' : 'err') as 'ok' | 'warn' | 'err';
@@ -403,7 +406,7 @@ export function HarnessHealthPanel({ scope }: { scope: string }) {
     return (
         <section className={section}>
             <p className="flex items-center gap-1.5 text-sm font-medium"><ActivityIcon className="size-4" /> Harness health</p>
-            <p className="text-xs text-muted-foreground">A weighted score over lint, eval/conformance, recorded usage, canary coverage and phase specification. Reasons say what pulls the score down.</p>
+            <p className="text-xs text-muted-foreground">A weighted score over lint, eval/conformance, recorded usage, configured canary and phase specification. Canary is metadata: “Configured”, never “Passing”. Reasons say what pulls the score down.</p>
             <Button type="button" size="sm" variant="outline" className="w-fit" disabled={busy} onClick={() => void load()}>
                 <ActivityIcon /> {busy ? 'Scoring…' : 'Score this scope'}
             </Button>
@@ -429,6 +432,17 @@ export function HarnessHealthPanel({ scope }: { scope: string }) {
                                     <svg viewBox="0 0 160 32" className="h-8 w-40" role="img" aria-label={`Health trend for ${entry.document.key}`}>
                                         <polyline fill="none" stroke="currentColor" strokeWidth="1.5" points={healthSparkline(entry.health.trend.points)} />
                                     </svg>
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                    {entry.health.components.map((component) => (
+                                        <span key={component.id} className="flex items-center gap-1 rounded-md border px-1.5 py-0.5">
+                                            <span className="font-medium">{component.label}</span>
+                                            <span className="text-muted-foreground">{component.score}/100</span>
+                                            {component.id === 'canary' ? <StatusBadge tone="plain">Configured</StatusBadge> : null}
+                                            {component.id === 'usage' && entry.usage.jobs === 0 ? <DataSourceBadge source="empty" /> : null}
+                                            {component.id === 'usage' && entry.usage.jobs > 0 ? <DataSourceBadge source="measured" /> : null}
+                                        </span>
+                                    ))}
                                 </div>
                                 <ul className="grid gap-1 text-muted-foreground">
                                     {entry.health.reasons.slice(0, 3).map((line) => <li key={line}>{line}</li>)}

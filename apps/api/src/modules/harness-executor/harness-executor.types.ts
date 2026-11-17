@@ -36,6 +36,7 @@ import type {
     HarnessRecordedSample,
     HarnessRecordedSampleResult,
     HarnessResolvedCapabilities,
+    HarnessRolloutAdmission,
     HarnessRunRecordInput,
     HarnessRuntimeCapabilityInput,
     HarnessSpec,
@@ -190,6 +191,8 @@ export interface HarnessExecutionProfile {
     variant: HarnessAbVariant;
     /** Canary lane and fallback reason; null when no canary is configured. */
     canary: (HarnessCanaryAssignment & { fallbackReason?: string }) | null;
+    /** Which version the staged rollout sent this job to; null when no plan is stored or the job has no id. */
+    rollout: HarnessRolloutAdmission | null;
     /** Pre/post tool hooks the worker may run (opt-in there). */
     hooks: HarnessHook[];
     /** Environment services attached, to start, or missing. */
@@ -486,6 +489,7 @@ export interface HarnessHealthEntry {
     document: ResolvedHarnessDocument;
     health: HarnessHealthReport;
     lint: { ok: boolean; errors: number; warnings: number };
+    usage: { jobs: number; lastUsedAt: string | null };
 }
 
 export interface HarnessHealthResponse {

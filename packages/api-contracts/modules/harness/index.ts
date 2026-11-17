@@ -26,7 +26,7 @@ import { HARNESS_TEMPLATE_IDS } from './templates';
 import { harnessPromptIssueSchema, harnessPromptPreviewSchema, harnessPromptSuggestionSchema } from './editor';
 import { harnessCostSimulationSchema, harnessModelPriceSchema } from './cost-simulator';
 import { harnessExplanationSchema } from './explain';
-import { harnessRolloutDecisionSchema, harnessRolloutOutcomeSchema, harnessRolloutPlanSchema } from './rollout';
+import { harnessRolloutDecisionSchema, harnessRolloutEnforcementSchema, harnessRolloutOutcomeSchema, harnessRolloutPlanSchema } from './rollout';
 import { harnessPhaseSnippetSchema } from './snippets';
 import { harnessScorecardsSchema } from './scorecards';
 import { harnessRunRecordSchema, harnessUsageReportSchema } from './usage';
@@ -412,6 +412,8 @@ const harnessHealthEntrySchema = z.object({
     document: z.object({ kind: z.string(), scope: z.string(), key: z.string(), version: z.number() }),
     health: harnessHealthReportSchema,
     lint: z.object({ ok: z.boolean(), errors: z.number(), warnings: z.number() }),
+    /** Recorded usage, so the card can say “No runs yet” instead of implying a passing run. */
+    usage: z.object({ jobs: z.number().int(), lastUsedAt: z.string().nullable() }),
 });
 
 /**
@@ -837,9 +839,9 @@ export const harnessContract = oc.tag('Harness').prefix('/harness').router({
             }),
         ),
     rollout: oc
-        .route({ method: 'GET', path: '/rollout', summary: 'The staged rollout plan for one project harness: stages, current share, state and history' })
+        .route({ method: 'GET', path: '/rollout', summary: 'The staged rollout plan for one project harness: stages, current share, state and history, plus what the executor enforces' })
         .input(z.object({ scope: z.string().trim().min(1).max(200), key: z.string().trim().min(1).max(120) }))
-        .output(z.object({ plan: harnessRolloutPlanSchema.nullable() })),
+        .output(z.object({ plan: harnessRolloutPlanSchema.nullable(), enforcement: harnessRolloutEnforcementSchema })),
     saveRollout: oc
         .route({ method: 'POST', path: '/rollout', summary: 'Create or replace a staged rollout plan (5%, 25%, 100% by default) for one project harness' })
         .input(

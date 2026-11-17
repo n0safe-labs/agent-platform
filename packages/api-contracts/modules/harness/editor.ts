@@ -104,6 +104,22 @@ export function previewHarnessPromptDraft(prompt: string, values: Record<string,
     return { text: rendered.text, missing: rendered.missing, characters: rendered.text.length };
 }
 
+export interface HarnessSaveGate {
+    allowed: boolean;
+    errors: string[];
+    warnings: string[];
+}
+
+/**
+ * Saving is blocked by errors only. Warnings and parse issues raised by the UI as warnings never block a version,
+ * so a person can save work in progress without the lint pretending to be a hard gate.
+ */
+export function harnessSaveGate(issues: readonly { severity: 'error' | 'warning'; message: string }[]): HarnessSaveGate {
+    const errors = issues.filter((issue) => issue.severity === 'error').map((issue) => issue.message);
+    const warnings = issues.filter((issue) => issue.severity === 'warning').map((issue) => issue.message);
+    return { allowed: errors.length === 0, errors, warnings };
+}
+
 /** The snippet variables a saved prompt implies when the phase does not declare them. */
 export function inferPromptVariables(prompt: string, spec: HarnessSpec) {
     return promptVariableNames(prompt).map((name) =>

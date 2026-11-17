@@ -4,6 +4,7 @@ import { GaugeIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { Field, Notice } from '@/components/app/kit';
 import { linesOf, parseJsonObject } from '@/lib/studio';
 import { harnessApi } from './harness-tools';
@@ -11,11 +12,14 @@ import { harnessApi } from './harness-tools';
 const section = 'grid gap-2 rounded-md border p-3';
 const errorText = (error: unknown) => (error instanceof Error ? error.message : 'The request failed');
 
+type ValueSource = 'measured' | 'estimated';
+
 interface ModelSimulation {
     model: string;
     provider: string;
-    timeSource: 'history' | 'throughput';
-    phases: Array<{ phaseId: string; costUsd: number; minutes: number; totalTokens: number }>;
+    costSource: ValueSource | 'mixed';
+    timeSource: 'history' | 'throughput' | 'mixed';
+    phases: Array<{ phaseId: string; costUsd: number; minutes: number; totalTokens: number; costSource: ValueSource; timeSource: 'history' | 'throughput' }>;
     totals: { steps: number; totalTokens: number; costUsd: number; minutes: number };
     delta: { costPct: number; timePct: number };
     cheapest: boolean;
@@ -24,10 +28,13 @@ interface ModelSimulation {
 
 interface Simulation {
     models: ModelSimulation[];
-    history: { jobs: number; medianDurationMs: number | null; medianCostUsd: number | null };
+    history: { jobs: number; medianDurationMs: number | null; medianCostUsd: number | null; phases: Array<{ phaseId: string; jobs: number; medianDurationMs: number | null; medianCostUsd: number | null }> };
     historyDelta: { costPct: number; timePct: number } | null;
     notes: string[];
 }
+
+const sourceBadge = (source: ValueSource | 'mixed') =>
+    source === 'measured' ? <DataSourceBadge source="measured" /> : source === 'mixed' ? <Badge variant="outline">Measured + estimated</Badge> : <DataSourceBadge source="estimated" />;
 
 const DEFAULT_MODELS = 'default | 3 | 15 | 60\nfast-small | 0.5 | 2 | 120';
 
@@ -85,27 +92,47 @@ export function HarnessCostSimulatorPanel({ scope, key, version }: { scope: stri
     return (
         <section className={section}>
             <p className="flex items-center gap-1.5 text-sm font-medium"><GaugeIcon className="size-4" /> Cost & latency simulator</p>
-            <p className="text-xs text-muted-foreground">Prices are USD per million input/output tokens; time uses the stored duration median when one exists and the model throughput otherwise. Navigate the model comparison before changing the harness.</p>
-            <Field label="Models" hint="One per line: model | input $/M | output $/M | tokens per second">
+            <p className="text-xs text-muted-foreground">
+                These are <span className="font-medium">your prices</span> (USD per million input/output tokens), not a provider invoice. A recorded per-phase median replaces the price estimate for that phase; every other number is an estimate and badged as such. Never a measured cost.
+            </p>
+            <Field label="Models (your prices)" hint="One per line: model | input $/M | output $/M | tokens per second">
                 <Textarea value={models} rows={3} className="font-mono text-xs" spellCheck={false} onChange={(event) => setModels(event.target.value)} />
             </Field>
             <Field label="Preview variables" hint="Optional JSON object.">
                 <Textarea value={variables} rows={2} className="font-mono text-xs" spellCheck={false} onChange={(event) => setVariables(event.target.value)} />
             </Field>
-            <Button type="button" size="sm" variant="outline" className="w-fit" disabled={busy} onClick={() => void run()}>
-                {busy ? 'Simulating…' : 'Compare models'}
+            <Button type="button" size="sm" className="w-fit" disabled={busy} onClick={() => void run()}>
+                {busy ? 'Simulating…' : 'Run simulation'}
             </Button>
             {error ? <Notice tone="err" title="Could not simulate">{error}</Notice> : null}
             {simulation ? (
                 <div className="grid gap-3 text-xs">
                     {simulation.history.jobs > 0 ? (
-                        <p className="text-muted-foreground">
-                            {simulation.history.jobs} recorded run(s)
-                            {simulation.history.medianDurationMs !== null ? ` · median ${minutes(simulation.history.medianDurationMs / 60_000)}` : ''}
-                            {simulation.history.medianCostUsd !== null ? ` · median $${simulation.history.medianCostUsd.toFixed(4)}` : ''}
-                            {simulation.historyDelta ? ` (estimate vs history: cost ${simulation.historyDelta.costPct}%, time ${simulation.historyDelta.timePct}%)` : ''}
+                        <div className="grid gap-1">
+                            <p className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                                <DataSourceBadge source="measured" /> {simulation.history.jobs} recorded run(s)
+                                {simulation.history.medianDurationMs !== null ? ` · median ${minutes(simulation.history.medianDurationMs / 60_000)}` : ''}
+                                {simulation.history.medianCostUsd !== null ? ` · median $${simulation.history.medianCostUsd.toFixed(4)}` : ''}
+                                {simulation.historyDelta ? ` (estimate vs history: cost ${simulation.historyDelta.costPct}%, time ${simulation.historyDelta.timePct}%)` : ''}
+                            </p>
+                            {simulation.history.phases.length ? (
+                                <ul className="grid gap-0.5 text-muted-foreground">
+                                    {simulation.history.phases.map((phase) => (
+                                        <li key={phase.phaseId} className="flex flex-wrap items-center gap-1.5">
+                                            <span className="font-medium">{phase.phaseId}</span>
+                                            {phase.medianCostUsd !== null ? <span>${phase.medianCostUsd.toFixed(4)}</span> : <span>no cost recorded</span>}
+                                            {phase.medianDurationMs !== null ? <span>· {minutes(phase.medianDurationMs / 60_000)}</span> : null}
+                                            <DataSourceBadge source={phase.jobs > 0 ? 'measured' : 'empty'} />
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : <p className="text-muted-foreground"><DataSourceBadge source="empty" /> No per-phase medians yet; phases fall back to the price estimate.</p>}
+                        </div>
+                    ) : (
+                        <p className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                            <DataSourceBadge source="empty" /> No runs yet in this scope; every number below is estimated from your prices and the model throughput.
                         </p>
-                    ) : <p className="text-muted-foreground">No run history in this scope; time is estimated from throughput.</p>}
+                    )}
                     <div className="overflow-x-auto rounded-md border">
                         <table className="w-full text-left text-xs">
                             <thead className="bg-muted/50 text-muted-foreground">
@@ -131,8 +158,12 @@ export function HarnessCostSimulatorPanel({ scope, key, version }: { scope: stri
                                         </td>
                                         <td className="px-2 py-1.5">{model.totals.steps}</td>
                                         <td className="px-2 py-1.5">{model.totals.totalTokens.toLocaleString()}</td>
-                                        <td className="px-2 py-1.5">${model.totals.costUsd.toFixed(4)}</td>
-                                        <td className="px-2 py-1.5">{minutes(model.totals.minutes)}</td>
+                                        <td className="px-2 py-1.5">
+                                            <span className="flex flex-wrap items-center gap-1">${model.totals.costUsd.toFixed(4)} {sourceBadge(model.costSource)}</span>
+                                        </td>
+                                        <td className="px-2 py-1.5">
+                                            <span className="flex flex-wrap items-center gap-1">{minutes(model.totals.minutes)} {model.timeSource === 'history' ? <DataSourceBadge source="measured" /> : model.timeSource === 'mixed' ? <Badge variant="outline">Measured + throughput</Badge> : <DataSourceBadge source="estimated" detail="Estimated from model throughput." />}</span>
+                                        </td>
                                         <td className="px-2 py-1.5">{model.delta.costPct}% / {model.delta.timePct}%</td>
                                     </tr>
                                 ))}
@@ -155,8 +186,12 @@ export function HarnessCostSimulatorPanel({ scope, key, version }: { scope: stri
                                         <tr key={phase.phaseId} className="border-t">
                                             <td className="px-2 py-1.5">{phase.phaseId}</td>
                                             <td className="px-2 py-1.5">{phase.totalTokens.toLocaleString()}</td>
-                                            <td className="px-2 py-1.5">${phase.costUsd.toFixed(4)}</td>
-                                            <td className="px-2 py-1.5">{minutes(phase.minutes)}</td>
+                                            <td className="px-2 py-1.5">
+                                                <span className="flex flex-wrap items-center gap-1">${phase.costUsd.toFixed(4)} {sourceBadge(phase.costSource)}</span>
+                                            </td>
+                                            <td className="px-2 py-1.5">
+                                                <span className="flex flex-wrap items-center gap-1">{minutes(phase.minutes)} {phase.timeSource === 'history' ? <DataSourceBadge source="measured" /> : <DataSourceBadge source="estimated" />}</span>
+                                            </td>
                                         </tr>
                                     ))}
                                 </tbody>

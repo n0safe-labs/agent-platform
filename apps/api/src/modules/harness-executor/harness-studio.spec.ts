@@ -2,9 +2,15 @@ import { NotFoundException } from '@nestjs/common';
 import {
     applyHarnessRolloutDecision,
     buildHarnessScorecards,
+    HARNESS_ROLLOUT_KIND,
     defaultHarnessRolloutPlan,
+    diffHarnessSpecs,
     evaluateHarnessRollout,
     explainHarnessSpec,
+    harnessAbBucket,
+    harnessRolloutAdmission,
+    harnessRolloutEnforcement,
+    harnessSaveGate,
     harnessScorecardsCsv,
     harnessSpecSchema,
     insertHarnessSnippet,
@@ -215,6 +221,7 @@ describe('cross-project scorecards', () => {
             totalCostUsd: 5,
             meanEvalScore: 90,
             lastUsedAt: '2026-01-01T00:00:00.000Z',
+            phaseMedians: [],
         },
         {
             project: 'beta',
@@ -229,6 +236,7 @@ describe('cross-project scorecards', () => {
             totalCostUsd: 30,
             meanEvalScore: 40,
             lastUsedAt: '2026-01-01T00:00:00.000Z',
+            phaseMedians: [],
         },
     ];
 
@@ -336,6 +344,7 @@ describe('studio service surface', () => {
             evalScore: 80,
             variant: null,
             experiment: null,
+            phases: [],
             at: '2026-01-01T00:00:00.000Z',
         });
         await harnesses.recordUsage(record('alpha', 'succeeded'));
@@ -345,5 +354,117 @@ describe('studio service surface', () => {
         expect(scorecards.rows).toHaveLength(2);
         expect(scorecards.rows[0]!.project).toBe('alpha');
         expect((await harnesses.scorecardsCsv()).csv).toContain('"alpha"');
+    });
+});
+
+const cleanSpec = (name: string): HarnessSpec =>
+    harnessSpecSchema.parse({
+        id: 'build',
+        name,
+        version: '1.0.0',
+        phases: [{ id: 'work', name: 'Work', role: 'implementer', prompt: 'Do it.' }],
+        completion: { requirePhases: ['work'], criteria: ['done'] },
+        maxSteps: 10,
+    });
+
+describe('save gating and the save diff', () => {
+    it('blocks on errors only: warnings and notes never close the gate', () => {
+        expect(harnessSaveGate([{ severity: 'error', message: 'empty prompt' }])).toMatchObject({ allowed: false, errors: ['empty prompt'] });
+        expect(harnessSaveGate([{ severity: 'warning', message: 'long prompt' }])).toMatchObject({ allowed: true, errors: [], warnings: ['long prompt'] });
+        expect(harnessSaveGate([])).toMatchObject({ allowed: true, errors: [], warnings: [] });
+    });
+
+    it('shows the before/after prompt and the changed field deterministically', () => {
+        const before = cleanSpec('Before');
+        const after = harnessSpecSchema.parse({ ...before, phases: [{ ...before.phases[0]!, prompt: 'Do it twice.' }] });
+        const diff = diffHarnessSpecs(before, after);
+        expect(diff.identical).toBe(false);
+        expect(diff.prompts).toEqual([{ phaseId: 'work', before: 'Do it.', after: 'Do it twice.' }]);
+        expect(diffHarnessSpecs(after, after).identical).toBe(true);
+    });
+});
+
+describe('cost provenance', () => {
+    it('reuses a recorded per-phase median for the baseline and labels the rest estimated', () => {
+        const simulation = simulateHarnessCosts({
+            spec: harnessSpecSchema.parse({
+                ...cleanSpec('Cost'),
+                phases: [
+                    { id: 'work', name: 'Work', role: 'implementer', prompt: 'Do it.' },
+                    { id: 'verify', name: 'Verify', role: 'verifier', prompt: 'Check it.' },
+                ],
+                completion: { requirePhases: ['work'], criteria: ['done'] },
+            }),
+            models: [
+                { model: 'baseline', inputUsdPerMillion: 3, outputUsdPerMillion: 15 },
+                { model: 'cheap', inputUsdPerMillion: 1, outputUsdPerMillion: 2 },
+            ],
+            history: {
+                jobs: 2,
+                phases: [{ phaseId: 'work', jobs: 2, medianCostUsd: 1.5, medianDurationMs: 60_000 }],
+            },
+        });
+        const [baseline, cheap] = simulation.models;
+        expect(baseline!.phases[0]).toMatchObject({ phaseId: 'work', costUsd: 1.5, costSource: 'measured', timeSource: 'history' });
+        expect(baseline!.phases[1]).toMatchObject({ phaseId: 'verify', costSource: 'estimated' });
+        expect(baseline!.costSource).toBe('mixed');
+        expect(cheap!.phases.every((phase) => phase.costSource === 'estimated')).toBe(true);
+        expect(cheap!.costSource).toBe('estimated');
+        expect(simulation.notes.some((note) => /prices you supplied|Prices are yours/i.test(note))).toBe(true);
+    });
+});
+
+describe('rollout enforcement', () => {
+    const planFor = (targetVersion: number | null, percentageStage = 100) =>
+        defaultHarnessRolloutPlan({ project: 'p', harnessKey: 'build', targetVersion, stages: [percentageStage] });
+
+    const jobIdWithBucket = (test: (bucket: number) => boolean): string => {
+        for (let index = 0; index < 10_000; index += 1) {
+            const jobId = `job-${index}`;
+            if (test(harnessAbBucket(jobId))) return jobId;
+        }
+        throw new Error('no job id matched the bucket predicate');
+    };
+
+    it('routes inside the stage to the target and outside it to the previous version', () => {
+        const plan = planFor(3, 50);
+        const inside = harnessRolloutAdmission(plan, jobIdWithBucket((bucket) => bucket < 50), 3);
+        expect(inside).toMatchObject({ admitted: true, version: 3, targetVersion: 3, previousVersion: 2 });
+        const outside = harnessRolloutAdmission(plan, jobIdWithBucket((bucket) => bucket >= 50), 3);
+        expect(outside).toMatchObject({ admitted: false, version: 2, targetVersion: 3, previousVersion: 2 });
+        expect(harnessRolloutEnforcement(plan, 3)).toMatchObject({ enforced: true, mechanism: 'executor-version-routing', targetVersion: 3, previousVersion: 2 });
+    });
+
+    it('refuses instead of pretending when there is no previous version', () => {
+        const plan = planFor(1, 50);
+        const outside = harnessRolloutAdmission(plan, jobIdWithBucket((bucket) => bucket >= 50), 1);
+        expect(outside).toMatchObject({ admitted: false, version: null, previousVersion: null });
+        expect(outside.reason).toMatch(/refused/);
+        expect(harnessRolloutEnforcement(null, 1)).toMatchObject({ enforced: false, mechanism: 'none' });
+    });
+
+    it('builds the profile from the routed version and refuses an unrouteable job', async () => {
+        const fake = new FakeDocuments();
+        fake.seed('p', 'build', cleanSpec('v1'));
+        fake.seed('p', 'build', cleanSpec('v2'));
+        fake.seed('p', 'build', cleanSpec('v3'));
+        const harnesses = service(fake);
+        await harnesses.saveRollout({ scope: 'p', key: 'build', targetVersion: 3, stages: [100] });
+
+        const admitted = await harnesses.buildProfile({ document: { scope: 'p', key: 'build' }, jobId: 'job-1' });
+        expect(admitted.document.version).toBe(3);
+        expect(admitted.rollout).toMatchObject({ admitted: true, version: 3 });
+
+        const plan = defaultHarnessRolloutPlan({ project: 'p', harnessKey: 'build', targetVersion: 3, stages: [100] });
+        fake.seed('p', 'build', { ...plan, state: 'paused' }, HARNESS_ROLLOUT_KIND);
+        const previous = await harnesses.buildProfile({ document: { scope: 'p', key: 'build' }, jobId: 'job-2' });
+        expect(previous.document.version).toBe(2);
+        expect(previous.rollout).toMatchObject({ admitted: false, version: 2 });
+
+        const firstPlan = defaultHarnessRolloutPlan({ project: 'p', harnessKey: 'build', targetVersion: 1, stages: [100] });
+        fake.seed('p', 'build', { ...firstPlan, state: 'paused' }, HARNESS_ROLLOUT_KIND);
+        const refused = await harnesses.buildProfile({ document: { scope: 'p', key: 'build' }, jobId: 'job-3' });
+        expect(refused.ok).toBe(false);
+        expect(refused.refusal?.reasons.some((reason) => /no previous version/.test(reason))).toBe(true);
     });
 });

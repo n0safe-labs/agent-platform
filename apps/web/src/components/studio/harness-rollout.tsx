@@ -23,6 +23,15 @@ interface RolloutPlan {
     updatedAt: string;
 }
 
+interface RolloutEnforcement {
+    enforced: boolean;
+    mechanism: 'executor-version-routing' | 'none';
+    percentage: number;
+    targetVersion: number | null;
+    previousVersion: number | null;
+    reason: string;
+}
+
 interface RolloutDecision {
     action: 'advance' | 'hold' | 'fallback';
     reason: string;
@@ -39,6 +48,7 @@ const percentageOf = (plan: RolloutPlan) => (plan.state === 'paused' || plan.sta
 /** Create the 5% / 25% / 100% plan, then advance or fall back from real outcomes. */
 export function HarnessRolloutPanel({ scope, key, version, canWrite }: { scope: string; key: string; version: number; canWrite: boolean }) {
     const [plan, setPlan] = useState<RolloutPlan | null>(null);
+    const [enforcement, setEnforcement] = useState<RolloutEnforcement | null>(null);
     const [decision, setDecision] = useState<RolloutDecision | null>(null);
     const [stages, setStages] = useState('5, 25, 100');
     const [minSamples, setMinSamples] = useState('3');
@@ -54,6 +64,7 @@ export function HarnessRolloutPanel({ scope, key, version, canWrite }: { scope: 
         try {
             const response = await harnessApi.rollout({ scope, key });
             setPlan(response.plan as RolloutPlan | null);
+            setEnforcement(response.enforcement as RolloutEnforcement);
         } catch (failure) {
             setError(errorText(failure));
         } finally {
@@ -81,6 +92,8 @@ export function HarnessRolloutPanel({ scope, key, version, canWrite }: { scope: 
             });
             setPlan(response.plan as RolloutPlan);
             setDecision(null);
+            const stored = await harnessApi.rollout({ scope, key });
+            setEnforcement(stored.enforcement as RolloutEnforcement);
             toast.success('Rollout plan saved');
         } catch (failure) {
             setError(errorText(failure));
@@ -112,6 +125,8 @@ export function HarnessRolloutPanel({ scope, key, version, canWrite }: { scope: 
             const response = await harnessApi.evaluateRollout({ scope, key, ...(parsedOutcomes ? { outcomes: parsedOutcomes } : {}), apply });
             setPlan(response.plan as RolloutPlan);
             setDecision(response.decision as RolloutDecision);
+            const stored = await harnessApi.rollout({ scope, key });
+            setEnforcement(stored.enforcement as RolloutEnforcement);
         } catch (failure) {
             setError(errorText(failure));
         } finally {
@@ -122,7 +137,18 @@ export function HarnessRolloutPanel({ scope, key, version, canWrite }: { scope: 
     return (
         <section className={section}>
             <p className="flex items-center gap-1.5 text-sm font-medium"><RocketIcon className="size-4" /> Rollout plan</p>
-            <p className="text-xs text-muted-foreground">Stages are persisted per project. Refusals fail over immediately; too many failures at a stage route traffic back to 0%. The percentage is metadata for the caller that routes jobs.</p>
+            <p className="text-xs text-muted-foreground">
+                Stages are persisted per project. The executor routes each job id by its stable bucket: inside the stage it runs the target version, outside it runs the previous version. Refusals and failures roll the plan back to 0%.
+            </p>
+            {enforcement ? (
+                <div className={enforcement.enforced ? 'rounded-md border border-success/40 bg-success/5 px-3 py-2 text-xs' : 'rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs'}>
+                    <p className="flex flex-wrap items-center gap-2 font-medium">
+                        <StatusBadge tone={enforcement.enforced ? 'ok' : 'warn'}>{enforcement.enforced ? 'Enforced' : 'Stored, not enforced'}</StatusBadge>
+                        {enforcement.enforced ? <span className="text-muted-foreground">mechanism: executor version routing</span> : null}
+                    </p>
+                    <p className="text-muted-foreground">{enforcement.reason}</p>
+                </div>
+            ) : null}
             <div className="grid gap-2 sm:grid-cols-3">
                 <Field label="Stages (%)" hint="Comma separated, ascending.">
                     <Textarea value={stages} rows={1} className="font-mono text-xs" spellCheck={false} onChange={(event) => setStages(event.target.value)} />
@@ -135,7 +161,7 @@ export function HarnessRolloutPanel({ scope, key, version, canWrite }: { scope: 
                 </Field>
             </div>
             <div className="flex flex-wrap gap-2">
-                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void load()}>{busy ? 'Loading…' : 'Load plan'}</Button>
+                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void load()}>{busy ? 'Loading…' : 'Load plan'}</Button>
                 <Button type="button" size="sm" disabled={busy || !canWrite} onClick={() => void save()}>Save plan</Button>
             </div>
             {error ? <Notice tone="err" title="Rollout request failed">{error}</Notice> : null}
@@ -146,6 +172,13 @@ export function HarnessRolloutPanel({ scope, key, version, canWrite }: { scope: 
                         <Badge variant="secondary">{percentageOf(plan)}% traffic</Badge>
                         <Badge variant="outline">stage {Math.min(plan.stageIndex + 1, plan.stages.length)}/{plan.stages.length}</Badge>
                         {plan.targetVersion ? <Badge variant="outline">v{plan.targetVersion}</Badge> : null}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1" aria-label="Rollout stages">
+                        {plan.stages.map((stage, index) => (
+                            <Badge key={stage} variant={index === plan.stageIndex ? 'default' : 'outline'}>
+                                {stage}%{index === plan.stageIndex ? ' · current' : ''}
+                            </Badge>
+                        ))}
                     </div>
                     <p className="text-muted-foreground">Stages: {plan.stages.join(' → ')}. Fall back on refusal: {plan.policy.fallbackOnRefusal ? 'yes' : 'no'}; failure ceiling {Math.round(plan.policy.maxFailureRate * 100)}% over at least {plan.policy.minSamples} sample(s).</p>
                     <Field label="Outcomes JSON" hint="Optional array of { status: succeeded|failed|cancelled, refused?: boolean }. Empty reads the stored usage.">

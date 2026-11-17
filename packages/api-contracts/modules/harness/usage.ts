@@ -6,6 +6,14 @@ export const HARNESS_RUN_KIND = 'harness-run';
 export const HARNESS_USAGE_KIND = 'harness-usage';
 export const HARNESS_USAGE_RECORD_LIMIT = 2000;
 
+export const harnessPhaseRunUsageSchema = z.object({
+    phaseId: z.string().trim().min(1).max(64),
+    durationMs: z.number().nonnegative().nullable().default(null),
+    costUsd: z.number().nonnegative().nullable().default(null),
+    tokens: z.number().nonnegative().nullable().default(null),
+});
+export type HarnessPhaseRunUsage = z.infer<typeof harnessPhaseRunUsageSchema>;
+
 export const harnessRunRecordSchema = z.object({
     project: z.string().trim().min(1).max(200),
     harnessKey: z.string().trim().min(1).max(120),
@@ -17,10 +25,21 @@ export const harnessRunRecordSchema = z.object({
     evalScore: z.number().min(0).max(100).nullable().default(null),
     variant: z.enum(['a', 'b']).nullable().default(null),
     experiment: z.string().nullable().default(null),
+    /** Per-phase measurements when the caller reports them; empty means only the run totals are known. */
+    phases: z.array(harnessPhaseRunUsageSchema).max(100).default([]),
     at: z.string().trim().min(1),
 });
 export type HarnessRunRecord = z.infer<typeof harnessRunRecordSchema>;
 export type HarnessRunRecordInput = z.input<typeof harnessRunRecordSchema>;
+
+export const harnessUsagePhaseMedianSchema = z.object({
+    phaseId: z.string(),
+    jobs: z.number().int(),
+    medianDurationMs: z.number().nullable(),
+    medianCostUsd: z.number().nullable(),
+    medianTokens: z.number().nullable(),
+});
+export type HarnessUsagePhaseMedian = z.infer<typeof harnessUsagePhaseMedianSchema>;
 
 export const harnessUsageRowSchema = z.object({
     project: z.string(),
@@ -36,6 +55,8 @@ export const harnessUsageRowSchema = z.object({
     totalCostUsd: z.number(),
     meanEvalScore: z.number().nullable(),
     lastUsedAt: z.string().nullable(),
+    /** Recorded medians per phase, empty until a caller reports phase measurements. */
+    phaseMedians: z.array(harnessUsagePhaseMedianSchema),
 });
 export type HarnessUsageRow = z.infer<typeof harnessUsageRowSchema>;
 
@@ -76,6 +97,19 @@ export function summarizeHarnessUsage(records: readonly HarnessRunRecord[]): Har
         const failed = group.filter((record) => record.status === 'failed').length;
         const cancelled = group.filter((record) => record.status === 'cancelled').length;
         const scores = group.flatMap((record) => (record.evalScore === null ? [] : [record.evalScore]));
+        const byPhase = new Map<string, HarnessPhaseRunUsage[]>();
+        for (const record of group) {
+            for (const phase of record.phases) byPhase.set(phase.phaseId, [...(byPhase.get(phase.phaseId) ?? []), phase]);
+        }
+        const phaseMedians = [...byPhase.entries()]
+            .map(([phaseId, phases]) => ({
+                phaseId,
+                jobs: phases.length,
+                medianDurationMs: median(phases.flatMap((phase) => (phase.durationMs === null ? [] : [phase.durationMs]))),
+                medianCostUsd: median(phases.flatMap((phase) => (phase.costUsd === null ? [] : [phase.costUsd]))),
+                medianTokens: median(phases.flatMap((phase) => (phase.tokens === null ? [] : [phase.tokens]))),
+            }))
+            .sort((left, right) => left.phaseId.localeCompare(right.phaseId));
         return {
             project: first.project,
             harnessKey: first.harnessKey,
@@ -89,6 +123,7 @@ export function summarizeHarnessUsage(records: readonly HarnessRunRecord[]): Har
             totalCostUsd: group.reduce((sum, record) => sum + (record.costUsd ?? 0), 0),
             meanEvalScore: scores.length === 0 ? null : scores.reduce((sum, score) => sum + score, 0) / scores.length,
             lastUsedAt: group.map((record) => record.at).sort().at(-1) ?? null,
+            phaseMedians,
         };
     });
     rows.sort((left, right) => right.jobs - left.jobs || left.harnessKey.localeCompare(right.harnessKey));

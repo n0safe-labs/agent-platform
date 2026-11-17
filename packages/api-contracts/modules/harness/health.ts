@@ -105,26 +105,30 @@ function conformanceComponent(input: HarnessHealthInput): HarnessHealthComponent
 function usageComponent(input: HarnessHealthInput): HarnessHealthComponent {
     const usage = input.usage;
     if (!usage || usage.jobs === 0) {
-        return { id: 'usage', label: 'Usage', weight: WEIGHTS.usage, score: 50, reasons: ['no run recorded: the score is neutral'] };
+        return { id: 'usage', label: 'Usage', weight: WEIGHTS.usage, score: 50, reasons: ['No runs yet: the score is neutral, not passing'] };
     }
     const reasons = [`${usage.jobs} run(s), ${Math.round(usage.successRate * 100)}% succeeded`];
     return { id: 'usage', label: 'Usage', weight: WEIGHTS.usage, score: clamp(usage.successRate * 100), reasons };
 }
 
+/**
+ * Canary is read from the stored document metadata, so the health card may say “Configured”, never “Passing”.
+ * Whether jobs actually reach it is the executor's business, not this score's.
+ */
 function canaryComponent(input: HarnessHealthInput): HarnessHealthComponent {
     const canary = input.canary;
     if (!canary?.configured) {
-        return { id: 'canary', label: 'Canary', weight: WEIGHTS.canary, score: 75, reasons: ['no canary configured; risky changes land everywhere'] };
+        return { id: 'canary', label: 'Canary (configured)', weight: WEIGHTS.canary, score: 75, reasons: ['no canary configured; risky changes land everywhere'] };
     }
     if (canary.percentage <= 0) {
-        return { id: 'canary', label: 'Canary', weight: WEIGHTS.canary, score: 40, reasons: ['a canary document is set but no traffic is routed to it'] };
+        return { id: 'canary', label: 'Canary (configured)', weight: WEIGHTS.canary, score: 40, reasons: ['a canary document is configured but its share is 0%'] };
     }
     return {
         id: 'canary',
-        label: 'Canary',
+        label: 'Canary (configured)',
         weight: WEIGHTS.canary,
         score: 100,
-        reasons: [`${Math.round(canary.percentage)}% of jobs go to the canary`],
+        reasons: [`canary configured at ${Math.round(canary.percentage)}% of jobs (metadata, not a passing run)`],
     };
 }
 

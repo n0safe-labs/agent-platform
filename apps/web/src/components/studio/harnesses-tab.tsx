@@ -1,15 +1,23 @@
-import { useState } from 'react';
+import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import { HistoryIcon, SaveIcon, ShieldCheckIcon, SparklesIcon } from 'lucide-react';
-import type { HarnessVariable } from '@agent-platform/api-contracts';
+import { harnessSaveGate, lintHarnessPrompt, type HarnessSpec, type HarnessVariable } from '@agent-platform/api-contracts';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogFooter,
+    DialogHeader,
+    DialogTitle,
+} from '@n0safe-labs/ui/components/shadcn/dialog';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
-import { Field, Notice, TextField, toast } from '@/components/app/kit';
+import { Field, Notice, SelectField, TextField, toast } from '@/components/app/kit';
 import { linesOf, names, num, parseJsonObject, prettyJson, str } from '@/lib/studio';
 import type { DocumentView } from './documents';
 import { useDocumentActions, useDocuments, useDocumentVersions } from './documents';
-import { DocumentGrid, EditorDialog, IssueList, JsonField, ResultBlock, VersionHistoryDialog } from './panels';
-import { compile, lint, parseHarness } from './specs';
+import { DocumentGrid, IssueList, JsonField, ResultBlock, VersionHistoryDialog } from './panels';
+import { compile, diffHarness, lint, parseHarness } from './specs';
 import { HarnessCloneButton, HarnessConformancePanel, HarnessDiffPanel, HarnessImportConfigPanel, HarnessLintFixPanel, HarnessSimulatePanel, HarnessTransfer, HarnessValidationPanel } from './harness-tools';
 import { HarnessDagPanel } from './harness-dag';
 import { HarnessEstimatePanel } from './harness-estimate';
@@ -21,7 +29,7 @@ import { HarnessExperimentPanel, HarnessUsagePanel } from './harness-experiments
 import { HarnessOutputContractPanel, HarnessPromptDiffPanel } from './harness-contract';
 import { HarnessCapabilityReportPanel, HarnessHookLibraryPanel } from './harness-capability-report';
 import { HarnessCompositionPanel, HarnessHealthPanel, HarnessMigrationPanel, HarnessPhasePanel, HarnessPresetPanel } from './harness-advanced';
-import { HarnessExplainPanel, HarnessPromptEditorPanel } from './harness-editor';
+import { HarnessExplainCard } from './harness-editor';
 import { HarnessCostSimulatorPanel } from './harness-cost-simulator';
 import { HarnessRolloutPanel } from './harness-rollout';
 import { HarnessSnippetsPanel } from './harness-snippets';
@@ -182,6 +190,88 @@ function HarnessSummary({ data, documentKey }: { data: Record<string, unknown>; 
     );
 }
 
+interface DraftIssue {
+    severity: 'error' | 'warning';
+    message: string;
+}
+
+/** Wide enough for the editor and the Explain column; stacks below lg. Ctrl/Cmd+S is the same action as Save. */
+function WorkbenchDialog({ title, description, onSave, onClose, footer, children }: {
+    title: string;
+    description: string;
+    onSave: () => void;
+    onClose: () => void;
+    footer: ReactNode;
+    children: ReactNode;
+}) {
+    const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+            event.preventDefault();
+            onSave();
+        }
+    };
+    return (
+        <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+            <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-6xl" onKeyDown={onKeyDown}>
+                <DialogHeader>
+                    <DialogTitle>{title}</DialogTitle>
+                    <DialogDescription>{description}</DialogDescription>
+                </DialogHeader>
+                {children}
+                <DialogFooter className="flex-wrap">{footer}</DialogFooter>
+            </DialogContent>
+        </Dialog>
+    );
+}
+
+/** The save review: a deterministic before/after diff and the version this save will write. */
+function SaveReview({ diff, fromVersion, nextVersion, pending }: {
+    diff: ReturnType<typeof diffHarness> | null;
+    fromVersion: number;
+    nextVersion: number;
+    pending: boolean;
+}) {
+    const lines = diff
+        ? [
+              ...diff.changedFields.map((field) => `Harness ${field} changed.`),
+              ...diff.addedPhases.map((id) => `Phase "${id}" added.`),
+              ...diff.removedPhases.map((id) => `Phase "${id}" removed.`),
+              ...diff.changedPhases.map((change) => `Phase "${change.id}" changed: ${change.changes.join(', ')}.`),
+              ...diff.tools.added.map((tool) => `Tool newly allowed: ${tool}.`),
+              ...diff.tools.removed.map((tool) => `Tool no longer allowed: ${tool}.`),
+              ...diff.tools.deniedAdded.map((tool) => `Tool newly denied: ${tool}.`),
+              ...diff.variables.added.map((name) => `Variable "${name}" added.`),
+              ...diff.variables.removed.map((name) => `Variable "${name}" removed.`),
+              ...diff.variables.changed.map((name) => `Variable "${name}" changed.`),
+          ]
+        : [];
+    return (
+        <section className="grid gap-2 rounded-md border border-info/50 bg-info/5 p-3">
+            <p className="text-sm font-medium">Review before saving</p>
+            <p className="text-xs text-muted-foreground">
+                Current v{fromVersion} → this save writes v{nextVersion}. The diff is computed from the stored spec and the draft, deterministically.
+            </p>
+            {!diff ? <Notice tone="warn" title="No diff">The stored document is not a valid harness spec, so only the new version can be previewed.</Notice> : null}
+            {diff?.identical ? <p className="text-xs text-muted-foreground">The draft is identical to the stored version.</p> : null}
+            {lines.length ? <ul className="grid gap-0.5 text-xs">{lines.map((line) => <li key={line}>{line}</li>)}</ul> : null}
+            {diff?.prompts.length ? (
+                <div className="grid gap-2">
+                    {diff.prompts.map((prompt) => (
+                        <div key={prompt.phaseId} className="grid gap-1">
+                            <p className="text-xs font-medium">Prompt · {prompt.phaseId}</p>
+                            <div className="grid gap-1 sm:grid-cols-2">
+                                <pre className="max-h-40 overflow-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">Before: {prompt.before || '(empty)'}</pre>
+                                <pre className="max-h-40 overflow-auto rounded-md border bg-muted/30 p-2 text-xs whitespace-pre-wrap">After: {prompt.after || '(empty)'}</pre>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+            ) : null}
+            <p className="text-xs text-muted-foreground">{pending ? 'Saving…' : `One primary action: Save version ${nextVersion}. Warnings above do not block it.`}</p>
+        </section>
+    );
+}
+
 function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: DocumentView; canWrite: boolean; onClose: () => void; onHistory: () => void }) {
     const data = document.data;
     const actions = useDocumentActions();
@@ -212,6 +302,11 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
     const [providedText, setProvidedText] = useState('{\n  \n}');
     const [providedProblem, setProvidedProblem] = useState('');
     const [inferOpen, setInferOpen] = useState(false);
+    /** Prompt edits land here and are merged in `build`, so the fields and the prompt surface stay one draft. */
+    const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>({});
+    const [selectedPhase, setSelectedPhase] = useState('');
+    const [review, setReview] = useState<{ spec: HarnessSpec; diff: ReturnType<typeof diffHarness> | null; version: number } | null>(null);
+    const [saveBlocked, setSaveBlocked] = useState(false);
 
     const addInferredVariables = (inferred: HarnessVariable[]) => {
         if (inferred.length === 0) return;
@@ -227,6 +322,7 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
         variables: parseVariables(variables, variableExtras),
         phases: parsePhases(phases, phaseExtras).map((phase) => ({
             ...phase,
+            prompt: promptDrafts[str(phase.id)] ?? str(phase.prompt),
             budgets: { maxSteps: 0, maxMinutes: budgets.maxMinutes, maxTokens: budgets.maxTokens, maxCostUsd: budgets.maxCostUsd },
         })),
         completion: {
@@ -241,33 +337,83 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
         metadata,
     });
 
-    const spec = (): Record<string, unknown> => {
-        if (!rawMode) return build();
-        const parsed = parseJsonObject(raw);
-        if (!parsed.ok) throw new Error(parsed.error);
-        return parsed.value;
+    /** One deterministic read of the draft: schema, spec lint and prompt lint. Recomputed on every edit. */
+    const draft = (): { value: Record<string, unknown> | null; spec: HarnessSpec | null; issues: DraftIssue[] } => {
+        const issues: DraftIssue[] = [];
+        let value: Record<string, unknown> | null = null;
+        if (rawMode) {
+            const parsed = parseJsonObject(raw);
+            if (parsed.ok) value = parsed.value;
+            else issues.push({ severity: 'error', message: parsed.error });
+        } else {
+            value = build();
+        }
+        let spec: HarnessSpec | null = null;
+        if (value) {
+            const parsed = parseHarness(value);
+            if (parsed.ok) {
+                spec = parsed.value;
+                const report = lint(spec);
+                for (const issue of report.errors) issues.push({ severity: 'error', message: issue.message });
+                for (const issue of report.warnings) issues.push({ severity: 'warning', message: issue.message });
+                for (const phase of spec.phases) {
+                    for (const issue of lintHarnessPrompt(spec, phase.prompt)) {
+                        issues.push({ severity: issue.severity, message: `${phase.id}: ${issue.message}` });
+                    }
+                }
+            } else {
+                for (const issue of parsed.issues as Array<{ path?: readonly (string | number)[]; message?: string }>) {
+                    const path = (issue.path ?? []).join('.');
+                    issues.push({ severity: 'error', message: [`${path}:`, issue.message ?? 'invalid value'].filter(Boolean).join(' ') });
+                }
+            }
+        }
+        return { value, spec, issues };
     };
 
-    /** Validate with the library's schema before anything is compiled, linted or saved. */
-    const parsedSpec = (): ReturnType<typeof parseHarness> | null => {
-        try {
-            return parseHarness(spec());
-        } catch (error) {
-            setProblem(error instanceof Error ? error.message : 'The spec could not be read');
-            return null;
-        }
-    };
+    const current = draft();
+    const gate = harnessSaveGate(current.issues);
 
     const parsedOrProblems = (): ReturnType<typeof parseHarness> | null => {
-        const parsed = parsedSpec();
-        if (!parsed) return null;
-        if (!parsed.ok) {
-            setLintResult(parsed.issues);
-            setProblem('Fix the highlighted fields before compiling.');
+        if (!current.spec) {
+            setLintResult({ errors: current.issues.filter((issue) => issue.severity === 'error').map((issue) => ({ message: issue.message })), warnings: [] });
+            setProblem('Fix the errors before compiling.');
             return null;
         }
         setProblem('');
-        return parsed;
+        return { ok: true, value: current.spec };
+    };
+
+    const requestSave = () => {
+        if (!canWrite) return;
+        const going = draft();
+        if (!going.spec) {
+            setSaveBlocked(true);
+            setProblem('The draft does not parse, so there is nothing to save.');
+            return;
+        }
+        const verdict = harnessSaveGate(going.issues);
+        if (!verdict.allowed) {
+            setSaveBlocked(true);
+            setProblem(`${verdict.errors.length} error(s) block the save. Warnings never do.`);
+            return;
+        }
+        setSaveBlocked(false);
+        setProblem('');
+        const stored = parseHarness(data);
+        setReview({ spec: going.spec, diff: stored.ok ? diffHarness(stored.value, going.spec) : null, version: document.version + 1 });
+    };
+
+    const persist = async () => {
+        if (!review) return;
+        try {
+            const saved = await actions.put.mutateAsync({ kind: 'harness', scope: document.scope, key: document.key, data: { ...review.spec } });
+            const version = (saved as { version?: number } | undefined)?.version;
+            toast.success(version ? `Saved as version ${version}` : `Saved as version ${review.version}`);
+            onClose();
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'Could not save the harness');
+        }
     };
 
     const switchMode = (toRaw: boolean) => {
@@ -294,40 +440,71 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
             setMetadata(value.metadata && typeof value.metadata === 'object' ? (value.metadata as Record<string, unknown>) : {});
         }
         setProblem('');
+        setPromptDrafts({});
+        setReview(null);
         setRawMode(toRaw);
     };
 
-    const save = async () => {
-        const parsed = parsedSpec();
-        if (!parsed) return;
-        if (!parsed.ok) { setLintResult(parsed.issues); setProblem('Fix the highlighted fields before saving.'); return; }
-        try {
-            await actions.put.mutateAsync({ kind: 'harness', scope: document.scope, key: document.key, data: parsed.value });
-            toast.success('Harness saved as a new version');
-            onClose();
-        } catch (error) {
-            toast.error(error instanceof Error ? error.message : 'Could not save the harness');
-        }
-    };
+    const activePhaseId = selectedPhase || current.spec?.phases[0]?.id || '';
+    const activePhase = current.spec?.phases.find((phase) => phase.id === activePhaseId) ?? null;
 
     return (
-        <EditorDialog
+        <WorkbenchDialog
             title={`Harness · ${document.key}`}
-            description={`Version ${document.version} in ${document.scope}. Saving always writes a new version.`}
-            onSave={() => void save()}
+            description={`Version ${document.version} in ${document.scope}. One editor: draft, live lint, save diff and Explain.`}
+            onSave={() => (review ? void persist() : requestSave())}
             onClose={onClose}
             footer={
                 <>
                     <Button type="button" variant="ghost" onClick={onHistory}><HistoryIcon /> History</Button>
                     <Button type="button" variant="outline" onClick={() => switchMode(!rawMode)}>{rawMode ? 'Back to fields' : 'Raw JSON'}</Button>
+                    {review ? <Button type="button" variant="outline" onClick={() => setReview(null)}>Back to editor</Button> : null}
                     <Button type="button" variant="outline" onClick={onClose}>Cancel</Button>
-                    <Button type="button" disabled={!canWrite || actions.put.isPending} onClick={() => void save()}><SaveIcon /> {actions.put.isPending ? 'Saving…' : 'Save new version'}</Button>
+                    {review ? (
+                        <Button type="button" disabled={!canWrite || actions.put.isPending} onClick={() => void persist()}><SaveIcon /> {actions.put.isPending ? 'Saving…' : `Save version ${review.version}`}</Button>
+                    ) : (
+                        <Button type="button" disabled={!canWrite || actions.put.isPending || !gate.allowed} onClick={requestSave}><SaveIcon /> Save version</Button>
+                    )}
                 </>
             }
         >
-            <div className="grid gap-4">
+            <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+            <div className="grid min-w-0 gap-4">
                 {problem ? <Notice tone="err" title="The spec is not ready">{problem}</Notice> : null}
+                {saveBlocked && !gate.allowed ? (
+                    <Notice tone="err" title="Save blocked by errors">Warnings stay visible but never block a version. Fix the errors above, or switch to Raw JSON.</Notice>
+                ) : null}
                 {!canWrite ? <Notice tone="warn" title="Read-only">You can inspect and simulate this harness; saving needs an administrator.</Notice> : null}
+
+                <section className="grid gap-1.5 rounded-md border p-3" aria-label="Live lint">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <p className="flex items-center gap-1.5 text-sm font-medium"><ShieldCheckIcon className="size-4" /> Live lint</p>
+                        <Badge variant={gate.errors.length ? 'destructive' : 'secondary'}>{gate.errors.length} error(s)</Badge>
+                        <Badge variant="outline">{gate.warnings.length} warning(s)</Badge>
+                        <Badge variant={gate.allowed ? 'secondary' : 'outline'}>{gate.allowed ? 'save allowed' : 'save blocked'}</Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground">Runs on every edit against the harness schema, the spec linter and each phase prompt. Only errors block saving.</p>
+                    {current.issues.length ? (
+                        <ul className="grid gap-1 text-xs" aria-label="Live lint results">
+                            {current.issues.slice(0, 12).map((issue, index) => (
+                                <li key={`${issue.severity}-${index}-${issue.message}`} className={issue.severity === 'error' ? 'text-destructive' : 'text-warning'}>
+                                    {issue.severity === 'error' ? 'Error' : 'Warning'}: {issue.message}
+                                </li>
+                            ))}
+                        </ul>
+                    ) : <p className="text-xs text-muted-foreground">No issues. The draft is clean.</p>}
+                    {current.issues.length > 12 ? <p className="text-xs text-muted-foreground">{current.issues.length - 12} more issue(s).</p> : null}
+                </section>
+
+                {review ? (
+                    <SaveReview
+                        diff={review.diff}
+                        fromVersion={document.version}
+                        nextVersion={review.version}
+                        pending={actions.put.isPending}
+                    />
+                ) : null}
+
                 {rawMode ? (
                     <JsonField label="Harness spec" value={raw} onChange={setRaw} rows={18} hint="The form fields are read from this object when you switch back." />
                 ) : (
@@ -373,6 +550,36 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
                     </>
                 )}
 
+                <section className="grid gap-2 rounded-md border p-3">
+                    <p className="text-sm font-medium">Phase prompt</p>
+                    <p className="text-xs text-muted-foreground">Edit one phase without leaving the draft. The same prompt is linted live above and appears in the save diff.</p>
+                    {rawMode ? (
+                        <p className="text-xs text-muted-foreground">Raw JSON is the draft; switch back to fields to edit one prompt.</p>
+                    ) : current.spec && current.spec.phases.length > 0 ? (
+                        <>
+                            <SelectField
+                                label="Phase"
+                                value={activePhaseId}
+                                options={current.spec.phases.map((phase) => ({ value: phase.id, label: `${phase.name} (${phase.role})` }))}
+                                onChange={(next) => setSelectedPhase(String(next))}
+                            />
+                            <Field label="Prompt" hint="Placeholders use double braces; unresolved names are lint errors.">
+                                <Textarea
+                                    value={activePhase?.prompt ?? ''}
+                                    rows={10}
+                                    className="font-mono text-xs"
+                                    spellCheck={false}
+                                    onChange={(event) => {
+                                        const id = activePhaseId;
+                                        if (!id) return;
+                                        setPromptDrafts((drafts) => ({ ...drafts, [id]: event.target.value }));
+                                    }}
+                                />
+                            </Field>
+                        </>
+                    ) : <p className="text-xs text-muted-foreground">No runs yet and no phases: add a phase above to edit its prompt.</p>}
+                </section>
+
                 <JsonField label="Variable values for the compile" value={providedText} onChange={setProvidedText} rows={4} error={providedProblem} hint="A JSON object; required variables without a default must be supplied here." />
                 <div className="flex flex-wrap gap-2">
                     <Button type="button" variant="outline" onClick={() => { const parsed = parsedOrProblems(); if (parsed?.ok) setLintResult(lint(parsed.value)); }}><ShieldCheckIcon /> Validate & lint</Button>
@@ -398,7 +605,15 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
                         <CompiledView compiled={compiled} />
                     </section>
                 ) : null}
+            </div>
 
+            <aside className="grid min-w-0 content-start gap-4" aria-label="Explain and cost beside the editor">
+                <HarnessExplainCard spec={current.spec} error={!current.spec && current.issues.length ? current.issues[0]!.message : undefined} />
+                <HarnessCostSimulatorPanel scope={document.scope} key={document.key} version={document.version} />
+            </aside>
+            </div>
+
+            <div className="grid gap-4 pt-4">
                 <HarnessVariableInferenceDialog
                     open={inferOpen}
                     defaultPrompt={parsePhases(phases, phaseExtras).map((phase) => str(phase.prompt)).join('\n')}
@@ -424,9 +639,6 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
                 <HarnessSimulatePanel scope={document.scope} key={document.key} version={document.version} />
 
                 <HarnessEstimatePanel scope={document.scope} key={document.key} version={document.version} />
-                <HarnessCostSimulatorPanel scope={document.scope} key={document.key} version={document.version} />
-                <HarnessPromptEditorPanel scope={document.scope} key={document.key} version={document.version} canWrite={canWrite} />
-                <HarnessExplainPanel scope={document.scope} key={document.key} version={document.version} />
                 <HarnessRolloutPanel scope={document.scope} key={document.key} version={document.version} canWrite={canWrite} />
                 <HarnessSnippetsPanel scope={document.scope} key={document.key} version={document.version} canWrite={canWrite} />
 
@@ -444,7 +656,7 @@ function HarnessEditor({ document, canWrite, onClose, onHistory }: { document: D
 
                 <p className="text-xs text-muted-foreground">Tip: Ctrl/Cmd+S saves a new version. Keys are stable; use Duplicate for a new name.</p>
             </div>
-        </EditorDialog>
+        </WorkbenchDialog>
     );
 }
 

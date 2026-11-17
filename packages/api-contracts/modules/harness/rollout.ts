@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { harnessAbBucket } from './routing';
 
 /** Staged rollout persisted per project, with a deterministic fallback when a stage refuses or fails. */
 
@@ -162,6 +163,79 @@ export function evaluateHarnessRollout(plan: HarnessRolloutPlan, outcomes: reado
         failureRate,
         nextPercentage: next,
         complete: false,
+    };
+}
+
+/** How the executor routes one job through a stored plan. Deterministic on the job id. */
+export interface HarnessRolloutAdmission {
+    /** False when the job lands outside the stage and there is no previous version to route it to. */
+    admitted: boolean;
+    percentage: number;
+    targetVersion: number | null;
+    previousVersion: number | null;
+    /** The version the job must run: the target, the previous version, or null when refused. */
+    version: number | null;
+    reason: string;
+}
+
+export const harnessRolloutEnforcementSchema = z.object({
+    enforced: z.boolean(),
+    mechanism: z.enum(['executor-version-routing', 'none']),
+    percentage: z.number(),
+    targetVersion: z.number().int().positive().nullable(),
+    previousVersion: z.number().int().positive().nullable(),
+    reason: z.string(),
+});
+
+/** What the Studio may claim about a plan: the executor route, or nothing. */
+export interface HarnessRolloutEnforcement {
+    enforced: boolean;
+    mechanism: 'executor-version-routing' | 'none';
+    percentage: number;
+    targetVersion: number | null;
+    previousVersion: number | null;
+    reason: string;
+}
+
+/**
+ * Route a job to the plan's target version or to the version before it. The bucket is the FNV-1a
+ * used by A/B and canary, so a retry keeps its version. Pure.
+ */
+export function harnessRolloutAdmission(plan: HarnessRolloutPlan, jobId: string, latestVersion: number | null): HarnessRolloutAdmission {
+    const percentage = rolloutPercentage(plan);
+    const targetVersion = plan.targetVersion ?? latestVersion;
+    const previousVersion = targetVersion !== null && targetVersion > 1 ? targetVersion - 1 : null;
+    const bucket = harnessAbBucket(jobId);
+    if (targetVersion === null) {
+        return { admitted: false, percentage, targetVersion, previousVersion, version: null, reason: 'the plan names no target version and the harness has no stored version' };
+    }
+    if (bucket < percentage) {
+        return { admitted: true, percentage, targetVersion, previousVersion, version: targetVersion, reason: `bucket ${bucket} is inside ${percentage}%; running v${targetVersion}` };
+    }
+    if (previousVersion === null) {
+        return { admitted: false, percentage, targetVersion, previousVersion, version: null, reason: `bucket ${bucket} is outside ${percentage}% and v${targetVersion} has no previous version; the job is refused` };
+    }
+    return { admitted: false, percentage, targetVersion, previousVersion, version: previousVersion, reason: `bucket ${bucket} is outside ${percentage}%; running previous v${previousVersion}` };
+}
+
+/** The Studio label: the executor enforces a stored plan by routing each job id to a version. Pure. */
+export function harnessRolloutEnforcement(plan: HarnessRolloutPlan | null, latestVersion: number | null): HarnessRolloutEnforcement {
+    if (!plan) {
+        return { enforced: false, mechanism: 'none', percentage: 0, targetVersion: null, previousVersion: null, reason: 'no rollout plan is stored; every job runs the current version' };
+    }
+    const percentage = rolloutPercentage(plan);
+    const targetVersion = plan.targetVersion ?? latestVersion;
+    const previousVersion = targetVersion !== null && targetVersion > 1 ? targetVersion - 1 : null;
+    return {
+        enforced: true,
+        mechanism: 'executor-version-routing',
+        percentage,
+        targetVersion,
+        previousVersion,
+        reason:
+            previousVersion === null
+                ? `the executor admits ${percentage}% of job ids to the target; the rest are refused because there is no previous version`
+                : `the executor routes ${percentage}% of job ids to the target and the rest to v${previousVersion}`,
     };
 }
 

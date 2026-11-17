@@ -239,9 +239,9 @@ describe('hook safety', () => {
 describe('harness usage math', () => {
     it('aggregates jobs, medians, success rate and the last use', () => {
         const records = [
-            { project: 'p', harnessKey: 'build', harnessVersion: 1, jobId: '1', status: 'succeeded' as const, durationMs: 100, costUsd: 0.1, evalScore: 90, variant: null, experiment: null, at: '2026-01-01T00:00:00.000Z' },
-            { project: 'p', harnessKey: 'build', harnessVersion: 1, jobId: '2', status: 'failed' as const, durationMs: 300, costUsd: 0.3, evalScore: null, variant: null, experiment: null, at: '2026-01-02T00:00:00.000Z' },
-            { project: 'p', harnessKey: 'build', harnessVersion: 1, jobId: '3', status: 'succeeded' as const, durationMs: 200, costUsd: 0.2, evalScore: 80, variant: null, experiment: null, at: '2026-01-03T00:00:00.000Z' },
+            { project: 'p', harnessKey: 'build', harnessVersion: 1, jobId: '1', status: 'succeeded' as const, durationMs: 100, costUsd: 0.1, evalScore: 90, variant: null, experiment: null, phases: [], at: '2026-01-01T00:00:00.000Z' },
+            { project: 'p', harnessKey: 'build', harnessVersion: 1, jobId: '2', status: 'failed' as const, durationMs: 300, costUsd: 0.3, evalScore: null, variant: null, experiment: null, phases: [], at: '2026-01-02T00:00:00.000Z' },
+            { project: 'p', harnessKey: 'build', harnessVersion: 1, jobId: '3', status: 'succeeded' as const, durationMs: 200, costUsd: 0.2, evalScore: 80, variant: null, experiment: null, phases: [], at: '2026-01-03T00:00:00.000Z' },
         ];
         const report = summarizeHarnessUsage(records);
         expect(report.rows).toHaveLength(1);

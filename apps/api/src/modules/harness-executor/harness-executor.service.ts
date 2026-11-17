@@ -44,6 +44,8 @@ import {
     harnessHookSchema,
     harnessPhaseSnippetSchema,
     harnessPromptSuggestions,
+    harnessRolloutAdmission,
+    harnessRolloutEnforcement,
     harnessRolloutPlanSchema,
     harnessRunRecordSchema,
     harnessScorecardsCsv,
@@ -95,6 +97,8 @@ import {
     type HarnessPromptDiff,
     type HarnessPromptSide,
     type HarnessRecordedSample,
+    type HarnessRolloutAdmission,
+    type HarnessRolloutEnforcement,
     type HarnessRolloutPlan,
     type HarnessRunRecord,
     type HarnessRuntimeCapabilityInput,
@@ -475,21 +479,54 @@ export class HarnessExecutorService {
     constructor(private readonly documents: DocumentsService) {}
 
     async buildProfile(request: HarnessExecutorRequest): Promise<HarnessExecutionProfile> {
-        const control = await this.buildProfileInternal({ ...request, canary: undefined });
+        // A stored rollout plan is enforced here: the job id picks the target version or the one before it.
+        const routed = await this.rolloutRouting(request);
+        const base = routed.document === request.document ? request : { ...request, document: routed.document };
+        const control = this.applyRollout(await this.buildProfileInternal({ ...base, canary: undefined }), routed.rollout, routed.warning);
         if (!request.canary || !request.jobId) return control;
 
-        const config = await this.canaryConfigFor(request);
+        const config = await this.canaryConfigFor(base);
         const assignment = assignHarnessCanary(request.jobId, config.percentage);
         if (assignment.lane === 'control' || !config.document) return { ...control, canary: assignment };
 
         try {
-            const canary = await this.buildProfileInternal({ ...request, canary: undefined, document: config.document, ab: { percentage: 0 } });
-            if (!canary.refusal) return { ...canary, canary: assignment };
+            const canary = await this.buildProfileInternal({ ...base, canary: undefined, document: config.document, ab: { percentage: 0 } });
+            if (!canary.refusal) return { ...canary, canary: assignment, rollout: routed.rollout };
             const reason = canary.refusal.reasons.join('; ') || 'the canary harness cannot run here';
             return { ...control, canary: { ...assignment, fallbackReason: reason } };
         } catch (error) {
             return { ...control, canary: { ...assignment, fallbackReason: errorMessage(error) } };
         }
+    }
+
+    /**
+     * Read the project's rollout plan and decide this job's version. A pinned document version wins: an explicit
+     * pin is a deliberate override, not traffic. Absent a plan the request is untouched.
+     */
+    private async rolloutRouting(request: HarnessExecutorRequest): Promise<{ document: HarnessDocumentRef; rollout: HarnessRolloutAdmission | null; warning: string | null }> {
+        if (!request.jobId || request.document.version) return { document: request.document, rollout: null, warning: null };
+        const plan = await this.readRollout(request.document.scope, request.document.key);
+        if (!plan) return { document: request.document, rollout: null, warning: null };
+        let latestVersion: number | null = null;
+        try {
+            latestVersion = (await this.read({ ...request.document, version: undefined })).version;
+        } catch {
+            latestVersion = null;
+        }
+        const rollout = harnessRolloutAdmission(plan, request.jobId, latestVersion);
+        return {
+            document: rollout.version === null ? request.document : { ...request.document, version: rollout.version },
+            rollout,
+            warning: `rollout: ${rollout.reason}`,
+        };
+    }
+
+    /** Attach the rollout decision and make an unrouteable job refuse instead of silently running the target. */
+    private applyRollout(profile: HarnessExecutionProfile, rollout: HarnessRolloutAdmission | null, warning: string | null): HarnessExecutionProfile {
+        if (!rollout) return profile;
+        const warnings = warning ? [...profile.warnings, warning] : profile.warnings;
+        if (rollout.version !== null) return { ...profile, warnings, rollout };
+        return { ...profile, ok: false, warnings, rollout, refusal: appendRefusalReasons(profile.refusal, [rollout.reason]) };
     }
 
     private async buildProfileInternal(request: HarnessExecutorRequest): Promise<HarnessExecutionProfile> {
@@ -617,6 +654,7 @@ export class HarnessExecutorService {
             ab,
             variant,
             canary: null,
+            rollout: null,
             hooks: merged.spec.hooks,
             environments: environmentResolution,
             approvals,
@@ -918,6 +956,7 @@ export class HarnessExecutorService {
                 document: { kind: document.kind, scope: document.scope, key: document.key, version: document.version },
                 health,
                 lint: { ok: lint.ok, errors: lint.errors.length, warnings: lint.warnings.length },
+                usage: { jobs: row?.jobs ?? 0, lastUsedAt: row?.lastUsedAt ?? null },
             });
         }
 
@@ -1585,6 +1624,7 @@ export class HarnessExecutorService {
                     jobs: row?.jobs ?? 0,
                     medianDurationMs: row?.medianDurationMs ?? null,
                     medianCostUsd: row?.medianCostUsd ?? null,
+                    phases: row?.phaseMedians ?? [],
                 },
                 ...(request.assumptions ? { assumptions: request.assumptions } : {}),
             }),
@@ -1593,9 +1633,16 @@ export class HarnessExecutorService {
 
     // ------------------------------------------------------------------ staged rollout
 
-    /** The stored rollout plan for one project harness, or null. */
-    async rollout(request: { scope: string; key: string }): Promise<{ plan: HarnessRolloutPlan | null }> {
-        return { plan: await this.readRollout(request.scope, request.key) };
+    /** The stored rollout plan for one project harness, or null, plus the executor's honest enforcement label. */
+    async rollout(request: { scope: string; key: string }): Promise<{ plan: HarnessRolloutPlan | null; enforcement: HarnessRolloutEnforcement }> {
+        const plan = await this.readRollout(request.scope, request.key);
+        let latestVersion: number | null = null;
+        try {
+            latestVersion = (await this.read({ scope: request.scope, key: request.key })).version;
+        } catch {
+            latestVersion = null;
+        }
+        return { plan, enforcement: harnessRolloutEnforcement(plan, latestVersion) };
     }
 
     /** Create or replace the rollout plan; stages are normalized and history starts at the first stage. */
@@ -1648,7 +1695,7 @@ export class HarnessExecutorService {
             const parsed = harnessRolloutPlanSchema.safeParse(document.data);
             return parsed.success ? parsed.data : null;
         } catch (error) {
-            if (error instanceof NotFoundException) return null;
+            if (error instanceof NotFoundException || (error instanceof Error && /missing document|not found/i.test(error.message))) return null;
             throw error;
         }
     }

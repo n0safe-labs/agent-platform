@@ -4,6 +4,7 @@ import { CalculatorIcon } from 'lucide-react';
 import { Badge } from '@n0safe-labs/ui/components/shadcn/badge';
 import { Button } from '@n0safe-labs/ui/components/shadcn/button';
 import { Textarea } from '@n0safe-labs/ui/components/shadcn/textarea';
+import { DataSourceBadge } from '@/components/app/data-source';
 import { Field, Notice } from '@/components/app/kit';
 import { parseJsonObject, str } from '@/lib/studio';
 import { harnessApi } from './harness-tools';
@@ -70,6 +71,7 @@ export function HarnessEstimatePanel({ scope, key, version }: { scope: string; k
                 <div className="grid gap-3 text-xs">
                     {estimate.overBudget ? <Notice tone="err" title="Over budget">The estimate crosses a phase budget or the harness step cap.</Notice> : <Notice tone="ok" title="Within budget">No phase budget or harness cap is crossed by the estimate.</Notice>}
                     <div className="flex flex-wrap gap-1.5">
+                        <DataSourceBadge source="estimated" detail="Calculated from prompt length, budgets and the default prices; not a measured cost." />
                         <Badge variant="secondary">{estimate.totals.steps} steps</Badge>
                         <Badge variant="secondary">{estimate.totals.totalTokens.toLocaleString()} tokens</Badge>
                         <Badge variant="secondary">${estimate.totals.costUsd.toFixed(4)}</Badge>
