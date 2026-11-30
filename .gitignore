@@ -15,5 +15,3 @@ coverage/
 # agent workspaces / artifacts
 .deployer-agent-workspaces/
 
-# vendored copies of the org packages (created by scripts/product.ts), monorepo-only
-vendor/
