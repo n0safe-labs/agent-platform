@@ -85,8 +85,20 @@ async function send(req, res, response) {
 const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST ?? '0.0.0.0';
 
+// The API's origin as THIS deployment sees it (`API_URL`, injected by the platform).
+// Served to the browser before the app bundle, so a single image follows the hostname
+// it was deployed on instead of a URL baked at build time.
+const runtimeEnv = `globalThis.__AGENT_PLATFORM_ENV__=${JSON.stringify({
+    apiUrl: (process.env.API_URL ?? '').trim(),
+}).replace(/</g, '\\u003c')};`;
+
 createServer((req, res) => {
     const pathname = (req.url ?? '/').split('?')[0];
+    if (pathname === '/env.js') {
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        res.end(runtimeEnv);
+        return;
+    }
     if (req.method === 'GET' || req.method === 'HEAD') {
         const asset = pathname === '/' ? null : assetFile(pathname);
         if (asset) return serveAsset(req, res, asset);

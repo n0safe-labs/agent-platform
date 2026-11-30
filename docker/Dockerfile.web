@@ -14,7 +14,10 @@ COPY apps/web/package.json ./apps/web/
 COPY vendor ./vendor
 RUN bun install --frozen-lockfile || bun install
 COPY . .
-ARG VITE_API_URL=http://localhost:9005
+# Optional build-time fallback only. The deployed API origin arrives at RUNTIME in
+# `API_URL` (served as `/env.js`), so one image is valid on every hostname; baking
+# `localhost:9005` made every deployment call the operator's own machine.
+ARG VITE_API_URL=
 ENV VITE_API_URL=$VITE_API_URL
 RUN bun run --cwd apps/web build
 

@@ -387,6 +387,8 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
         <html lang="en" suppressHydrationWarning>
             <head>
                 <HeadContent />
+                {/* Deployment-provided URLs (the API origin), before any bundle reads them. */}
+                <script src="/env.js" />
                 {/* Resolve the theme before the first paint so a stored choice never flashes the other one. */}
                 <script
                     dangerouslySetInnerHTML={{

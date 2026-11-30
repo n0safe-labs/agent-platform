@@ -5,7 +5,36 @@ import { OpenAPILink } from '@orpc/openapi-client/fetch';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { appContract, type AppContract } from '@agent-platform/api-contracts';
 
-export const apiBaseUrl = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:9005';
+/**
+ * Where the API lives, resolved AT RUNTIME so one image works on any hostname:
+ * a preview, a linked service's domain, or a self-hosted deployment.
+ *
+ *   1. `/env.js` (served by `server.mjs`) sets `globalThis.__AGENT_PLATFORM_ENV__.apiUrl`
+ *      from the container's `API_URL`. It runs before the app bundle, so the browser
+ *      never bakes a build-time hostname.
+ *   2. SSR reads the same `API_URL` from the process environment.
+ *   3. A local `bun run dev` still works through `VITE_API_URL`, then the old default.
+ */
+function trimTrailingSlashes(value: string): string {
+    return value.trim().replace(/\/+$/, '');
+}
+
+function runtimeApiUrl(): string {
+    const injected = (globalThis as { __AGENT_PLATFORM_ENV__?: { apiUrl?: string } })
+        .__AGENT_PLATFORM_ENV__?.apiUrl;
+    if (typeof injected === 'string' && injected.trim()) return trimTrailingSlashes(injected);
+
+    if (typeof process !== 'undefined' && process.env?.API_URL?.trim()) {
+        return trimTrailingSlashes(process.env.API_URL);
+    }
+
+    const fromBuild = import.meta.env.VITE_API_URL as string | undefined;
+    if (typeof fromBuild === 'string' && fromBuild.trim()) return trimTrailingSlashes(fromBuild);
+
+    return 'http://localhost:9005';
+}
+
+export const apiBaseUrl = runtimeApiUrl();
 
 /**
  * Typed oRPC client. Commands and reads go through oRPC; live updates arrive
