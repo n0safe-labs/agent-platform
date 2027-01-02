@@ -1013,3 +1013,51 @@ per event) and redacted.
 `AGENT_MAX_PATCH_BYTES`, `AGENT_MAX_FILE_BYTES`, `AGENT_REPOSITORY_GATEWAY` (`github` | `local`),
 `AGENT_LOCAL_GIT_ROOT`, `AGENT_INSTANCE_ID`, `API_CORS_ORIGINS`, `PUBLIC_API_URL`, `AUTH_BASE_URL`, `AUTH_SETUP_CODE`, `AUTH_ADMIN_LOGINS`,
 `AUTH_ALLOWED_LOGINS` (legacy spellings `AUTH_ADMIN_GITHUB_LOGINS` / `AUTH_ALLOWED_GITHUB_LOGINS` still work), `AUTH_SESSION_TTL_HOURS`. `AGENT_MODEL_PRICES` and `AGENT_PRICE_CURRENCY` (cost estimates, see *Cost estimate*). `API_ADMIN_TOKEN` no longer exists.
+
+
+preview-smoke 1795880962452
+
+
+preview-smoke 1795881105199
+
+
+preview-smoke 1795881244740
+
+
+preview-smoke 1795881300767
+
+
+preview branch probe 1795882292974
+
+
+branch probe 1795882383590
+
+
+probe 1795882480709
+
+
+probe 1795882575203
+
+
+rebuild probe 1795889720337
+
+
+block probe 1795889950755
+
+
+preview dispatch probe 1795890143416
+
+
+system trigger probe 1795893315544
+
+
+preview host probe 1795896357700
+
+
+preview row probe 1795896564111
+
+
+zone probe 1795896759668
+
+
+zone host probe 1795896963028
